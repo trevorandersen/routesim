@@ -1,10 +1,11 @@
 /**
- * Stamps build-derived figures into the Markdown docs so they can't drift from
+ * Stamps build-derived figures into the docs (Markdown and the HTML user guide) so they can't drift from
  * the source of truth. A doc marks a spot with an HTML comment pair:
  *
- *     the <!--param:SCENARIO_COUNT-->28<!--/param-->-scenario curriculum
+ *     the <!--param:SCENARIO_COUNT-->29<!--/param-->-scenario curriculum
  *
- * The comments are invisible when GitHub renders the Markdown; only the value
+ * The comments are invisible when GitHub renders the Markdown (or a browser the
+ * HTML user guide); only the value
  * between them shows. `stampDoc` rewrites that value from `params`, so editing
  * the number by hand is pointless — the next build (or the drift test) resets
  * it to whatever the code says. Markers must sit in prose, not inside a ``` code
@@ -19,10 +20,16 @@
  * and the parameter sources run only as the entry point.
  */
 
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { SCENARIO_GROUPS } from "./src/scenario-library";
+
 export type DocParams = Record<string, string | number>;
 
 const MARKER = /<!--param:([A-Za-z0-9_]+)-->.*?<!--\/param-->/gs;
-const DOCS = ["README.md", "ROADMAP.md"] as const;
+/** Every file the build stamps. The HTML user guide carries the same markers
+ *  (an HTML comment is as invisible in a page as in rendered Markdown). */
+export const DOCS = ["README.md", "ROADMAP.md", "docs/user-guide.html"] as const;
 
 /**
  * Replace the text between every `<!--param:NAME-->…<!--/param-->` pair with
@@ -42,9 +49,22 @@ export function stampDoc(text: string, params: DocParams): string {
   return out;
 }
 
+/**
+ * The live figures. `SCENARIO_COUNT` is every scenario the chooser lists — the
+ * ids across `SCENARIO_GROUPS`, which is `CURRICULUM` plus the original
+ * connect-lan that lives in scenarios.ts (tests/stamp-docs.test.ts pins it to
+ * `SCENARIOS.length`). `VERSION` is `package.json`'s, the one the About box shows.
+ */
+export function docParams(): DocParams {
+  const pkg = JSON.parse(readFileSync(join(import.meta.dir, "package.json"), "utf8")) as { version: string };
+  return {
+    SCENARIO_COUNT: SCENARIO_GROUPS.reduce((n, g) => n + g.ids.length, 0),
+    VERSION: pkg.version,
+  };
+}
+
 if (import.meta.main) {
-  const { CURRICULUM } = await import("./src/scenario-library");
-  const params: DocParams = { SCENARIO_COUNT: CURRICULUM.length };
+  const params = docParams();
   const check = Bun.argv.includes("--check");
 
   const stale: string[] = [];

@@ -2,7 +2,7 @@
 
 A portable, single-file network topology simulator. Build a network of PCs, servers, switches, routers, and firewalls on an interactive canvas, then open device terminals to run CLI commands like `ping`, `arp -n`, `nslookup`, and `show ip interface brief`. The simulator models L2/L3 reachability with VLAN enforcement, ARP/MAC learning, subnet-aware routing, NAT, netfilter chains, and DNS/DHCP services.
 
-The app builds into a single self-contained **`rs-web.html`** — no server, no runtime dependencies, no network requests. Just open it in a browser. Default topologies and a <!--param:SCENARIO_COUNT-->28<!--/param-->-scenario teaching curriculum are built in; configs, scenarios, scripts, and logs import/export as JSON files.
+The app builds into a single self-contained **`rs-web.html`** — no server, no runtime dependencies, no network requests. Just open it in a browser. Default topologies and a <!--param:SCENARIO_COUNT-->29<!--/param-->-scenario teaching curriculum are built in; configs, scenarios, scripts, and logs import/export as JSON files.
 
 ## Quick start
 
@@ -157,7 +157,7 @@ sync().render();
 - **Silent protocols** — optionally resolve ARP/DHCP/DNS instantly with no animation or packet-list rows, to keep the higher-layer flow uncluttered
 - **In-app guide** — Help -> Guide opens a reference for every device you can place and every simulation setting, with each device's own icon and a plain-language description of what it does and how you drive it
 - **Tutorial mode** — Help -> Tutorial plays a hands-off demo: a faux cursor builds two LANs joined by a router, configures the addresses and gateways **in the inspector**, and pings across it **from a device terminal**, narrating each step. Step through it at your own pace with back / pause / forward / replay / exit controls (or the arrow keys); back and forward deterministically rebuild the topology so you can scrub. It drives the real UI underneath, so it shows exactly what you would do by hand
-- **Scenarios** — a 29-entry guided curriculum with goal checking, every entry solvable (tested) — including WiFi joins, 802.1X port authentication, MACsec link encryption, breaking an L2 loop with spanning tree, catching an intruder with an IDS, writing a Snort rule to detect a Red Team port scan, publishing a web page, and building a stateful firewall that blocks inbound scans while letting hosts browse out
+- **Scenarios** — a <!--param:SCENARIO_COUNT-->29<!--/param-->-entry guided curriculum with goal checking, every entry solvable (tested) — including WiFi joins, 802.1X port authentication, MACsec link encryption, breaking an L2 loop with spanning tree, catching an intruder with an IDS, writing a Snort rule to detect a Red Team port scan, publishing a web page, and building a stateful firewall that blocks inbound scans while letting hosts browse out
 - **Undo/redo** — snapshot-based history for topology and config changes
 - **Persistence** — import/export configs, scenarios, scripts, and logs as JSON files
 - **Autosave** — the network on the canvas is kept in your browser and comes back after a refresh or a closed tab, a scenario in progress included. Nothing is sent anywhere; switch it off in Settings (or open the page with `?autosave=0` for a visit that keeps nothing)

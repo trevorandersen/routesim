@@ -86,7 +86,7 @@
 <div class="layout">
 <nav class="toc" aria-label="Contents">
   <p class="brand">RouteSim</p>
-  <p class="ver">User guide and mechanics &middot; v0.7.1-alpha</p>
+  <p class="ver">User guide and mechanics &middot; v<!--param:VERSION-->0.7.1-alpha<!--/param--></p>
   <h2>Part 1 &middot; Using it</h2>
   <ol>
     <li><a href="#start">Getting started</a></li>
@@ -170,7 +170,7 @@ bun test-server.ts       # optional: serve on http://localhost:8767</code></pre>
 <div class="scroll"><table>
   <thead><tr><th>Device</th><th>What it is and how you drive it</th></tr></thead>
   <tbody>
-  <tr><td>Computer / Laptop</td><td>A host with one NIC. Set IP, gateway and DNS in the inspector or with Linux commands in its terminal. A laptop is WiFi-only and associates to an access point.</td></tr>
+  <tr><td>Client PC / Laptop</td><td>A host with one NIC. Set IP, gateway and DNS in the inspector or with Linux commands in its terminal. A laptop is WiFi-only and associates to an access point.</td></tr>
   <tr><td>Server</td><td>A host running <code>dnsmasq</code> (DNS records and a DHCP pool) that can also serve HTTP. The DNS, DHCP, RADIUS and Web tool variants are the same device with different services switched on.</td></tr>
   <tr><td>Switch</td><td>Learns MAC addresses per port and floods the unknown. The <em>basic</em> switch is unmanaged. The <em>managed</em> variant adds 802.1Q VLANs, a SONiC-style CLI, SPAN port mirroring and spanning tree.</td></tr>
   <tr><td>Router</td><td>Longest-prefix routing, static routes, RIP, NAT/PAT and netfilter INPUT/FORWARD chains, through an FRRouting-style CLI. The <em>border</em> variant (a &ldquo;B&rdquo; badge) is the edge archetype.</td></tr>
@@ -264,7 +264,7 @@ help           # every command; "help ping" for one</code></pre>
 
 <h3 id="scenarios">10. Scenarios</h3>
 <p>A scenario is a guided challenge: a starting topology and a goal. Load one from File &rarr; Load scenario. A goal banner appears top-left with a checklist; edit the network, then press <strong>Check goal</strong>. Each line turns to a tick or a cross, with the reason beneath any failure. The banner can collapse to a small progress pill.</p>
-<p>The curriculum has 29 scenarios in seven groups, each with a tested reference solution:</p>
+<p>The curriculum has <!--param:SCENARIO_COUNT-->29<!--/param--> scenarios in seven groups, each with a tested reference solution:</p>
 <table>
   <thead><tr><th>Group</th><th>Scenarios</th></tr></thead>
   <tbody>
@@ -273,8 +273,8 @@ help           # every command; "help ping" for one</code></pre>
   <tr><td>Routing</td><td>Static routes; RIP convergence; NAT gateway; Publish a web server (port-forward); Reach a server across the internet</td></tr>
   <tr><td>Services</td><td>DHCP service; Name service (DNS); DHCP from the server; Publish a web page</td></tr>
   <tr><td>Wireless</td><td>Join a WiFi network; WiFi hotspot + DHCP</td></tr>
-  <tr><td>Security</td><td>Firewall: allow SSH, block Telnet; Harden the gateway; Stateful firewall; 802.1X port authentication; MACsec the inter-switch trunk; Secure access; Catch the intruder (IDS + SPAN); Detect the Red Team scan (IDS rule)</td></tr>
-  <tr><td>Troubleshooting</td><td>Broken gateway; Wrong VLAN; Overzealous firewall; Bad static route; Name vs address; Wrong WiFi password</td></tr>
+  <tr><td>Security</td><td>Firewall: allow SSH, block Telnet; Harden the gateway; Stateful firewall: browse out, block scans in; 802.1X port authentication; MACsec the inter-switch trunk; Secure access (802.1X + MACsec); Catch the intruder (IDS + SPAN); Detect the Red Team scan (IDS rule)</td></tr>
+  <tr><td>Troubleshooting</td><td>Troubleshoot: broken gateway; Troubleshoot: wrong VLAN; Troubleshoot: overzealous firewall; Troubleshoot: bad static route; Troubleshoot: name vs address; Troubleshoot: wrong WiFi password</td></tr>
   </tbody>
 </table>
 <p>Goals that say &ldquo;this must be blocked&rdquo; are checked carefully. They name the device that must do the blocking, and the checker re-runs the flow with that device&rsquo;s policy removed. If the flow would still fail, the goal is not met: closing a port on the server does not count as a firewall rule. From the console, <code>scenario list</code>, <code>scenario load &lt;id&gt;</code>, <code>scenario goal</code> and <code>scenario check</code> do the same.</p>
@@ -502,7 +502,7 @@ help           # every command; "help ping" for one</code></pre>
   <li><code>ROADMAP.md</code>: what is planned next.</li>
 </ul>
 
-<footer>RouteSim is released into the public domain under CC0 1.0. This guide describes version 0.7.1-alpha.</footer>
+<footer>RouteSim is released into the public domain under CC0 1.0. This guide describes version <!--param:VERSION-->0.7.1-alpha<!--/param-->.</footer>
 </main>
 </div>
 </body>

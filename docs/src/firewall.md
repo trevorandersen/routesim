@@ -9,7 +9,7 @@ not route — it just passes or drops traffic.
 There is no dedicated `firewall.ts`; the device is spread across the standard
 "add a device type" seams plus two focused pieces:
 
-- **Filtering** — `engine.ts`: `processAtFirewall` (dispatch + forwarding),
+- **Filtering** — `handlers/firewall.ts`: `processAtFirewall` (dispatch + forwarding),
   `evaluateFirewall` (first-match-wins over the chain's rules, else the chain
   policy), and `firewallRuleMatches` (the per-rule predicate). Logged as
   `Firewall ACCEPT/DROP/REJECT … (FORWARD[, new|established])` in the sim log.
@@ -19,7 +19,7 @@ There is no dedicated `firewall.ts`; the device is spread across the standard
   before; an unparseable pattern never matches) and memoised by its text, so
   nothing is stored on — or serialised with — the rule. A 50-rule miss fell
   from ~85 µs to ~1.5 µs p50 (R109).
-- **Connection tracking** — `engine.ts`: `connectionState` classifies a frame as
+- **Connection tracking** — `handlers/firewall.ts`: `connectionState` classifies a frame as
   `new`/`established`, `trackConnection` records an accepted flow, and
   `rejectResponse` builds the RST / ICMP-unreachable a REJECT sends back. Gated
   by `firewallUsesConntrack` so a stateless ruleset pays nothing.

@@ -31,7 +31,8 @@ It is a single-page app with **no framework and no runtime dependencies** — it
 | `src/terminal/` | [terminal.md](src/terminal.md) | Per-device CLI: core dispatch/UI + host/server/router/switch/firewall modules |
 | `src/devices.ts` | [devices.md](src/devices.md) | Device/link CRUD, hit-testing, lookup indexes, LAN grouping |
 | `src/config.ts` | [config.md](src/config.md) | Topology serialise/apply + built-in topologies (no `config.json`/fetch) |
-| `src/engine.ts` | [engine.md](src/engine.md) | The simulation engine: per-device frame processing, headless runs, traceroute |
+| `src/engine.ts` | [engine.md](src/engine.md) | The simulation engine: the run loop, link admission, headless runs, traceroute |
+| `src/handlers/` | [engine.md](src/engine.md) | Per-device frame processing: host, switch, router, NAT, firewall, DHCP, 802.11/802.1X |
 | `src/routing.ts` | [engine.md](src/engine.md) | Routing table, longest-match lookup, RIP convergence |
 | `src/stp.ts` | [stp.md](src/stp.md) | Spanning Tree (802.1D): root election, port roles/states, loop-breaking |
 | `src/snort.ts` | [ids.md](src/ids.md) | Snort rule parsing/matching for the passive IDS sensor (+ SPAN port mirroring) |

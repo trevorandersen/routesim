@@ -1,6 +1,23 @@
 # `src/engine.ts` — The simulation engine
 
-The largest and most important module. Drives a ping/DHCP simulation through two phases — **process** (dequeue an event, run the per-device handler, collect outgoing frames) and **animate** (interpolate transit dots, deliver on arrival) — and implements per-device packet processing, routing, and RIP.
+The centre of the simulation. Drives a ping/DHCP simulation through two phases — **process** (dequeue an event, run the per-device handler, collect outgoing frames) and **animate** (interpolate transit dots, deliver on arrival) — and implements per-device packet processing, routing, and RIP.
+
+## Where the code lives
+
+`engine.ts` keeps the run itself: ownership (`beginRun`), the animation loop, `processNextStep`, link admission (`admitOnLink`), the `PROCESSORS` map, the capture, network boot, traceroute and the post-mortem. The **per-device handlers live in `src/handlers/`**, one file per kind of device, and are re-exported from `engine.ts` so importers need not care:
+
+| File | Holds |
+|---|---|
+| `handlers/shared.ts` | `logStep`, ARP learning (`learnArp`, `learnOnLinkArp`, `learnRouterArp`), `ifaceName`, the host reply path (`hostReplyPath`, `emitHostReply`), `OutgoingFrame` |
+| `handlers/host.ts` | `processAtComputer`, `processAtServer`, `buildFollowOnFrames`, the offensive `attackCtx` |
+| `handlers/switch.ts` | `processAtSwitch` (also the access point), `handleBpdu`, `processAtHub`, `processAtIds` |
+| `handlers/router.ts` | `processAtRouter`, `routeIpv4Frame`, `handleRouterArp`, `handleRouterDhcp`, `processAtInternet` |
+| `handlers/nat.ts` | `natTranslateOutbound`, `natRestoreInbound`, `dnatInbound`, `dnatReturn` |
+| `handlers/firewall.ts` | `evaluateFirewall`, `firewallRuleMatches`, `connectionState`, `trackConnection`, `rejectResponse`, `processAtFirewall` |
+| `handlers/dhcp.ts` | `allocateDhcpIp`, `allocateServerDhcpIp`, `assignApipa` |
+| `handlers/access.ts` | `handleDot11` (802.11 join), `handleDot1x` (802.1X) |
+
+The dependency runs one way: `engine.ts` imports the handlers, and **no handler imports `engine.ts`** (pinned by `tests/architecture.test.ts`), so the engine stays out of every import cycle. A handler that needs something from the run loop does not exist today; if one ever does, pass it in rather than import it.
 
 ## Public API (lifecycle)
 - **`startSimulation(setup, sourceId, targetIp, mode?, targetPort?)`** — returns `null` once the run is going, or the reason it was refused (see **Run ownership** below). Seeds the queue from a `PingSetup`/DHCP setup and starts the rAF animation loop. The setup's first event (an arrive at the first hop) is seeded as a **transit** rather than an arrive event, so the opening frame animates *off the source* — otherwise it would appear to originate at the connected switch/router (every later hop already animates because a completed transit creates the next arrive event). The headless runner keeps draining events directly.
@@ -82,7 +99,7 @@ Each handler takes a device, an incoming frame, and the ingress peer id, and ret
 
 A stored router interface is keyed by its peer's id (plus a VLAN tag for a sub-interface) and carries no name; the name — `Ethernet1`, `Serial2`, `Ethernet1.10` — is derived from the cabling by `routerInterfacesWithNames`. The router's log lines used to print `iface.name || iface.peerId`, so `Route … via`, `ARP miss … on`, `Received ARP … on`, `NAT … (PAT via …)` and `Forward deferred … via` named the interface by its peer's UUID — an explanation no learner could match to anything on screen (review R52).
 
-`ifaceName(router, iface)` (engine.ts) now resolves the same name `show ip interface brief` and the inspector show. An interface with no port name (a cable beyond the port count) reads `the interface to <peer device>` — never an id.
+`ifaceName(router, iface)` (handlers/shared.ts) now resolves the same name `show ip interface brief` and the inspector show. An interface with no port name (a cable beyond the port count) reads `the interface to <peer device>` — never an id.
 
 These lines are written per routed frame and deriving names enumerates the router's cables, so the name map is **cached per router**: dropped at the start of every run (`resetRunState`), rebuilt when the device or link list changes (the identity + length test the lookup indexes in `devices.ts` use), and rebuilt once on a key it does not hold (a sub-interface made since). The `processAtRouter` benchmarks log a `Route … via` line per call, so they cover the lookup; their p99 is unchanged.
 

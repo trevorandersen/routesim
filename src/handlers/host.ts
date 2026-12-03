@@ -1,0 +1,390 @@
+/**
+ * End systems: `processAtComputer` (computer, laptop) and `processAtServer` (dnsmasq DNS + DHCP, HTTP, then everything a computer does).
+ *
+ * Part of the simulation engine: split out of engine.ts, which keeps the run
+ * loop, link admission and the `PROCESSORS` map. Handlers never import
+ * engine.ts, so the engine stays out of every import cycle. See docs/src/engine.md.
+ */
+import type { EthernetFrame, ArpPayload, Ipv4Payload, DhcpPayload, TcpPayload, DnsPayload, Device, DeviceConfig } from "../types";
+import { state } from "../state";
+import { normaliseDhcpLeases } from "../normalise";
+import { sameSubnet, prefixOf, normaliseMacAddress } from "../utils";
+import { createArpRequest, createArpReply, createIcmpEchoRequest, createIcmpEchoReply, createIcmpDestUnreachable, icmpOriginalOf, createDhcpOffer, createDhcpRequest, createDhcpAck, createTcpSegment, createHttpRequest, createHttpResponse, createDnsResponse, BROADCAST_MAC, frameLabel } from "../frame";
+import { hostnameToIp } from "../simulation";
+import { forwardIntercepted, recordArpPoison } from "../security/offensive/engine-logic";
+import type { AttackContext } from "../security/offensive/engine-logic";
+import { logStep, learnArp, learnOnLinkArp, hostReplyPath, emitHostReply, hostHasReturnRoute } from "./shared";
+import type { OutgoingFrame } from "./shared";
+import { allocateServerDhcpIp } from "./dhcp";
+import { handleDot11, handleDot1x } from "./access";
+
+// The helpers the offensive logic (src/security/offensive) needs, injected so
+// that module never imports the engine or this file (either would form a cycle).
+export const attackCtx: AttackContext = { logStep, processAtComputer };
+
+// ─── Computer processing ─────────────────────────────────────────────────────
+
+export function processAtComputer(device: Device, frame: EthernetFrame, fromDeviceId: string | null): OutgoingFrame[] {
+  const sim = state.simulation;
+  const outgoing: OutgoingFrame[] = [];
+  if (device.poweredOff) return outgoing;
+  const config = device.config;
+  if (!config) return outgoing;
+  // A laptop drives the client side of the 802.11 association handshake.
+  if (frame.payload.type === "dot11") return handleDot11(device, frame, fromDeviceId);
+  // A host is the 802.1X supplicant (and a server may also be the RADIUS back end).
+  if (frame.payload.type === "dot1x") return handleDot1x(device, frame, fromDeviceId);
+
+  frame = { ...frame, srcMac: normaliseMacAddress(frame.srcMac), dstMac: normaliseMacAddress(frame.dstMac) };
+
+  if (frame.payload.type === "arp") {
+    const arp = frame.payload as ArpPayload;
+
+    if (arp.operation === "request") {
+      // Is this ARP for our IP?
+      if (arp.targetIp === config.ipv4Address) {
+        // Learn sender
+        learnArp(config, arp.senderIp, arp.senderMac);
+        logStep(device, "sim-arp", `Received ARP Request for ${arp.targetIp} — sending ARP Reply`);
+
+        // Send ARP reply back
+        const reply = createArpReply(config.macAddress || "", config.ipv4Address || "", arp.senderMac, arp.senderIp, frame.vlanTag);
+        if (fromDeviceId) outgoing.push({ frame: reply, toDeviceId: fromDeviceId });
+      } else {
+        logStep(device, "sim-arp", `Received ARP Request for ${arp.targetIp} — not our IP, ignoring`);
+      }
+    } else if (arp.operation === "reply") {
+      // Learn sender
+      learnArp(config, arp.senderIp, arp.senderMac);
+      recordArpPoison(device, arp, attackCtx);
+      logStep(device, "sim-arp", `Received ARP Reply: ${arp.senderIp} is-at ${arp.senderMac}`);
+
+      // Check if we have a pending ICMP to send
+      const pendingKey = `${device.id}:${arp.senderIp}`;
+      const pending = sim.pendingArp[pendingKey];
+      if (pending && pending.length > 0) {
+        for (const pf of pending) {
+          // Rewrite dstMac now that we know it
+          pf.dstMac = arp.senderMac;
+          logStep(device, "sim-icmp", `Sending deferred ${frameLabel(pf)} to ${arp.senderIp}`);
+          if (fromDeviceId) outgoing.push({ frame: pf, toDeviceId: fromDeviceId });
+        }
+        delete sim.pendingArp[pendingKey];
+      }
+    }
+  } else if (frame.payload.type === "ipv4") {
+    const ipv4 = frame.payload as Ipv4Payload;
+
+    // IP forwarding (net.ipv4.ip_forward): a frame unicast to OUR MAC but bound
+    // for another IP was handed to us — the signature of an arpspoof victim
+    // whose ARP cache we poisoned. With forwarding on, relay it toward its true
+    // destination from our own (unpoisoned) ARP cache instead of dropping it:
+    // the silent MITM the tool is known for, and the ping still succeeds. Off by
+    // default; a broadcast/flooded frame (dstMac ≠ our MAC) is never forwarded.
+    if (config.ipForward
+        && ipv4.dstIp !== config.ipv4Address
+        && frame.dstMac === normaliseMacAddress(config.macAddress || "")
+        && frame.dstMac !== BROADCAST_MAC) {
+      forwardIntercepted(device, config, frame, ipv4, fromDeviceId, outgoing, attackCtx);
+      return outgoing;
+    }
+
+    if (ipv4.payload.type === "icmp") {
+      // Hosts only answer ICMP addressed to their own IP — a frame that leaks
+      // here (e.g. flooded unknown unicast) must not be answered for someone else.
+      if (ipv4.dstIp !== config.ipv4Address) return outgoing;
+      if (ipv4.payload.icmpType === 8) {
+        // A reply to a cross-subnet source needs a route back (the default
+        // gateway) — without one, a real host cannot answer at all.
+        if (!hostHasReturnRoute(config, ipv4.srcIp)) {
+          logStep(device, "sim-drop", `Cannot reply to ${ipv4.srcIp} — no route (no default gateway)`);
+          return outgoing;
+        }
+        // ICMP Echo Request — send reply
+        logStep(device, "sim-icmp", `Received ICMP Echo Request from ${ipv4.srcIp} — sending Reply`);
+        const seq = ipv4.payload.sequence;
+        emitHostReply(device, config, hostReplyPath(config, ipv4.srcIp, frame.srcMac),
+          dstMac => createIcmpEchoReply(config.macAddress || "", dstMac, config.ipv4Address || "", ipv4.srcIp, 64, frame.vlanTag, seq),
+          fromDeviceId, outgoing, frame.vlanTag);
+      } else if (ipv4.payload.icmpType === 0) {
+        // ICMP Echo Reply — ping success only if it came from the pinged address.
+        if (device.id === sim.originDeviceId && ipv4.srcIp === sim.pingTargetIp) {
+          sim.pingSuccess = true;
+          sim.pingTtl = ipv4.ttl;
+          sim.pingResponderIp = ipv4.srcIp;
+          logStep(device, "sim-icmp", `Received ICMP Echo Reply from ${ipv4.srcIp} (TTL=${ipv4.ttl})`);
+          // Don't generate outgoing — simulation will end after this step
+        }
+      } else if (ipv4.payload.icmpType === 11) {
+        // ICMP Time-Exceeded — a router dropped the packet at TTL 0 (traceroute hop).
+        if (device.id === sim.originDeviceId) {
+          sim.pingResponderIp = ipv4.srcIp;
+          sim.pingTimeExceeded = true;
+          logStep(device, "sim-icmp", `Received ICMP Time-Exceeded from ${ipv4.srcIp}`);
+        }
+      } else if (ipv4.payload.icmpType === 3) {
+        // ICMP Destination Unreachable — a filter REJECTed the flow somewhere
+        // along the path (real ping prints this; the run still reads as failed).
+        // Recorded apart from pingResponderIp, which traceroute reads as "the hop".
+        if (device.id === sim.originDeviceId) {
+          sim.pingUnreachableFrom = ipv4.srcIp;
+          logStep(device, "sim-icmp", `Received ICMP Destination Unreachable from ${ipv4.srcIp}`);
+        }
+      }
+    } else if (ipv4.payload.type === "tcp") {
+      const tcp = ipv4.payload as TcpPayload;
+      if (ipv4.dstIp !== config.ipv4Address) return outgoing; // not for us
+      if (tcp.flags === "syn") {
+        if (!hostHasReturnRoute(config, ipv4.srcIp)) {
+          logStep(device, "sim-drop", `Cannot answer ${ipv4.srcIp} — no route (no default gateway)`);
+          return outgoing;
+        }
+        // Listener model: no openPorts list = accept on any port; otherwise RST.
+        const listening = !Array.isArray(config.openPorts) || config.openPorts.includes(tcp.dstPort);
+        learnOnLinkArp(config, ipv4.srcIp, frame.srcMac);
+        if (listening) {
+          logStep(device, "sim-tcp", `TCP SYN on port ${tcp.dstPort} — sending SYN-ACK`);
+          emitHostReply(device, config, hostReplyPath(config, ipv4.srcIp, frame.srcMac),
+            dstMac => createTcpSegment(config.macAddress || "", dstMac, config.ipv4Address || "", ipv4.srcIp, tcp.dstPort, tcp.srcPort, "syn-ack", 64, frame.vlanTag),
+            fromDeviceId, outgoing, frame.vlanTag);
+        } else {
+          logStep(device, "sim-drop", `TCP SYN on closed port ${tcp.dstPort} — sending RST`);
+          emitHostReply(device, config, hostReplyPath(config, ipv4.srcIp, frame.srcMac),
+            dstMac => createTcpSegment(config.macAddress || "", dstMac, config.ipv4Address || "", ipv4.srcIp, tcp.dstPort, tcp.srcPort, "rst", 64, frame.vlanTag),
+            fromDeviceId, outgoing, frame.vlanTag);
+        }
+      } else if (tcp.flags === "syn-ack") {
+        logStep(device, "sim-tcp", `TCP SYN-ACK from ${ipv4.srcIp}:${tcp.srcPort} — sending ACK (connection established)`);
+        if (device.id === sim.originDeviceId) {
+          sim.tcpSuccess = true;
+          sim.pingResponderIp = ipv4.srcIp;
+        }
+        outgoing.push({ frame: createTcpSegment(config.macAddress || "", frame.srcMac, config.ipv4Address || "", ipv4.srcIp, tcp.dstPort, tcp.srcPort, "ack", 64, frame.vlanTag), toDeviceId: fromDeviceId! });
+        // HTTP: once the connection is up, the client immediately sends its GET.
+        if (sim.mode === "http" && device.id === sim.originDeviceId) {
+          const host = sim.dnsName || ipv4.srcIp;
+          logStep(device, "sim-tcp", `HTTP GET ${sim.httpPath} (Host: ${host})`);
+          outgoing.push({ frame: createHttpRequest(config.macAddress || "", frame.srcMac, config.ipv4Address || "", ipv4.srcIp, tcp.dstPort, tcp.srcPort, sim.httpPath, host, 64, frame.vlanTag), toDeviceId: fromDeviceId! });
+        }
+      } else if (tcp.flags === "rst") {
+        if (device.id === sim.originDeviceId) {
+          sim.tcpRefused = true;
+          logStep(device, "sim-drop", `TCP RST from ${ipv4.srcIp}:${tcp.srcPort} — connection refused`);
+        }
+      } else if (tcp.flags === "ack" && tcp.http?.kind === "request") {
+        // Server side: an HTTP GET arrived on the established connection. The web
+        // service listens on port 80 — a GET to any other (open) port goes
+        // unanswered, like connecting to a port with no HTTP server behind it.
+        if (config.httpEnabled && tcp.dstPort === 80) {
+          const title = config.httpTitle || `${device.name} — RouteSim web server`;
+          logStep(device, "sim-tcp", `HTTP ${tcp.http.method} ${tcp.http.path} → 200 OK`);
+          emitHostReply(device, config, hostReplyPath(config, ipv4.srcIp, frame.srcMac), dstMac => createHttpResponse(config.macAddress || "", dstMac, config.ipv4Address || "", ipv4.srcIp, tcp.dstPort, tcp.srcPort, 200, "OK", title, 64, frame.vlanTag), fromDeviceId, outgoing, frame.vlanTag);
+        } else {
+          logStep(device, "sim-drop", `HTTP ${tcp.http.method} ${tcp.http.path} on port ${tcp.dstPort} — no web service (no response)`);
+        }
+      } else if (tcp.flags === "ack" && tcp.http?.kind === "response") {
+        // Client side: the HTTP response came back.
+        if (device.id === sim.originDeviceId) {
+          sim.httpStatus = tcp.http.status ?? null;
+          sim.httpStatusText = tcp.http.statusText ?? null;
+          sim.httpServerTitle = tcp.http.title ?? null;
+          sim.httpSuccess = (tcp.http.status ?? 0) >= 200 && (tcp.http.status ?? 0) < 300;
+          logStep(device, "sim-tcp", `HTTP ${tcp.http.status} ${tcp.http.statusText} from ${ipv4.srcIp}`);
+        }
+      } else if (tcp.flags === "ack") {
+        logStep(device, "sim-tcp", `TCP ACK from ${ipv4.srcIp} — handshake complete`);
+      }
+    } else if (ipv4.payload.type === "dns") {
+      const dns = ipv4.payload as DnsPayload;
+      if (ipv4.dstIp !== config.ipv4Address) return outgoing; // not for us
+      if (dns.op === "query") {
+        // A query sent to a host that is not a nameserver (a PC named in
+        // resolv.conf by mistake). It used to vanish without a word — a stopped
+        // dnsmasq was explained, a plain host was not. Nothing listens on
+        // UDP/53 here, so answer as a real host does: ICMP Port Unreachable,
+        // which the asker's nslookup reads as "connection refused".
+        logStep(device, "sim-drop", `DNS query for ${dns.name} — ${device.name} runs no DNS service (UDP/53 closed), sending ICMP Port Unreachable`);
+        emitHostReply(device, config, hostReplyPath(config, ipv4.srcIp, frame.srcMac),
+          dstMac => createIcmpDestUnreachable(config.macAddress || "", dstMac, config.ipv4Address || "", ipv4.srcIp, 64, frame.vlanTag, icmpOriginalOf(ipv4)),
+          fromDeviceId, outgoing, frame.vlanTag);
+        return outgoing;
+      }
+      if (dns.op === "response" && device.id === sim.originDeviceId && dns.name === sim.dnsName) {
+        if (dns.address) {
+          sim.dnsResolvedIp = dns.address;
+          logStep(device, "sim-dns", `DNS: ${dns.name} is ${dns.address}`);
+          // Resolve-then-act: launch the flow the name lookup was for.
+          if (sim.resolveThen && fromDeviceId) {
+            sim.pingTargetIp = dns.address;
+            const followOn = buildFollowOnFrames(device, config, dns.address, sim.resolveThen, sim.tcpTargetPort, frame.vlanTag);
+            if (typeof followOn === "string") {
+              logStep(device, "sim-drop", followOn);
+            } else {
+              for (const f of followOn) outgoing.push({ frame: f, toDeviceId: fromDeviceId });
+            }
+          }
+        } else {
+          logStep(device, "sim-drop", `DNS: ${dns.name} — NXDOMAIN (no such name)`);
+        }
+      }
+    } else if (ipv4.payload.type === "dhcp") {
+      const dhcp = ipv4.payload as DhcpPayload;
+      // Only process DHCP meant for this client
+      if (dhcp.clientMac !== config.macAddress) return outgoing;
+
+      if (dhcp.messageType === "offer") {
+        // First offer wins: with several DHCP servers on the segment the
+        // client requests from whoever answered first and ignores the rest.
+        if (sim.dhcpOfferTaken) {
+          logStep(device, "sim-dhcp", `Ignoring competing DHCP Offer from ${dhcp.serverIp} (already requesting)`);
+          return outgoing;
+        }
+        sim.dhcpOfferTaken = true;
+        logStep(device, "sim-dhcp", `Received DHCP Offer: ${dhcp.assignedIp} from ${dhcp.serverIp}`);
+        const request = createDhcpRequest(config.macAddress, dhcp.assignedIp!, dhcp.serverIp!, dhcp.transactionId, frame.vlanTag);
+        if (fromDeviceId) outgoing.push({ frame: request, toDeviceId: fromDeviceId });
+      } else if (dhcp.messageType === "ack") {
+        logStep(device, "sim-dhcp", `Received DHCP ACK: assigned ${dhcp.assignedIp}, gateway ${dhcp.gatewayIp}`);
+        config.ipv4Address = dhcp.assignedIp || "";
+        config.ipSource = "dhcp";
+        if (dhcp.prefixLength != null) config.prefixLength = dhcp.prefixLength; // subnet-mask option
+        config.gatewayIpv4Address = dhcp.gatewayIp || "";
+        if (dhcp.dnsServerIp) config.dnsServerIp = dhcp.dnsServerIp; // DNS option (6)
+        // Learn router MAC in ARP table — but only when the box that answered
+        // IS the gateway (server==gateway, the usual router-runs-DHCP case). A
+        // standalone DHCP server on a different IP has a different MAC, so
+        // binding it to the gateway IP would poison the client's ARP table;
+        // there, let the client ARP for its gateway on the first off-subnet send.
+        if (dhcp.gatewayIp && dhcp.gatewayIp === dhcp.serverIp && frame.srcMac && frame.srcMac !== BROADCAST_MAC) {
+          learnArp(config, dhcp.gatewayIp, frame.srcMac);
+        }
+        sim.dhcpSuccess = true;
+        sim.dhcpAssignedIp = dhcp.assignedIp || null;
+        sim.dhcpAssignedGateway = dhcp.gatewayIp || null;
+      }
+    }
+  }
+
+  return outgoing;
+}
+
+// After a DNS answer, the origin host starts the flow it resolved the name
+// for: an ICMP echo (ping) or a TCP SYN (nc). Same next-hop decision as the
+// setup builders — on-subnet direct, otherwise via the default gateway — with
+// the real frame buffered behind an ARP request when the MAC is unknown.
+function buildFollowOnFrames(device: Device, config: DeviceConfig, dstIp: string, then: "ping" | "tcp" | "http", port: number | null, vlanTag: number | null): EthernetFrame[] | string {
+  const sim = state.simulation;
+  // The origin host just received a DNS answer addressed to it, so both are set
+  // (the `|| ""` is the same fallback the other host handlers use).
+  const srcIp = config.ipv4Address || "";
+  const srcMac = config.macAddress || "";
+  let nextHopIp = dstIp;
+  if (!sameSubnet(srcIp, dstIp, prefixOf(config))) {
+    if (!config.gatewayIpv4Address) return `Cannot reach ${dstIp} — no default gateway`;
+    nextHopIp = config.gatewayIpv4Address;
+  }
+  const srcPort = 30000 + (sim.stepIndex % 20000); // deterministic ephemeral port
+  // tcp and http both open with a SYN (HTTP sends its GET once established); ping is ICMP.
+  const make = (dstMac: string) => then === "ping"
+    ? createIcmpEchoRequest(srcMac, dstMac, srcIp, dstIp, 64, vlanTag)
+    : createTcpSegment(srcMac, dstMac, srcIp, dstIp, srcPort, port ?? 80, "syn", 64, vlanTag);
+  const arpEntry = (config.arpTable || []).find((e) => e.ipv4Address === nextHopIp);
+  if (arpEntry) return [make(arpEntry.macAddress)];
+  const pendingKey = `${device.id}:${nextHopIp}`;
+  if (!sim.pendingArp[pendingKey]) sim.pendingArp[pendingKey] = [];
+  sim.pendingArp[pendingKey].push(make("00:00:00:00:00:00"));
+  return [createArpRequest(srcMac, srcIp, nextHopIp, vlanTag)];
+}
+
+// Relay an intercepted frame (net.ipv4.ip_forward on): the host forwards an
+// IPv4 frame addressed to its MAC but bound for another IP — issue #4. A real
+// host router: decrement TTL, rewrite the source MAC to its own, resolve the
+// true next hop from its OWN (unpoisoned) ARP cache, and send it back out the
+// one NIC toward that hop. The source/destination IPs are untouched (no NAT),
+// so the victim's traffic reaches its destination and the reply still returns —
+// a silent man-in-the-middle. A cold next-hop MAC is ARP-resolved first (the
+// frame buffered in pendingArp, flushed by the host's ARP-reply handler).
+// ─── Server processing (dnsmasq: DNS + DHCP) ─────────────────────────────────
+
+// A server is a host that also runs dnsmasq. Service frames (DNS queries to
+// its address, DHCP broadcasts) are answered here; everything else — ARP,
+// ICMP, TCP, its own client flows — falls through to the host handler.
+export function processAtServer(device: Device, frame: EthernetFrame, fromDeviceId: string | null): OutgoingFrame[] {
+  const config = device.config;
+  if (!device.poweredOff && config && frame.payload.type === "ipv4") {
+    const ipv4 = frame.payload as Ipv4Payload;
+    const running = config.dnsmasqRunning !== false;
+
+    // DHCP: dnsmasq serves leases once a dhcp-range is configured.
+    if (running && ipv4.dstIp === "255.255.255.255" && ipv4.payload.type === "dhcp"
+        && config.dhcpRangeStart && config.dhcpRangeEnd && config.ipv4Address) {
+      return handleServerDhcp(device, fromDeviceId!, ipv4.payload as DhcpPayload, frame);
+    }
+
+    // DNS: answer A-record queries addressed to this server.
+    if (ipv4.payload.type === "dns" && ipv4.payload.op === "query" && ipv4.dstIp === config.ipv4Address) {
+      if (!running) {
+        logStep(device, "sim-drop", `DNS query for ${ipv4.payload.name} — dnsmasq is not running`);
+        return [];
+      }
+      if (!hostHasReturnRoute(config, ipv4.srcIp)) {
+        logStep(device, "sim-drop", `Cannot answer ${ipv4.srcIp} — no route (no default gateway)`);
+        return [];
+      }
+      learnOnLinkArp(config, ipv4.srcIp, frame.srcMac);
+      const dns = ipv4.payload as DnsPayload;
+      // Manual A-records first, then the auto-zone: any device's hostname
+      // resolves to its IP without a configured record.
+      const record = (config.dnsRecords || []).find(r => r.name === dns.name.toLowerCase());
+      const address = record?.ip ?? hostnameToIp(dns.name);
+      logStep(device, address ? "sim-dns" : "sim-drop",
+        address ? `DNS query: ${dns.name} → ${address}` : `DNS query: ${dns.name} — NXDOMAIN`);
+      const out: OutgoingFrame[] = [];
+      emitHostReply(device, config, hostReplyPath(config, ipv4.srcIp, frame.srcMac),
+        dstMac => createDnsResponse(config.macAddress || "", dstMac, config.ipv4Address || "", ipv4.srcIp, dns.name, address, dns.id, 64, frame.vlanTag),
+        fromDeviceId, out, frame.vlanTag);
+      return out;
+    }
+  }
+  return processAtComputer(device, frame, fromDeviceId);
+}
+
+// The dnsmasq DHCP side: offer an address from the configured dhcp-range,
+// ACK requests addressed to this server, and hand out the subnet mask, the
+// router option (option:router, defaulting to the server itself — dnsmasq's
+// own default) and this server as the nameserver (option 6).
+function handleServerDhcp(device: Device, fromDeviceId: string, dhcp: DhcpPayload, frame: EthernetFrame): OutgoingFrame[] {
+  const outgoing: OutgoingFrame[] = [];
+  const config = device.config;
+  const serverIp = config.ipv4Address || "";
+  const routerIp = config.dhcpRouterIp || serverIp;
+
+  if (dhcp.messageType === "discover") {
+    const allocatedIp = allocateServerDhcpIp(device, dhcp.clientMac);
+    if (!allocatedIp) {
+      logStep(device, "sim-drop", `DHCP Discover from ${dhcp.clientMac}: no addresses available in dhcp-range`);
+      return outgoing;
+    }
+    logStep(device, "sim-dhcp", `DHCP Discover from ${dhcp.clientMac} — offering ${allocatedIp}`);
+    const offer = createDhcpOffer(config.macAddress || "", serverIp, dhcp.clientMac, allocatedIp,
+      dhcp.transactionId, frame.vlanTag, prefixOf(config), routerIp, serverIp);
+    outgoing.push({ frame: offer, toDeviceId: fromDeviceId });
+  } else if (dhcp.messageType === "request") {
+    // Only ACK requests addressed to this server (the client may have taken a
+    // competing server's offer).
+    if (dhcp.serverIp && dhcp.serverIp !== serverIp) return outgoing;
+    const requestedIp = dhcp.requestedIp || "";
+    if (!Array.isArray(config.dhcpLeases)) config.dhcpLeases = [];
+    config.dhcpLeases = normaliseDhcpLeases(config.dhcpLeases);
+    const existingLease = config.dhcpLeases.find(l => l.macAddress === dhcp.clientMac);
+    if (existingLease) existingLease.ipv4Address = requestedIp;
+    else config.dhcpLeases.push({ macAddress: dhcp.clientMac, ipv4Address: requestedIp });
+    learnArp(config, requestedIp, dhcp.clientMac);
+    logStep(device, "sim-dhcp", `DHCP Request from ${dhcp.clientMac} for ${requestedIp} — sending ACK`);
+    const ack = createDhcpAck(config.macAddress || "", serverIp, dhcp.clientMac, requestedIp,
+      dhcp.transactionId, frame.vlanTag, prefixOf(config), routerIp, serverIp);
+    outgoing.push({ frame: ack, toDeviceId: fromDeviceId });
+  }
+
+  return outgoing;
+}

@@ -38,7 +38,7 @@ The toolchain is esbuild plus bun. See [build.md](build.md).
 
 | Path | What it is |
 |---|---|
-| `src/` | All application source (TypeScript). 43 files, about 18,000 lines. Entry point `src/app.ts`. |
+| `src/` | All application source (TypeScript). 64 files, about 25,000 lines. Entry point `src/app.ts`. |
 | `src/terminal/` | The per-device command lines: dispatch core plus one module per emulated OS. |
 | `template.html` | The page skeleton: ribbon, canvas, inspector, dock, modals. Contains `{{STYLES}}` and `{{SCRIPT}}` placeholders. |
 | `styles.css` | All styling, including the three theme blocks and per-device palette variables. |
@@ -127,7 +127,15 @@ Every source file, grouped by layer. Line counts are approximate and indicate we
 
 | File | Lines | Role | Key exports | Doc |
 |---|---:|---|---|---|
-| `engine.ts` | 3,060 | The run loop (process and animate), one `processAt<Type>` handler per device type, NAT, stateful firewalling, DHCP servers, the packet capture and its history, network boot, headless runs, traceroute. Imports no view and no device shell: results reach the UI through `sync()` and the session/dock helpers in `state.ts`. | `startSimulation`, `stopSimulation`, `stepOnce`, `runSimulationHeadless`, `runTraceroute`, `startNetworkBoot`, `captureEntriesFor` | [engine.md](src/engine.md), [nat.md](src/nat.md), [firewall.md](src/firewall.md), [red-team.md](src/red-team.md) |
+| `engine.ts` | 1,458 | The run loop (process and animate), link admission (`admitOnLink`), the `PROCESSORS` map, the packet capture and its history, network boot, headless runs, traceroute, the post-mortem. The per-device handlers live in `handlers/` and are re-exported from here. Imports no view and no device shell: results reach the UI through `sync()` and the session/dock helpers in `state.ts`. | `startSimulation`, `stopSimulation`, `stepOnce`, `runSimulationHeadless`, `runTraceroute`, `startNetworkBoot`, `captureEntriesFor` | [engine.md](src/engine.md), [red-team.md](src/red-team.md) |
+| `handlers/shared.ts` | 187 | Helpers every handler shares: the step log (`logStep`), ARP learning, router interface names, a host's reply path, and the `OutgoingFrame` type. | `logStep`, `learnArp`, `ifaceName`, `emitHostReply`, `OutgoingFrame` | [engine.md](src/engine.md) |
+| `handlers/host.ts` | 390 | End systems: the computer/laptop handler and the server (dnsmasq DNS + DHCP, HTTP), plus the `AttackContext` the offensive logic is handed. | `processAtComputer`, `processAtServer`, `attackCtx` | [engine.md](src/engine.md) |
+| `handlers/switch.ts` | 272 | Layer 1–2: MAC learning and flooding, VLANs, SPAN, BPDU relay; the hub; the passive IDS sensor. | `processAtSwitch`, `processAtHub`, `processAtIds` | [engine.md](src/engine.md) |
+| `handlers/router.ts` | 501 | Layer 3: router ARP/DHCP, TTL and ICMP errors, routing, and the internet transit cloud. | `processAtRouter`, `processAtInternet` | [engine.md](src/engine.md) |
+| `handlers/nat.ts` | 153 | PAT outbound, the restore inbound, and static port-forwarding. | `natRestoreInbound` | [engine.md](src/engine.md) |
+| `handlers/firewall.ts` | 238 | Netfilter rule matching, connection tracking, REJECT responses, and the transparent firewall device. | `processAtFirewall`, `evaluateFirewall`, `connectionState`, `firewallRuleMatches` | [engine.md](src/engine.md) |
+| `handlers/dhcp.ts` | 133 | Address allocation for router and server pools, and APIPA self-assignment. | `allocateDhcpIp`, `assignApipa` | [engine.md](src/engine.md) |
+| `handlers/access.ts` | 216 | The 802.11 join and the 802.1X (EAP / RADIUS) exchange, shared by hosts and switches. | `handleDot11`, `handleDot1x` | [engine.md](src/engine.md) |
 | `terminal/core.ts` | 350 | Terminal sessions, the bottom dock (terminals, console, sim log), prompt and history, and `CLI_DISPATCH` by device type. | `runTerminalCommand`, `openTerminalFor`, `syncTerminal`, `terminalLineFor`, `runDeviceCommand` | [terminal.md](src/terminal.md) |
 | `terminal/host.ts` | 350 | Linux shell for PCs: `ip`, `arp`, `ping`, `traceroute`, `nslookup`, `nc`, `dhcp`. Host mutators shared with the inspector. | `runHostTerminalCommand`, `setHostIp`, `setHostGateway` | [terminal.md](src/terminal.md) |
 | `terminal/server.ts` | 135 | Host shell plus dnsmasq: conf directives and `systemctl`. | `runServerTerminalCommand`, `applyDnsmasqConfLine` | [dns.md](src/dns.md) |
@@ -146,7 +154,7 @@ The Kali PC + Red Team actor code is grouped here, separated from general networ
 | File | Layer | Role | Key exports |
 |---|---|---|---|
 | `security/offensive/attacks.ts` | L2 | The attack frame builders (SYN scan, ping sweep, ARP spoof, the merge). Reaches `findFirstHop` / `findPingTarget` from `simulation.ts`; imports no engine. | `buildScanEvents`, `buildSweepEvents`, `buildArpSpoofEvents`, `buildAttackEvents`, `macForIp` |
-| `security/offensive/engine-logic.ts` | L3 | The engine-side attack logic — the reply tally, the MITM relay, the ARP-poison detector, the nmap report. Injected into `engine.ts` via an `AttackContext` (and a type-only `OutgoingFrame` import), so it never imports the engine at runtime, keeping `engine.ts` out of any cycle. | `processAttacker`, `forwardIntercepted`, `recordArpPoison`, `buildAttackReport`, `AttackContext` |
+| `security/offensive/engine-logic.ts` | L3 | The engine-side attack logic — the reply tally, the MITM relay, the ARP-poison detector, the nmap report. Handed its two engine-side helpers as an `AttackContext` (built in `handlers/host.ts`; `OutgoingFrame` is a type-only import), so it imports neither the engine nor a handler at runtime and no cycle forms. | `processAttacker`, `forwardIntercepted`, `recordArpPoison`, `buildAttackReport`, `AttackContext` |
 | `security/offensive/red-team.ts` | L3 | `launchRedTeam`, the autonomous-Play trigger (actor only); imports the engine's `startSimulation`, called from `ui.ts`. | `launchRedTeam` |
 | `security/offensive/inspector.ts` | L4 | The Red Team actor's inspector panel; imported into `INSPECTOR_SECTIONS`. | `renderAttackerSection`, `bindAttackerControls` |
 
@@ -426,7 +434,7 @@ bash build.sh
 1. Add the type to `DeviceType` and its config fields to `types.ts`.
 2. Add a `DEVICE_SPECS` entry in `device-registry.ts`: label, prefix, size, palette, icon, defaults, `defaultPorts` (if it has an Ethernet port count), and its `roles` — `host` (an IP end-system: ping/name target, inspector host fields, IP label, a MAC on creation), `singleNic` (one cable, no port picker), `bootable` (Play network-boots it), `dot1xSupplicant`, `hostname` and `terminal` (`true`, `false`, or `"managed"` for "only with the management plane on"). Every capability check reads these through `isHost`/`hasSingleNic`/`isBootable`/`isDot1xSupplicant`/`hasHostname`/`offersTerminal`, so a correct entry classifies the type everywhere at once — never add a hand-written list of device types. `tests/device-registry.test.ts` checks that each consumer agrees with the spec for every type.
 3. Add normalisation in `normalise.ts` and a payload branch in `config.ts`. The exhaustiveness test enforces the second.
-4. Add `processAt<Type>` to `engine.ts` and register it in `PROCESSORS`.
+4. Add `processAt<Type>` to the fitting file in `src/handlers/` (or a new one) and register it in `PROCESSORS` in `engine.ts`. A handler file never imports `engine.ts`.
 5. Optionally add a shell in `terminal/`, register it in `CLI_DISPATCH`, and give it a prompt in `terminalPromptText`. The registry test fails if `CLI_DISPATCH` and the `terminal` role disagree.
 6. Add `--<palette>-*` CSS variables for every theme, and a tool button in `template.html`.
 7. Add a help entry in `help.ts`. The help test enforces it.
@@ -448,4 +456,4 @@ These are recorded rather than fixed. None is a correctness problem today.
 - **`terminal/router.ts` imports routing functions from `engine.ts`**, which only re-exports them from `routing.ts`. Importing `routing.ts` directly would take the router shell out of the engine's import set, though the engine-to-terminal cycle would remain.
 - **The `linkUp` device callback is vestigial.** `devices.addLink` still fires it, but nothing registers it.
 - **Interface references by name do not follow renumbering.** RIP passive interfaces and pre-cable interface config are stored by name. Peer-keyed state is preferred for new features.
-- **`engine.ts` is large.** At about 3,060 lines it holds the run loop, every device handler, NAT and firewalling. `routing.ts`, `stp.ts` and the sim-log view (`simlog-view.ts`) have been extracted, and it is out of every import cycle; the per-device handlers are the natural next split. It still writes a little chrome itself (`dom.modeLabel`, the transport pill in `updateSimControls`).
+- **`engine.ts` still writes a little chrome itself** (`dom.modeLabel`, the transport pill in `updateSimControls`). The per-device handlers, NAT and firewalling have been split into `handlers/`, joining the earlier `routing.ts`, `stp.ts` and `simlog-view.ts` extractions; `tests/architecture.test.ts` pins that no handler imports the engine.

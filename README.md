@@ -44,7 +44,8 @@ routesim/
     ├── device-registry.ts # Per-type device spec (label, icon, palette, defaults, capability roles)
     ├── state.ts        # Global state singleton, undo/redo, callback registry
     ├── devices.ts      # Device/link CRUD, LAN collapse/expand
-    ├── engine.ts       # Simulation engine: per-device frame processing
+    ├── engine.ts       # Simulation engine: the run loop, link admission, capture
+    ├── handlers/       # Per-device frame processing: host, switch, router, NAT, firewall, DHCP
     ├── routing.ts      # Routing table, longest-prefix match, RIP convergence
     ├── stp.ts          # Spanning Tree (802.1D): root election, port roles, loop-breaking
     ├── snort.ts        # Snort rule parse/match for the passive IDS sensor
@@ -92,7 +93,7 @@ Modules are organized to keep concerns separate while producing a flat IIFE bund
 | `device-registry.ts` | One spec per device type: label, name prefix, size, palette, icon, defaults, default port count, and capability roles (host, single NIC, bootable, 802.1X supplicant, hostname, terminal) |
 | `state.ts` | The single `state` object, undo/redo stacks, and a **callback registry** for breaking circular deps |
 | `devices.ts` | Add/remove/move devices and links, LAN group logic |
-| `engine.ts` + `routing.ts` | Frame-level simulation: per-device processors, headless runs, traceroute, routing/RIP |
+| `engine.ts` + `handlers/` + `routing.ts` | Frame-level simulation: the run loop, per-device processors (`handlers/`), headless runs, traceroute, routing/RIP |
 | `stp.ts` | Spanning Tree (802.1D): root election, port roles/states, loop-breaking + broadcast-storm detection |
 | `simulation.ts` | Event builders (`buildPingEvents`/`buildConnectEvents`/`buildResolveEvents`/`buildDhcpEvents`), L2 BFS reachability |
 | `diagnostics.ts` + `stress.ts` | Runtime state invariants and deterministic command-mutation stress testing |

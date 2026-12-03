@@ -77,6 +77,13 @@ describe("import graph — the engine is out of the cycles (R106)", () => {
     expect(cycles().filter(component => component.includes("engine.ts"))).toEqual([]);
   });
 
+  it("no per-device handler imports the engine — the dependency runs one way", () => {
+    const handlers = [...graph.keys()].map(short).filter(file => file.startsWith("handlers/"));
+    expect(handlers.length).toBeGreaterThan(0);
+    for (const file of handlers) expect(reach(file).has("engine.ts"), file).toBe(false);
+    expect(handlers.every(file => reach("engine.ts").has(file))).toBe(true);
+  });
+
   it("engine.ts reaches no presentation module and no device shell, even indirectly", () => {
     const reached = [...reach("engine.ts")];
     expect(reached.filter(file => PRESENTATION.includes(file) || isTerminal(file))).toEqual([]);

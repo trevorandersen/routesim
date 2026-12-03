@@ -23,7 +23,7 @@ Marking interfaces is the whole configuration — overload on the outside
 interface address is implicit (a deliberate simplification of Cisco's
 `ip nat inside source list … overload`; the marks are the teaching core).
 
-## How translation works (`engine.ts`)
+## How translation works (`handlers/nat.ts`, called from `handlers/router.ts`)
 
 - **Outbound** (`natTranslateOutbound`): a packet entering an `inside`
   interface and routed out an `outside` interface gets its source rewritten to

@@ -8563,6 +8563,1487 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     return likelyCause({ from, target, kind, port, log: run2.log, diagnosis: run2.diagnosis, resolvedIp: run2.resolvedIp, refused: run2.refused });
   }
 
+  // src/handlers/shared.ts
+  function linkPeer(device, link) {
+    return getDevice(link.from === device.id ? link.to : link.from);
+  }
+  function ownsIp(device, ip) {
+    const cfg = device.config;
+    return cfg?.ipv4Address === ip || !!cfg?.interfaces?.some((iface) => iface.ipv4Address === ip);
+  }
+  function hostReplyPath(config, dstIp, ingressMac) {
+    const srcIp = config.ipv4Address;
+    if (sameSubnet(srcIp, dstIp, prefixOf(config))) return { dstMac: ingressMac };
+    const gw = config.gatewayIpv4Address;
+    if (!gw || !isValidIpv4(gw)) return { drop: `Cannot reply to ${dstIp} \u2014 no route (no default gateway)` };
+    if (!sameSubnet(srcIp, gw, prefixOf(config))) return { drop: `Cannot reply to ${dstIp} \u2014 gateway ${gw} is not on this host's subnet` };
+    const entry = (config.arpTable || []).find((e) => e.ipv4Address === gw);
+    return entry ? { dstMac: entry.macAddress } : { arpFor: gw };
+  }
+  function emitHostReply(device, config, path, make, fromDeviceId, outgoing, vlanTag) {
+    if ("drop" in path) {
+      logStep(device, "sim-drop", path.drop);
+      return;
+    }
+    if (!fromDeviceId) return;
+    if ("dstMac" in path) {
+      outgoing.push({ frame: make(path.dstMac), toDeviceId: fromDeviceId });
+      return;
+    }
+    const sim = state.simulation;
+    const key = `${device.id}:${path.arpFor}`;
+    (sim.pendingArp[key] ||= []).push(make("00:00:00:00:00:00"));
+    logStep(device, "sim-arp", `Reply must go via the gateway \u2014 sending ARP Request for ${path.arpFor}`);
+    outgoing.push({ frame: createArpRequest(config.macAddress || "", config.ipv4Address || "", path.arpFor, vlanTag), toDeviceId: fromDeviceId });
+  }
+  function hostHasReturnRoute(config, srcIp) {
+    if (!config?.ipv4Address) return false;
+    if (sameSubnet(config.ipv4Address, srcIp, prefixOf(config))) return true;
+    return Boolean(config.gatewayIpv4Address);
+  }
+  var ifaceNameCaches = /* @__PURE__ */ new Map();
+  function resetIfaceNames() {
+    ifaceNameCaches = /* @__PURE__ */ new Map();
+  }
+  var ifaceKey = (peerId, vlanTag) => vlanTag == null ? peerId : `${peerId}#${vlanTag}`;
+  function buildIfaceNames(router) {
+    const names = /* @__PURE__ */ new Map();
+    for (const iface of routerInterfacesWithNames(router, true)) {
+      const key = ifaceKey(iface.peerId, iface.config?.vlanTag);
+      if (!names.has(key)) names.set(key, iface.name);
+      const dot = iface.name.indexOf(".");
+      if (dot > 0 && !names.has(iface.peerId)) names.set(iface.peerId, iface.name.slice(0, dot));
+    }
+    return names;
+  }
+  function ifaceName(router, iface) {
+    const peerId = iface.peerId || "";
+    const key = ifaceKey(peerId, iface.vlanTag);
+    let cache = ifaceNameCaches.get(router.id);
+    const fresh = cache && cache.devices === state.devices && cache.links === state.links && cache.linkCount === state.links.length;
+    if (!cache || !fresh || !cache.names.has(key)) {
+      cache = { devices: state.devices, links: state.links, linkCount: state.links.length, names: buildIfaceNames(router) };
+      ifaceNameCaches.set(router.id, cache);
+    }
+    const name = cache.names.get(key);
+    if (name) return name;
+    const peer = peerId ? getDevice(peerId) : void 0;
+    if (peer) return `the interface to ${peer.name}`;
+    return iface.name || "an unnamed interface";
+  }
+  function learnArp(config, ip, mac) {
+    config.arpTable = normaliseArpTable(config.arpTable || []);
+    const existing = config.arpTable.find((e) => e.ipv4Address === ip);
+    if (existing) {
+      existing.macAddress = mac;
+    } else {
+      config.arpTable.push({ ipv4Address: ip, macAddress: mac });
+    }
+  }
+  function learnOnLinkArp(config, ip, mac) {
+    if (config?.ipv4Address && sameSubnet(config.ipv4Address, ip, prefixOf(config))) learnArp(config, ip, mac);
+  }
+  function isGroupMac(mac) {
+    const first = parseInt(mac.slice(0, 2), 16);
+    return Number.isFinite(first) && (first & 1) === 1;
+  }
+  function learnRouterArp(iface, ip, mac) {
+    iface.arpTable = normaliseArpTable(iface.arpTable || []);
+    const existing = iface.arpTable.find((e) => e.ipv4Address === ip);
+    if (existing) {
+      existing.macAddress = mac;
+    } else {
+      iface.arpTable.push({ ipv4Address: ip, macAddress: mac });
+    }
+  }
+  function logStep(device, kind, summary) {
+    const sim = state.simulation;
+    const entry = {
+      step: sim.stepIndex,
+      deviceId: device.id,
+      deviceName: device.name,
+      action: summary,
+      kind,
+      summary: `[Step ${sim.stepIndex}] ${device.name}: ${summary}`
+    };
+    sim.log.push(entry);
+  }
+
+  // src/handlers/firewall.ts
+  function parseFirewallAddress(pattern) {
+    const slash = pattern.indexOf("/");
+    if (slash < 0) {
+      const ip = parseIpv4(pattern);
+      return ip === null ? null : cidrOf(ip, 32);
+    }
+    const net = parseIpv4(pattern.slice(0, slash));
+    const bits = parseInt(pattern.slice(slash + 1), 10);
+    if (net === null || !(bits >= 0 && bits <= 32)) return null;
+    return cidrOf(net, bits);
+  }
+  var firewallAddressCache = /* @__PURE__ */ new Map();
+  function firewallAddress(pattern) {
+    let parsed = firewallAddressCache.get(pattern);
+    if (parsed === void 0) {
+      parsed = parseFirewallAddress(pattern);
+      if (firewallAddressCache.size >= 4096) firewallAddressCache.clear();
+      firewallAddressCache.set(pattern, parsed);
+    }
+    return parsed;
+  }
+  function addressMatches(addr, pattern) {
+    if (addr === null) return false;
+    const cidr = firewallAddress(pattern);
+    return cidr !== null && cidrHas(cidr, addr);
+  }
+  function ruleMatchesParsed(rule, ipv4, srcAddr, dstAddr, conn) {
+    if (rule.protocol && rule.protocol !== "all") {
+      const proto = ipv4.protocol === 1 ? "icmp" : ipv4.protocol === 6 ? "tcp" : ipv4.protocol === 17 ? "udp" : "other";
+      if (rule.protocol !== proto) return false;
+    }
+    if (rule.dport != null) {
+      if (ipv4.payload.type !== "tcp" || ipv4.payload.dstPort !== rule.dport) return false;
+    }
+    if (rule.icmpType) {
+      if (ipv4.payload.type !== "icmp") return false;
+      if (rule.icmpType !== "any" && icmpTypeName(ipv4.payload.icmpType) !== rule.icmpType) return false;
+    }
+    if (rule.src && !addressMatches(srcAddr, rule.src)) return false;
+    if (rule.dst && !addressMatches(dstAddr, rule.dst)) return false;
+    if (rule.states && rule.states.length && !rule.states.includes(conn)) return false;
+    return true;
+  }
+  function connTuple(ipv4) {
+    const p = ipv4.payload;
+    if (p.type === "tcp") return { proto: "tcp", sport: p.srcPort, dport: p.dstPort };
+    const proto = ipv4.protocol === 1 ? "icmp" : ipv4.protocol === 17 ? "udp" : ipv4.protocol === 6 ? "tcp" : "other";
+    return { proto, sport: 0, dport: 0 };
+  }
+  function firewallUsesConntrack(device) {
+    return (device.config?.rules || []).some((r) => r.states && r.states.length > 0);
+  }
+  function connectionState(device, ipv4) {
+    const table = state.simulation.conntrack?.[device.id];
+    if (!table) return "new";
+    const { proto, sport, dport } = connTuple(ipv4);
+    for (const e of table) {
+      if (e.proto === proto && e.srcIp === ipv4.dstIp && e.dstIp === ipv4.srcIp && e.srcPort === dport && e.dstPort === sport) return "established";
+      if (e.established && e.proto === proto && e.srcIp === ipv4.srcIp && e.dstIp === ipv4.dstIp && e.srcPort === sport && e.dstPort === dport) return "established";
+    }
+    const p = ipv4.payload;
+    if (p.type === "icmp" && (p.icmpType === 11 || p.icmpType === 3) && p.original) {
+      const o = p.original;
+      for (const e of table) {
+        if (e.proto === o.proto && e.srcIp === o.srcIp && e.dstIp === o.dstIp && (e.srcPort === 0 || e.srcPort === o.flowId)) return "related";
+      }
+    }
+    return "new";
+  }
+  function trackConnection(device, ipv4) {
+    const sim = state.simulation;
+    if (!sim.conntrack) sim.conntrack = {};
+    const table = sim.conntrack[device.id] || (sim.conntrack[device.id] = []);
+    const { proto, sport, dport } = connTuple(ipv4);
+    const reply = table.find((e) => e.proto === proto && e.srcIp === ipv4.dstIp && e.dstIp === ipv4.srcIp && e.srcPort === dport && e.dstPort === sport);
+    if (reply) {
+      reply.established = true;
+      return;
+    }
+    if (table.some((e) => e.proto === proto && e.srcIp === ipv4.srcIp && e.dstIp === ipv4.dstIp && e.srcPort === sport && e.dstPort === dport)) return;
+    table.push({ proto, srcIp: ipv4.srcIp, dstIp: ipv4.dstIp, srcPort: sport, dstPort: dport, established: false });
+  }
+  function rejectResponse(frame, ipv4, srcMac, icmpSrcIp, vlanTag, fromDeviceId) {
+    if (!fromDeviceId) return null;
+    const inner = ipv4.payload;
+    if (inner.type === "tcp") {
+      const rst = createTcpSegment(srcMac, frame.srcMac, ipv4.dstIp, ipv4.srcIp, inner.dstPort, inner.srcPort, "rst", 64, vlanTag);
+      return { frame: rst, toDeviceId: fromDeviceId };
+    }
+    const unreach = createIcmpDestUnreachable(srcMac, frame.srcMac, icmpSrcIp, ipv4.srcIp, 64, vlanTag, icmpOriginalOf(ipv4));
+    return { frame: unreach, toDeviceId: fromDeviceId };
+  }
+  function evaluateFirewall(device, ipv4, chain = "forward", conn = "new") {
+    const rules = device.config?.rules || [];
+    const srcAddr = parseIpv4(ipv4.srcIp);
+    const dstAddr = parseIpv4(ipv4.dstIp);
+    for (let i = 0; i < rules.length; i++) {
+      const rule = rules[i];
+      if ((rule.chain || "forward") !== chain) continue;
+      if (ruleMatchesParsed(rule, ipv4, srcAddr, dstAddr, conn)) return rule.target;
+    }
+    return (device.config?.policy || {})[chain] || "accept";
+  }
+  function processAtFirewall(device, frame, fromDeviceId) {
+    const outgoing = [];
+    if (device.poweredOff) return outgoing;
+    const egressAll = linkedPortsFor(device.id).filter((p) => p !== null).map((p) => p.peer.id).filter((id) => id !== fromDeviceId);
+    const cfg = device.config;
+    if (fromDeviceId && frame.srcMac && frame.srcMac !== BROADCAST_MAC) {
+      cfg.macTable = normaliseMacTable(cfg.macTable || []);
+      const existing = cfg.macTable.find((e) => e.macAddress === frame.srcMac);
+      if (existing) existing.port = fromDeviceId;
+      else cfg.macTable.push({ macAddress: frame.srcMac, port: fromDeviceId, type: "DYNAMIC", vlan: "" });
+    }
+    if (frame.payload.type === "ipv4") {
+      const ipv4 = frame.payload;
+      const stateful = firewallUsesConntrack(device);
+      const conn = stateful ? connectionState(device, ipv4) : "new";
+      const tag = stateful ? `FORWARD, ${conn}` : "FORWARD";
+      const verdict = evaluateFirewall(device, ipv4, "forward", conn);
+      if (verdict !== "accept") {
+        logStep(device, "sim-drop", `Firewall ${verdict.toUpperCase()} ${frameLabel(frame)} ${ipv4.srcIp}\u2192${ipv4.dstIp} (${tag})`);
+        if (verdict === "reject") {
+          const resp = rejectResponse(frame, ipv4, frame.dstMac, ipv4.dstIp, frame.vlanTag, fromDeviceId);
+          if (resp) outgoing.push(resp);
+        }
+        return outgoing;
+      }
+      if (stateful) trackConnection(device, ipv4);
+      logStep(device, "sim-forward", `Firewall ACCEPT ${frameLabel(frame)} ${ipv4.srcIp}\u2192${ipv4.dstIp} (${tag})`);
+    }
+    let targets = egressAll;
+    if (frame.dstMac && frame.dstMac !== BROADCAST_MAC) {
+      const entry = (cfg.macTable || []).find((e) => e.macAddress === frame.dstMac);
+      if (entry && egressAll.includes(entry.port)) targets = [entry.port];
+    }
+    targets.forEach((toDeviceId, i) => {
+      outgoing.push({ frame: { ...frame, id: `${frame.id}-fw${i}` }, toDeviceId });
+    });
+    return outgoing;
+  }
+
+  // src/handlers/dhcp.ts
+  function allocateServerDhcpIp(device, clientMac) {
+    const config = device.config;
+    const start = ipv4ToInt(config.dhcpRangeStart);
+    const end = ipv4ToInt(config.dhcpRangeEnd);
+    if (end < start) return null;
+    const used = /* @__PURE__ */ new Set();
+    if (config.ipv4Address) used.add(config.ipv4Address);
+    const leases = normaliseDhcpLeases(config.dhcpLeases || []);
+    const mine = dhcpClientsOwn(clientMac, leases);
+    for (const lease of leases) if (lease !== mine.lease) used.add(lease.ipv4Address);
+    for (const d of state.devices) {
+      const ip = d.config?.ipv4Address;
+      if (ip && isValidIpv4(ip) && d !== mine.device) used.add(ip);
+    }
+    if (mine.lease && isValidIpv4(mine.lease.ipv4Address) && !used.has(mine.lease.ipv4Address)) {
+      const bound = ipv4ToInt(mine.lease.ipv4Address);
+      if (bound >= start && bound <= end) return mine.lease.ipv4Address;
+    }
+    for (let i = start; i <= end; i++) {
+      const candidate = intToIpv4(i);
+      if (!used.has(candidate)) return candidate;
+    }
+    return null;
+  }
+  function generateApipaAddress(self) {
+    for (let attempt = 0; attempt < 64; attempt++) {
+      const candidate = `169.254.${simRandomInt(1, 255)}.${simRandomInt(1, 255)}`;
+      if (!state.devices.some((d) => d !== self && d.config?.ipv4Address === candidate)) return candidate;
+    }
+    return `169.254.${simRandomInt(1, 255)}.${simRandomInt(1, 255)}`;
+  }
+  function assignApipa(device) {
+    const apipaIp = generateApipaAddress(device);
+    if (device.config) {
+      device.config.ipv4Address = apipaIp;
+      device.config.ipSource = "apipa";
+      device.config.prefixLength = 16;
+      device.config.gatewayIpv4Address = "";
+    }
+    return apipaIp;
+  }
+  function dhcpClientsOwn(clientMac, leases) {
+    if (!clientMac) return { lease: void 0, device: void 0 };
+    const mac = normaliseMacAddress(clientMac);
+    return {
+      lease: leases.find((l) => normaliseMacAddress(l.macAddress) === mac),
+      device: state.devices.find((d) => !!d.config?.macAddress && normaliseMacAddress(d.config.macAddress) === mac)
+    };
+  }
+  function allocateDhcpIp(iface, router, clientMac) {
+    if (!iface.ipv4Address || !isValidIpv4(iface.ipv4Address)) return null;
+    const ifPrefix = prefixOf(iface);
+    const net = ifPrefix <= 0 ? 0 : (ipv4ToInt(iface.ipv4Address) & 4294967295 << 32 - ifPrefix) >>> 0;
+    const size = 2 ** (32 - ifPrefix);
+    const first = net + 1, last = net + size - 2;
+    if (last < first) return null;
+    const start = size >= 256 ? net + 100 : first;
+    const usedIps = /* @__PURE__ */ new Set();
+    for (const ri of router.config?.interfaces || []) {
+      if (ri.ipv4Address && sameSubnet(ri.ipv4Address, iface.ipv4Address, ifPrefix)) {
+        usedIps.add(ri.ipv4Address);
+      }
+    }
+    const leases = normaliseDhcpLeases(iface.dhcpLeases || []);
+    const mine = dhcpClientsOwn(clientMac, leases);
+    for (const lease of leases) {
+      if (lease !== mine.lease) usedIps.add(lease.ipv4Address);
+    }
+    for (const d of state.devices) {
+      const ip = d.config?.ipv4Address;
+      if (ip && isValidIpv4(ip) && d !== mine.device && sameSubnet(ip, iface.ipv4Address, ifPrefix)) {
+        usedIps.add(ip);
+      }
+    }
+    usedIps.add(iface.ipv4Address);
+    if (mine.lease && isValidIpv4(mine.lease.ipv4Address) && !usedIps.has(mine.lease.ipv4Address)) {
+      const bound = ipv4ToInt(mine.lease.ipv4Address);
+      if (bound >= first && bound <= last) return mine.lease.ipv4Address;
+    }
+    const scan = (from, to) => {
+      for (let v = from; v <= to; v++) {
+        const c = intToIpv4(v);
+        if (!usedIps.has(c)) return c;
+      }
+      return null;
+    };
+    return scan(start, last) ?? (start > first ? scan(first, start - 1) : null);
+  }
+
+  // src/handlers/access.ts
+  function handleDot11(device, frame, fromDeviceId) {
+    const payload = frame.payload;
+    const ssid = payload.ssid;
+    const next = (subtype) => fromDeviceId ? [{ frame: createDot11Frame(frame.dstMac, frame.srcMac, subtype, ssid), toDeviceId: fromDeviceId }] : [];
+    const done = () => {
+      state.simulation.wifiAssociated = true;
+      logStep(device, "sim-wifi", `Associated to "${ssid}"`);
+      return [];
+    };
+    if (device.type === "access-point") {
+      const secured2 = !!device.config?.wifiPassword;
+      switch (payload.subtype) {
+        case "probe-req": {
+          const apSsid = (device.config?.ssid || "").trim();
+          if (ssid !== apSsid) {
+            const who = getDevice(fromDeviceId || "")?.name || "client";
+            state.simulation.wifiFailure = `${device.name} broadcasts "${apSsid}", not "${ssid}" \u2014 ${who} is probing for a different network (set matching SSIDs)`;
+            logStep(device, "sim-drop", `Probe Request for "${ssid}" ignored \u2014 ${device.name} broadcasts "${apSsid}"`);
+            return [];
+          }
+          logStep(device, "sim-wifi", `Probe Request for "${ssid}" \u2014 sending Probe Response`);
+          return next("probe-resp");
+        }
+        case "auth-req":
+          logStep(device, "sim-wifi", `Open-system Authentication \u2014 sending success`);
+          return next("auth-resp");
+        case "assoc-req":
+          logStep(device, "sim-wifi", `Association Request \u2014 sending Association Response${secured2 ? " (WPA2 follows)" : ""}`);
+          return next("assoc-resp");
+        case "eapol-start":
+          logStep(device, "sim-wifi", `WPA2 4-way handshake \u2014 sending Message 1`);
+          return next("eapol-m1");
+        case "eapol-m2": {
+          const client = getDevice(fromDeviceId || "");
+          if ((client?.config?.wifiPassword || "") === (device.config?.wifiPassword || "")) return next("eapol-m3");
+          logStep(device, "sim-drop", `WPA2 key mismatch from ${client?.name || "client"} \u2014 sending Deauthentication`);
+          return next("deauth");
+        }
+        case "eapol-m4":
+          return done();
+      }
+      return [];
+    }
+    const ap = getDevice(fromDeviceId || "");
+    const secured = !!ap?.config?.wifiPassword;
+    switch (payload.subtype) {
+      case "probe-resp":
+        logStep(device, "sim-wifi", `Found "${ssid}" \u2014 authenticating`);
+        return next("auth-req");
+      case "auth-resp":
+        return next("assoc-req");
+      case "assoc-resp":
+        if (secured) {
+          logStep(device, "sim-wifi", `Associated \u2014 beginning WPA2 key exchange`);
+          return next("eapol-start");
+        }
+        return done();
+      // open network: associated once the response lands
+      case "eapol-m1":
+        return next("eapol-m2");
+      case "eapol-m3":
+        return next("eapol-m4");
+      case "deauth":
+        logStep(device, "sim-drop", `Deauthenticated from "${ssid}" \u2014 wrong password (WPA2 handshake failed)`);
+        return [];
+    }
+    return [];
+  }
+  function radiusServerFor(sw) {
+    for (const link of linksFor(sw.id)) {
+      if (!isPhysicalLink(link) || link.shutdown) continue;
+      const peer = getDevice(link.from === sw.id ? link.to : link.from);
+      if (peer?.type === "server" && peer.config?.radius?.users?.length) return peer;
+    }
+    return null;
+  }
+  function supplicantByMac(sw, mac) {
+    if (!mac) return null;
+    for (const link of linksFor(sw.id)) {
+      if (!isPhysicalLink(link) || link.shutdown || link.wireless) continue;
+      const host = getDevice(link.from === sw.id ? link.to : link.from);
+      if (host && host.config?.macAddress === mac) return { host, link };
+    }
+    return null;
+  }
+  function supplicantByIdentity(sw, identity) {
+    for (const link of linksFor(sw.id)) {
+      if (!isPhysicalLink(link) || link.shutdown || link.wireless) continue;
+      const host = getDevice(link.from === sw.id ? link.to : link.from);
+      if (host && isDot1xSupplicant(host.type) && host.config?.dot1x?.identity === identity) {
+        return { host, link };
+      }
+    }
+    return null;
+  }
+  function handleDot1x(device, frame, fromDeviceId) {
+    const p = frame.payload;
+    const identity = p.identity || "";
+    const ownMac = device.config?.macAddress || deriveMac(device.id);
+    const back2 = (subtype, id) => fromDeviceId ? [{ frame: createDot1xFrame(ownMac, frame.srcMac, subtype, id), toDeviceId: fromDeviceId }] : [];
+    switch (p.subtype) {
+      case "eapol-start": {
+        const port = dot1xPortFacing(device, fromDeviceId);
+        if (port?.mode === "force-unauthorized") {
+          state.simulation.dot1xFailure = `${device.name} ${port.port} is 802.1X force-unauthorized: the switch refuses every login on it without asking RADIUS, whatever the credentials \u2014 set it to auto to authenticate ("portauth ${quoteArg(device.name)} ${port.port} auto")`;
+          logStep(device, "sim-drop", `EAPOL-Start on ${port.port} \u2014 the port is force-unauthorized: EAP-Failure without asking RADIUS (the port stays closed whatever the credentials)`);
+          return back2("eap-failure", identity);
+        }
+        if (port?.mode !== "auto") {
+          logStep(device, "sim-dot1x", `EAPOL-Start on ${port?.port ?? "this port"} \u2014 the port is force-authorized (no 802.1X control): EAP-Success without asking RADIUS; nothing was authenticated`);
+          return back2("eap-success", identity);
+        }
+        logStep(device, "sim-dot1x", `EAPOL-Start \u2014 requesting the supplicant's identity`);
+        return back2("eap-req-id");
+      }
+      case "eap-req-id": {
+        const id = device.config?.dot1x?.identity || "";
+        logStep(device, "sim-dot1x", `EAP Identity request \u2014 responding "${id}"`);
+        return back2("eap-resp-id", id);
+      }
+      case "eap-resp-id": {
+        const server = radiusServerFor(device);
+        if (!server) {
+          state.simulation.dot1xFailure = `${device.name} has no RADIUS server attached to check "${identity}" against \u2014 cable a server to it and add the user ("radius <server> <identity> <password>")`;
+          logStep(device, "sim-drop", `802.1X: no RADIUS server reachable \u2014 cannot authenticate`);
+          return [];
+        }
+        logStep(device, "sim-dot1x", `Relaying identity "${identity}" to RADIUS (${server.name})`);
+        return [{ frame: createDot1xFrame(deriveMac(device.id), server.config?.macAddress || deriveMac(server.id), "radius-request", identity, frame.srcMac), toDeviceId: server.id }];
+      }
+      case "radius-request": {
+        const users = device.config?.radius?.users || [];
+        const sup = (p.supplicantMac ? state.devices.find((d) => d.config?.macAddress === p.supplicantMac) : void 0) ?? state.devices.find((d) => d.config?.dot1x?.identity === identity);
+        const supPw = sup?.config?.dot1x?.identity === identity ? sup?.config?.dot1x?.password : void 0;
+        const ok2 = users.some((u) => u.identity === identity && u.password === supPw);
+        logStep(device, "sim-dot1x", `RADIUS Access-Request "${identity}" \u2014 ${ok2 ? "Access-Accept" : "Access-Reject"}`);
+        const reply = back2(ok2 ? "radius-accept" : "radius-reject", identity);
+        for (const r of reply) r.frame.payload.supplicantMac = p.supplicantMac;
+        return reply;
+      }
+      case "radius-accept": {
+        const sup = supplicantByMac(device, p.supplicantMac) ?? supplicantByIdentity(device, identity);
+        if (!sup) return [];
+        sup.link.dot1xAuthorized = true;
+        logStep(device, "sim-dot1x", `Access-Accept \u2014 authorising ${sup.host.name}`);
+        return [{ frame: createDot1xFrame(ownMac, sup.host.config?.macAddress || "", "eap-success", identity), toDeviceId: sup.host.id }];
+      }
+      case "radius-reject": {
+        const sup = supplicantByMac(device, p.supplicantMac) ?? supplicantByIdentity(device, identity);
+        if (!sup) return [];
+        sup.link.dot1xAuthorized = false;
+        state.simulation.dot1xFailure = `RADIUS rejected "${identity}" \u2014 the identity or password ${sup.host.name} presents does not match a user on the server`;
+        logStep(device, "sim-drop", `Access-Reject \u2014 ${sup.host.name} stays unauthorized`);
+        return [{ frame: createDot1xFrame(ownMac, sup.host.config?.macAddress || "", "eap-failure", identity), toDeviceId: sup.host.id }];
+      }
+      case "eap-success":
+        state.simulation.dot1xAuthorized = true;
+        logStep(device, "sim-dot1x", `EAP-Success \u2014 the port is authorised, traffic may pass`);
+        return [];
+      case "eap-failure": {
+        const closed = dot1xPortFacing(getDevice(fromDeviceId), device.id)?.mode === "force-unauthorized";
+        logStep(device, "sim-drop", closed ? `EAP-Failure \u2014 the switch port is force-unauthorized; no credentials can open it` : `EAP-Failure \u2014 802.1X authentication denied (check the identity/password)`);
+        return [];
+      }
+    }
+    return [];
+  }
+
+  // src/handlers/host.ts
+  var attackCtx = { logStep, processAtComputer };
+  function processAtComputer(device, frame, fromDeviceId) {
+    const sim = state.simulation;
+    const outgoing = [];
+    if (device.poweredOff) return outgoing;
+    const config = device.config;
+    if (!config) return outgoing;
+    if (frame.payload.type === "dot11") return handleDot11(device, frame, fromDeviceId);
+    if (frame.payload.type === "dot1x") return handleDot1x(device, frame, fromDeviceId);
+    frame = { ...frame, srcMac: normaliseMacAddress(frame.srcMac), dstMac: normaliseMacAddress(frame.dstMac) };
+    if (frame.payload.type === "arp") {
+      const arp = frame.payload;
+      if (arp.operation === "request") {
+        if (arp.targetIp === config.ipv4Address) {
+          learnArp(config, arp.senderIp, arp.senderMac);
+          logStep(device, "sim-arp", `Received ARP Request for ${arp.targetIp} \u2014 sending ARP Reply`);
+          const reply = createArpReply(config.macAddress || "", config.ipv4Address || "", arp.senderMac, arp.senderIp, frame.vlanTag);
+          if (fromDeviceId) outgoing.push({ frame: reply, toDeviceId: fromDeviceId });
+        } else {
+          logStep(device, "sim-arp", `Received ARP Request for ${arp.targetIp} \u2014 not our IP, ignoring`);
+        }
+      } else if (arp.operation === "reply") {
+        learnArp(config, arp.senderIp, arp.senderMac);
+        recordArpPoison(device, arp, attackCtx);
+        logStep(device, "sim-arp", `Received ARP Reply: ${arp.senderIp} is-at ${arp.senderMac}`);
+        const pendingKey = `${device.id}:${arp.senderIp}`;
+        const pending = sim.pendingArp[pendingKey];
+        if (pending && pending.length > 0) {
+          for (const pf of pending) {
+            pf.dstMac = arp.senderMac;
+            logStep(device, "sim-icmp", `Sending deferred ${frameLabel(pf)} to ${arp.senderIp}`);
+            if (fromDeviceId) outgoing.push({ frame: pf, toDeviceId: fromDeviceId });
+          }
+          delete sim.pendingArp[pendingKey];
+        }
+      }
+    } else if (frame.payload.type === "ipv4") {
+      const ipv4 = frame.payload;
+      if (config.ipForward && ipv4.dstIp !== config.ipv4Address && frame.dstMac === normaliseMacAddress(config.macAddress || "") && frame.dstMac !== BROADCAST_MAC) {
+        forwardIntercepted(device, config, frame, ipv4, fromDeviceId, outgoing, attackCtx);
+        return outgoing;
+      }
+      if (ipv4.payload.type === "icmp") {
+        if (ipv4.dstIp !== config.ipv4Address) return outgoing;
+        if (ipv4.payload.icmpType === 8) {
+          if (!hostHasReturnRoute(config, ipv4.srcIp)) {
+            logStep(device, "sim-drop", `Cannot reply to ${ipv4.srcIp} \u2014 no route (no default gateway)`);
+            return outgoing;
+          }
+          logStep(device, "sim-icmp", `Received ICMP Echo Request from ${ipv4.srcIp} \u2014 sending Reply`);
+          const seq = ipv4.payload.sequence;
+          emitHostReply(
+            device,
+            config,
+            hostReplyPath(config, ipv4.srcIp, frame.srcMac),
+            (dstMac) => createIcmpEchoReply(config.macAddress || "", dstMac, config.ipv4Address || "", ipv4.srcIp, 64, frame.vlanTag, seq),
+            fromDeviceId,
+            outgoing,
+            frame.vlanTag
+          );
+        } else if (ipv4.payload.icmpType === 0) {
+          if (device.id === sim.originDeviceId && ipv4.srcIp === sim.pingTargetIp) {
+            sim.pingSuccess = true;
+            sim.pingTtl = ipv4.ttl;
+            sim.pingResponderIp = ipv4.srcIp;
+            logStep(device, "sim-icmp", `Received ICMP Echo Reply from ${ipv4.srcIp} (TTL=${ipv4.ttl})`);
+          }
+        } else if (ipv4.payload.icmpType === 11) {
+          if (device.id === sim.originDeviceId) {
+            sim.pingResponderIp = ipv4.srcIp;
+            sim.pingTimeExceeded = true;
+            logStep(device, "sim-icmp", `Received ICMP Time-Exceeded from ${ipv4.srcIp}`);
+          }
+        } else if (ipv4.payload.icmpType === 3) {
+          if (device.id === sim.originDeviceId) {
+            sim.pingUnreachableFrom = ipv4.srcIp;
+            logStep(device, "sim-icmp", `Received ICMP Destination Unreachable from ${ipv4.srcIp}`);
+          }
+        }
+      } else if (ipv4.payload.type === "tcp") {
+        const tcp = ipv4.payload;
+        if (ipv4.dstIp !== config.ipv4Address) return outgoing;
+        if (tcp.flags === "syn") {
+          if (!hostHasReturnRoute(config, ipv4.srcIp)) {
+            logStep(device, "sim-drop", `Cannot answer ${ipv4.srcIp} \u2014 no route (no default gateway)`);
+            return outgoing;
+          }
+          const listening = !Array.isArray(config.openPorts) || config.openPorts.includes(tcp.dstPort);
+          learnOnLinkArp(config, ipv4.srcIp, frame.srcMac);
+          if (listening) {
+            logStep(device, "sim-tcp", `TCP SYN on port ${tcp.dstPort} \u2014 sending SYN-ACK`);
+            emitHostReply(
+              device,
+              config,
+              hostReplyPath(config, ipv4.srcIp, frame.srcMac),
+              (dstMac) => createTcpSegment(config.macAddress || "", dstMac, config.ipv4Address || "", ipv4.srcIp, tcp.dstPort, tcp.srcPort, "syn-ack", 64, frame.vlanTag),
+              fromDeviceId,
+              outgoing,
+              frame.vlanTag
+            );
+          } else {
+            logStep(device, "sim-drop", `TCP SYN on closed port ${tcp.dstPort} \u2014 sending RST`);
+            emitHostReply(
+              device,
+              config,
+              hostReplyPath(config, ipv4.srcIp, frame.srcMac),
+              (dstMac) => createTcpSegment(config.macAddress || "", dstMac, config.ipv4Address || "", ipv4.srcIp, tcp.dstPort, tcp.srcPort, "rst", 64, frame.vlanTag),
+              fromDeviceId,
+              outgoing,
+              frame.vlanTag
+            );
+          }
+        } else if (tcp.flags === "syn-ack") {
+          logStep(device, "sim-tcp", `TCP SYN-ACK from ${ipv4.srcIp}:${tcp.srcPort} \u2014 sending ACK (connection established)`);
+          if (device.id === sim.originDeviceId) {
+            sim.tcpSuccess = true;
+            sim.pingResponderIp = ipv4.srcIp;
+          }
+          outgoing.push({ frame: createTcpSegment(config.macAddress || "", frame.srcMac, config.ipv4Address || "", ipv4.srcIp, tcp.dstPort, tcp.srcPort, "ack", 64, frame.vlanTag), toDeviceId: fromDeviceId });
+          if (sim.mode === "http" && device.id === sim.originDeviceId) {
+            const host = sim.dnsName || ipv4.srcIp;
+            logStep(device, "sim-tcp", `HTTP GET ${sim.httpPath} (Host: ${host})`);
+            outgoing.push({ frame: createHttpRequest(config.macAddress || "", frame.srcMac, config.ipv4Address || "", ipv4.srcIp, tcp.dstPort, tcp.srcPort, sim.httpPath, host, 64, frame.vlanTag), toDeviceId: fromDeviceId });
+          }
+        } else if (tcp.flags === "rst") {
+          if (device.id === sim.originDeviceId) {
+            sim.tcpRefused = true;
+            logStep(device, "sim-drop", `TCP RST from ${ipv4.srcIp}:${tcp.srcPort} \u2014 connection refused`);
+          }
+        } else if (tcp.flags === "ack" && tcp.http?.kind === "request") {
+          if (config.httpEnabled && tcp.dstPort === 80) {
+            const title = config.httpTitle || `${device.name} \u2014 RouteSim web server`;
+            logStep(device, "sim-tcp", `HTTP ${tcp.http.method} ${tcp.http.path} \u2192 200 OK`);
+            emitHostReply(device, config, hostReplyPath(config, ipv4.srcIp, frame.srcMac), (dstMac) => createHttpResponse(config.macAddress || "", dstMac, config.ipv4Address || "", ipv4.srcIp, tcp.dstPort, tcp.srcPort, 200, "OK", title, 64, frame.vlanTag), fromDeviceId, outgoing, frame.vlanTag);
+          } else {
+            logStep(device, "sim-drop", `HTTP ${tcp.http.method} ${tcp.http.path} on port ${tcp.dstPort} \u2014 no web service (no response)`);
+          }
+        } else if (tcp.flags === "ack" && tcp.http?.kind === "response") {
+          if (device.id === sim.originDeviceId) {
+            sim.httpStatus = tcp.http.status ?? null;
+            sim.httpStatusText = tcp.http.statusText ?? null;
+            sim.httpServerTitle = tcp.http.title ?? null;
+            sim.httpSuccess = (tcp.http.status ?? 0) >= 200 && (tcp.http.status ?? 0) < 300;
+            logStep(device, "sim-tcp", `HTTP ${tcp.http.status} ${tcp.http.statusText} from ${ipv4.srcIp}`);
+          }
+        } else if (tcp.flags === "ack") {
+          logStep(device, "sim-tcp", `TCP ACK from ${ipv4.srcIp} \u2014 handshake complete`);
+        }
+      } else if (ipv4.payload.type === "dns") {
+        const dns = ipv4.payload;
+        if (ipv4.dstIp !== config.ipv4Address) return outgoing;
+        if (dns.op === "query") {
+          logStep(device, "sim-drop", `DNS query for ${dns.name} \u2014 ${device.name} runs no DNS service (UDP/53 closed), sending ICMP Port Unreachable`);
+          emitHostReply(
+            device,
+            config,
+            hostReplyPath(config, ipv4.srcIp, frame.srcMac),
+            (dstMac) => createIcmpDestUnreachable(config.macAddress || "", dstMac, config.ipv4Address || "", ipv4.srcIp, 64, frame.vlanTag, icmpOriginalOf(ipv4)),
+            fromDeviceId,
+            outgoing,
+            frame.vlanTag
+          );
+          return outgoing;
+        }
+        if (dns.op === "response" && device.id === sim.originDeviceId && dns.name === sim.dnsName) {
+          if (dns.address) {
+            sim.dnsResolvedIp = dns.address;
+            logStep(device, "sim-dns", `DNS: ${dns.name} is ${dns.address}`);
+            if (sim.resolveThen && fromDeviceId) {
+              sim.pingTargetIp = dns.address;
+              const followOn = buildFollowOnFrames(device, config, dns.address, sim.resolveThen, sim.tcpTargetPort, frame.vlanTag);
+              if (typeof followOn === "string") {
+                logStep(device, "sim-drop", followOn);
+              } else {
+                for (const f of followOn) outgoing.push({ frame: f, toDeviceId: fromDeviceId });
+              }
+            }
+          } else {
+            logStep(device, "sim-drop", `DNS: ${dns.name} \u2014 NXDOMAIN (no such name)`);
+          }
+        }
+      } else if (ipv4.payload.type === "dhcp") {
+        const dhcp = ipv4.payload;
+        if (dhcp.clientMac !== config.macAddress) return outgoing;
+        if (dhcp.messageType === "offer") {
+          if (sim.dhcpOfferTaken) {
+            logStep(device, "sim-dhcp", `Ignoring competing DHCP Offer from ${dhcp.serverIp} (already requesting)`);
+            return outgoing;
+          }
+          sim.dhcpOfferTaken = true;
+          logStep(device, "sim-dhcp", `Received DHCP Offer: ${dhcp.assignedIp} from ${dhcp.serverIp}`);
+          const request = createDhcpRequest(config.macAddress, dhcp.assignedIp, dhcp.serverIp, dhcp.transactionId, frame.vlanTag);
+          if (fromDeviceId) outgoing.push({ frame: request, toDeviceId: fromDeviceId });
+        } else if (dhcp.messageType === "ack") {
+          logStep(device, "sim-dhcp", `Received DHCP ACK: assigned ${dhcp.assignedIp}, gateway ${dhcp.gatewayIp}`);
+          config.ipv4Address = dhcp.assignedIp || "";
+          config.ipSource = "dhcp";
+          if (dhcp.prefixLength != null) config.prefixLength = dhcp.prefixLength;
+          config.gatewayIpv4Address = dhcp.gatewayIp || "";
+          if (dhcp.dnsServerIp) config.dnsServerIp = dhcp.dnsServerIp;
+          if (dhcp.gatewayIp && dhcp.gatewayIp === dhcp.serverIp && frame.srcMac && frame.srcMac !== BROADCAST_MAC) {
+            learnArp(config, dhcp.gatewayIp, frame.srcMac);
+          }
+          sim.dhcpSuccess = true;
+          sim.dhcpAssignedIp = dhcp.assignedIp || null;
+          sim.dhcpAssignedGateway = dhcp.gatewayIp || null;
+        }
+      }
+    }
+    return outgoing;
+  }
+  function buildFollowOnFrames(device, config, dstIp, then, port, vlanTag) {
+    const sim = state.simulation;
+    const srcIp = config.ipv4Address || "";
+    const srcMac = config.macAddress || "";
+    let nextHopIp = dstIp;
+    if (!sameSubnet(srcIp, dstIp, prefixOf(config))) {
+      if (!config.gatewayIpv4Address) return `Cannot reach ${dstIp} \u2014 no default gateway`;
+      nextHopIp = config.gatewayIpv4Address;
+    }
+    const srcPort = 3e4 + sim.stepIndex % 2e4;
+    const make = (dstMac) => then === "ping" ? createIcmpEchoRequest(srcMac, dstMac, srcIp, dstIp, 64, vlanTag) : createTcpSegment(srcMac, dstMac, srcIp, dstIp, srcPort, port ?? 80, "syn", 64, vlanTag);
+    const arpEntry = (config.arpTable || []).find((e) => e.ipv4Address === nextHopIp);
+    if (arpEntry) return [make(arpEntry.macAddress)];
+    const pendingKey = `${device.id}:${nextHopIp}`;
+    if (!sim.pendingArp[pendingKey]) sim.pendingArp[pendingKey] = [];
+    sim.pendingArp[pendingKey].push(make("00:00:00:00:00:00"));
+    return [createArpRequest(srcMac, srcIp, nextHopIp, vlanTag)];
+  }
+  function processAtServer(device, frame, fromDeviceId) {
+    const config = device.config;
+    if (!device.poweredOff && config && frame.payload.type === "ipv4") {
+      const ipv4 = frame.payload;
+      const running = config.dnsmasqRunning !== false;
+      if (running && ipv4.dstIp === "255.255.255.255" && ipv4.payload.type === "dhcp" && config.dhcpRangeStart && config.dhcpRangeEnd && config.ipv4Address) {
+        return handleServerDhcp(device, fromDeviceId, ipv4.payload, frame);
+      }
+      if (ipv4.payload.type === "dns" && ipv4.payload.op === "query" && ipv4.dstIp === config.ipv4Address) {
+        if (!running) {
+          logStep(device, "sim-drop", `DNS query for ${ipv4.payload.name} \u2014 dnsmasq is not running`);
+          return [];
+        }
+        if (!hostHasReturnRoute(config, ipv4.srcIp)) {
+          logStep(device, "sim-drop", `Cannot answer ${ipv4.srcIp} \u2014 no route (no default gateway)`);
+          return [];
+        }
+        learnOnLinkArp(config, ipv4.srcIp, frame.srcMac);
+        const dns = ipv4.payload;
+        const record = (config.dnsRecords || []).find((r) => r.name === dns.name.toLowerCase());
+        const address = record?.ip ?? hostnameToIp(dns.name);
+        logStep(
+          device,
+          address ? "sim-dns" : "sim-drop",
+          address ? `DNS query: ${dns.name} \u2192 ${address}` : `DNS query: ${dns.name} \u2014 NXDOMAIN`
+        );
+        const out = [];
+        emitHostReply(
+          device,
+          config,
+          hostReplyPath(config, ipv4.srcIp, frame.srcMac),
+          (dstMac) => createDnsResponse(config.macAddress || "", dstMac, config.ipv4Address || "", ipv4.srcIp, dns.name, address, dns.id, 64, frame.vlanTag),
+          fromDeviceId,
+          out,
+          frame.vlanTag
+        );
+        return out;
+      }
+    }
+    return processAtComputer(device, frame, fromDeviceId);
+  }
+  function handleServerDhcp(device, fromDeviceId, dhcp, frame) {
+    const outgoing = [];
+    const config = device.config;
+    const serverIp = config.ipv4Address || "";
+    const routerIp = config.dhcpRouterIp || serverIp;
+    if (dhcp.messageType === "discover") {
+      const allocatedIp = allocateServerDhcpIp(device, dhcp.clientMac);
+      if (!allocatedIp) {
+        logStep(device, "sim-drop", `DHCP Discover from ${dhcp.clientMac}: no addresses available in dhcp-range`);
+        return outgoing;
+      }
+      logStep(device, "sim-dhcp", `DHCP Discover from ${dhcp.clientMac} \u2014 offering ${allocatedIp}`);
+      const offer = createDhcpOffer(
+        config.macAddress || "",
+        serverIp,
+        dhcp.clientMac,
+        allocatedIp,
+        dhcp.transactionId,
+        frame.vlanTag,
+        prefixOf(config),
+        routerIp,
+        serverIp
+      );
+      outgoing.push({ frame: offer, toDeviceId: fromDeviceId });
+    } else if (dhcp.messageType === "request") {
+      if (dhcp.serverIp && dhcp.serverIp !== serverIp) return outgoing;
+      const requestedIp = dhcp.requestedIp || "";
+      if (!Array.isArray(config.dhcpLeases)) config.dhcpLeases = [];
+      config.dhcpLeases = normaliseDhcpLeases(config.dhcpLeases);
+      const existingLease = config.dhcpLeases.find((l) => l.macAddress === dhcp.clientMac);
+      if (existingLease) existingLease.ipv4Address = requestedIp;
+      else config.dhcpLeases.push({ macAddress: dhcp.clientMac, ipv4Address: requestedIp });
+      learnArp(config, requestedIp, dhcp.clientMac);
+      logStep(device, "sim-dhcp", `DHCP Request from ${dhcp.clientMac} for ${requestedIp} \u2014 sending ACK`);
+      const ack = createDhcpAck(
+        config.macAddress || "",
+        serverIp,
+        dhcp.clientMac,
+        requestedIp,
+        dhcp.transactionId,
+        frame.vlanTag,
+        prefixOf(config),
+        routerIp,
+        serverIp
+      );
+      outgoing.push({ frame: ack, toDeviceId: fromDeviceId });
+    }
+    return outgoing;
+  }
+
+  // src/handlers/switch.ts
+  function handleBpdu(device, frame, fromDeviceId) {
+    const stp = device.config?.stp;
+    if (!stp || !isStpParticipant(device)) return [];
+    const p = frame.payload;
+    const ports = linkedPortsFor(device.id);
+    const ingressIdx = fromDeviceId ? ports.findIndex((pt) => pt?.peer?.id === fromDeviceId) : -1;
+    const ingressPort = ingressIdx >= 0 ? `Ethernet${ingressIdx + 1}` : null;
+    const ingressRole = ingressPort ? stp.ports?.[ingressPort]?.role : void 0;
+    if (p.flavour !== "config" || ingressRole !== "root") {
+      const agree = p.rootId === stp.rootId ? "agrees on root" : "inferior";
+      logStep(device, "sim-stp", `BPDU on ${ingressPort || "?"} (${ingressRole || "edge"}) \u2014 ${agree}, not relayed`);
+      return [];
+    }
+    logStep(device, "sim-stp", `Root BPDU on root port ${ingressPort} \u2014 relaying toward designated ports (cost ${stp.rootCost ?? 0})`);
+    const srcMac = device.config?.macAddress || deriveMac(device.id);
+    const out = [];
+    ports.forEach((pt, idx) => {
+      if (!pt?.peer || !isStpParticipant(pt.peer)) return;
+      const name = `Ethernet${idx + 1}`;
+      if (stp.ports?.[name]?.role !== "designated") return;
+      out.push({ frame: createBpduFrame(srcMac, stp.rootId || "", stp.bridgeId || "", stp.rootCost ?? 0, name), toDeviceId: pt.peer.id });
+    });
+    return out;
+  }
+  function processAtSwitch(device, frame, fromDeviceId) {
+    const outgoing = [];
+    if (device.poweredOff) return outgoing;
+    const config = device.config;
+    if (!config) return outgoing;
+    if (device.type === "access-point" && frame.payload.type === "dot11") return handleDot11(device, frame, fromDeviceId);
+    if (frame.payload.type === "dot1x") return handleDot1x(device, frame, fromDeviceId);
+    if (frame.payload.type === "bpdu") return handleBpdu(device, frame, fromDeviceId);
+    frame = { ...frame, srcMac: normaliseMacAddress(frame.srcMac), dstMac: normaliseMacAddress(frame.dstMac) };
+    const ports = linkedPortsFor(device.id);
+    const ingressIdx = fromDeviceId ? ports.findIndex((p) => p?.peer?.id === fromDeviceId) : -1;
+    const ingressPortName = ingressIdx >= 0 ? `Ethernet${ingressIdx + 1}` : null;
+    const managed = Boolean(config.managed);
+    const portVlans = managed ? normalisePortVlans(config.portVlans || {}) : {};
+    const portModes = managed ? normalisePortModes(config.portModes || {}) : {};
+    const trunkNativeVlans = managed ? normalisePortVlans(config.trunkNativeVlans || {}) : {};
+    const trunkAllowedVlans = managed ? normaliseTrunkAllowedVlans(config.trunkAllowedVlans || {}) : {};
+    let ingressVlan = null;
+    if (managed && ingressPortName) {
+      const mode = portModes[ingressPortName] || "access";
+      if (mode === "trunk") {
+        ingressVlan = frame.vlanTag ?? (trunkNativeVlans[ingressPortName] || 1);
+        const allowed = trunkAllowedVlans[ingressPortName];
+        if (allowed && allowed.length > 0 && !allowed.includes(ingressVlan)) {
+          logStep(device, "sim-drop", `Drop ${frameLabel(frame)} \u2014 VLAN ${ingressVlan} not allowed on trunk ${ingressPortName}`);
+          return outgoing;
+        }
+      } else {
+        if (frame.vlanTag != null) {
+          logStep(device, "sim-drop", `Drop ${frameLabel(frame)} \u2014 tagged frame on access port ${ingressPortName}`);
+          return outgoing;
+        }
+        ingressVlan = portVlans[ingressPortName] || 1;
+      }
+    }
+    if (ingressPortName && frame.srcMac !== BROADCAST_MAC) {
+      config.macTable = normaliseMacTable(config.macTable || []);
+      const vlanStr = managed ? String(ingressVlan || 1) : "";
+      const existing = config.macTable.find((e) => e.macAddress === frame.srcMac);
+      if (existing) {
+        existing.port = ingressPortName;
+        if (vlanStr) existing.vlan = vlanStr;
+      } else {
+        config.macTable.push({
+          macAddress: frame.srcMac,
+          port: ingressPortName,
+          type: "DYNAMIC",
+          vlan: vlanStr
+        });
+      }
+      logStep(device, "sim-learn", `MAC learn ${frame.srcMac} \u2192 ${ingressPortName}${managed ? ` (VLAN ${ingressVlan})` : ""}`);
+    }
+    function portCarriesVlan(portName, vlan) {
+      if (!managed) return true;
+      const mode = portModes[portName] || "access";
+      if (mode === "trunk") {
+        const allowed = trunkAllowedVlans[portName];
+        return !allowed || allowed.length === 0 || allowed.includes(vlan);
+      }
+      return (portVlans[portName] || 1) === vlan;
+    }
+    const isBroadcast = frame.dstMac === BROADCAST_MAC;
+    let forwardPorts = [];
+    const floodPorts = () => ports.map((_, idx) => idx).filter((idx) => idx !== ingressIdx).filter((idx) => ingressVlan == null || portCarriesVlan(`Ethernet${idx + 1}`, ingressVlan));
+    if (isBroadcast) {
+      forwardPorts = floodPorts();
+      const portNames = forwardPorts.map((i) => `Ethernet${i + 1}`).join(", ");
+      logStep(device, "sim-forward", `Flood ${frameLabel(frame)} \u2192 ${portNames || "(none)"}`);
+    } else {
+      config.macTable = normaliseMacTable(config.macTable || []);
+      const entry = config.macTable.find((e) => {
+        if (e.macAddress !== frame.dstMac) return false;
+        if (managed && ingressVlan != null && e.vlan && Number(e.vlan) !== ingressVlan) return false;
+        return true;
+      });
+      const portIdx = entry ? ports.findIndex((_, idx) => `Ethernet${idx + 1}` === entry.port) : -1;
+      if (entry && !ports[portIdx]?.peer) {
+        if (entry.type !== "STATIC") config.macTable = config.macTable.filter((e) => e !== entry);
+        logStep(device, "sim-learn", `Stale MAC entry ${frame.dstMac} \u2192 ${entry.port} \u2014 no cable on that port now, so the entry is ${entry.type === "STATIC" ? "ignored" : "forgotten"}`);
+      }
+      if (entry && ports[portIdx]?.peer) {
+        if (portIdx !== ingressIdx) {
+          forwardPorts = [portIdx];
+          logStep(device, "sim-forward", `Forward ${frameLabel(frame)} \u2192 ${entry.port} (known unicast)`);
+        } else {
+          logStep(device, "sim-drop", `Drop ${frameLabel(frame)} \u2014 ${frame.dstMac} was learnt on ingress port ${entry.port}, so the switch filters it (the destination is on the segment it came from)`);
+        }
+      } else {
+        forwardPorts = floodPorts();
+        const portNames = forwardPorts.map((i) => `Ethernet${i + 1}`).join(", ");
+        logStep(device, "sim-forward", `Flood ${frameLabel(frame)} \u2192 ${portNames} (unknown unicast)`);
+      }
+    }
+    const mirror = managed ? config.mirror : void 0;
+    let mirrorDestIdx = -1;
+    if (mirror?.dest) {
+      mirrorDestIdx = ports.findIndex((p, idx) => p?.peer && `Ethernet${idx + 1}` === mirror.dest);
+      if (mirrorDestIdx >= 0) forwardPorts = forwardPorts.filter((idx) => idx !== mirrorDestIdx);
+    }
+    for (const idx of forwardPorts) {
+      const peer = ports[idx]?.peer;
+      if (peer) {
+        const egressPort = `Ethernet${idx + 1}`;
+        const egressFrame = { ...frame, id: frame.id + `-${idx}` };
+        if (managed && ingressVlan != null) {
+          const egressMode = portModes[egressPort] || "access";
+          if (egressMode === "trunk") {
+            const native = trunkNativeVlans[egressPort] || 1;
+            egressFrame.vlanTag = ingressVlan === native ? null : ingressVlan;
+          } else {
+            egressFrame.vlanTag = null;
+          }
+        }
+        outgoing.push({ frame: egressFrame, toDeviceId: peer.id });
+      }
+    }
+    if (mirrorDestIdx >= 0 && ingressIdx !== mirrorDestIdx) {
+      const sources = mirror.sources;
+      const srcOk = !sources || sources.length === 0 || ingressPortName != null && sources.includes(ingressPortName);
+      const destPeer = ports[mirrorDestIdx]?.peer;
+      if (srcOk && destPeer) {
+        outgoing.push({ frame: { ...frame, id: frame.id + "-span" }, toDeviceId: destPeer.id });
+        logStep(device, "sim-forward", `SPAN: mirror ${frameLabel(frame)} \u2192 ${mirror.dest} (monitor)`);
+      }
+    }
+    return outgoing;
+  }
+  function processAtHub(device, frame, fromDeviceId) {
+    const outgoing = [];
+    if (device.poweredOff) return outgoing;
+    const ports = linkedPortsFor(device.id);
+    const ingressIdx = fromDeviceId ? ports.findIndex((p) => p?.peer?.id === fromDeviceId) : -1;
+    const repeated = [];
+    ports.forEach((port, idx) => {
+      if (idx === ingressIdx || !port?.peer) return;
+      outgoing.push({ frame: { ...frame, id: `${frame.id}-${idx}` }, toDeviceId: port.peer.id });
+      repeated.push(`Ethernet${idx + 1}`);
+    });
+    logStep(device, "sim-forward", `Repeat ${frameLabel(frame)} \u2192 ${repeated.join(", ") || "(none)"}`);
+    return outgoing;
+  }
+  function processAtIds(device, frame, _fromDeviceId) {
+    if (device.poweredOff) return [];
+    const cfg = device.config;
+    if (!cfg) return [];
+    const hits = runIdsRules(cfg.idsRules, frame);
+    if (hits.length) {
+      cfg.alerts = cfg.alerts || [];
+      for (const h of hits) {
+        cfg.alerts.push(h.alert);
+        logStep(device, "sim-ids", `Snort alert [${h.rule.gid}:${h.rule.sid}] ${h.rule.msg}`);
+      }
+      if (cfg.alerts.length > 500) cfg.alerts.splice(0, cfg.alerts.length - 500);
+    }
+    return [];
+  }
+
+  // src/handlers/nat.ts
+  function natTable(device) {
+    ensureConfig(device);
+    if (!Array.isArray(device.config.natTranslations)) device.config.natTranslations = [];
+    return device.config.natTranslations;
+  }
+  function allocNatId(translations) {
+    let p = 2e4 + translations.length;
+    while (translations.some((t) => t.outsidePort === p)) p++;
+    return p;
+  }
+  function touchNat(device, entry) {
+    entry.lastStep = state.simulation.stepIndex;
+    if (state.configuringId === device.id) sync().syncPanel();
+  }
+  function natTranslateOutbound(device, ipv4, egressIface) {
+    const translations = natTable(device);
+    const outsideIp = egressIface.ipv4Address;
+    if (ipv4.payload.type === "icmp" && ipv4.payload.icmpType === 8) {
+      const icmp = ipv4.payload;
+      let entry = translations.find((t) => t.protocol === "icmp" && t.insideIp === ipv4.srcIp && t.insidePort === icmp.sequence && t.destIp === ipv4.dstIp);
+      if (!entry) {
+        entry = { protocol: "icmp", insideIp: ipv4.srcIp, insidePort: icmp.sequence, outsideIp, outsidePort: allocNatId(translations), destIp: ipv4.dstIp };
+        translations.push(entry);
+      }
+      touchNat(device, entry);
+      return { ...ipv4, srcIp: outsideIp, payload: { ...icmp, sequence: entry.outsidePort } };
+    }
+    if (ipv4.payload.type === "tcp") {
+      const tcp = ipv4.payload;
+      let entry = translations.find((t) => t.protocol === "tcp" && t.insideIp === ipv4.srcIp && t.insidePort === tcp.srcPort && t.destIp === ipv4.dstIp && t.destPort === tcp.dstPort);
+      if (!entry) {
+        entry = { protocol: "tcp", insideIp: ipv4.srcIp, insidePort: tcp.srcPort, outsideIp, outsidePort: allocNatId(translations), destIp: ipv4.dstIp, destPort: tcp.dstPort };
+        translations.push(entry);
+      }
+      touchNat(device, entry);
+      return { ...ipv4, srcIp: outsideIp, payload: { ...tcp, srcPort: entry.outsidePort } };
+    }
+    if (ipv4.payload.type === "dns" && ipv4.payload.op === "query") {
+      const dns = ipv4.payload;
+      let entry = translations.find((t) => t.protocol === "udp" && t.insideIp === ipv4.srcIp && t.insidePort === dns.id && t.destIp === ipv4.dstIp);
+      if (!entry) {
+        entry = { protocol: "udp", insideIp: ipv4.srcIp, insidePort: dns.id, outsideIp, outsidePort: allocNatId(translations), destIp: ipv4.dstIp };
+        translations.push(entry);
+      }
+      touchNat(device, entry);
+      return { ...ipv4, srcIp: outsideIp, payload: { ...dns, id: entry.outsidePort } };
+    }
+    return null;
+  }
+  function natRestoreInbound(device, ipv4, ifaces) {
+    const outsideIface = ifaces.find((i) => i.natRole === "outside" && i.ipv4Address === ipv4.dstIp);
+    if (!outsideIface) return null;
+    const translations = device.config?.natTranslations || [];
+    if (ipv4.payload.type === "icmp" && ipv4.payload.icmpType === 0) {
+      const icmp = ipv4.payload;
+      const entry = translations.find((t) => t.protocol === "icmp" && t.outsidePort === icmp.sequence && t.destIp === ipv4.srcIp);
+      if (entry) {
+        touchNat(device, entry);
+        return { ...ipv4, dstIp: entry.insideIp, payload: { ...icmp, sequence: entry.insidePort } };
+      }
+    }
+    if (ipv4.payload.type === "icmp" && (ipv4.payload.icmpType === 11 || ipv4.payload.icmpType === 3) && ipv4.payload.original) {
+      const icmp = ipv4.payload;
+      const o = icmp.original;
+      const entry = translations.find((t) => t.protocol === o.proto && t.outsidePort === o.flowId && t.destIp === o.dstIp);
+      if (entry) {
+        touchNat(device, entry);
+        return { ...ipv4, dstIp: entry.insideIp, payload: { ...icmp, original: { ...o, srcIp: entry.insideIp, flowId: entry.insidePort } } };
+      }
+    }
+    if (ipv4.payload.type === "tcp") {
+      const tcp = ipv4.payload;
+      const entry = translations.find((t) => t.protocol === "tcp" && t.outsidePort === tcp.dstPort && t.destIp === ipv4.srcIp && (t.destPort == null || t.destPort === tcp.srcPort));
+      if (entry) {
+        touchNat(device, entry);
+        return { ...ipv4, dstIp: entry.insideIp, payload: { ...tcp, dstPort: entry.insidePort } };
+      }
+    }
+    if (ipv4.payload.type === "dns" && ipv4.payload.op === "response") {
+      const dns = ipv4.payload;
+      const entry = translations.find((t) => t.protocol === "udp" && t.outsidePort === dns.id && t.destIp === ipv4.srcIp);
+      if (entry) {
+        touchNat(device, entry);
+        return { ...ipv4, dstIp: entry.insideIp, payload: { ...dns, id: entry.insidePort } };
+      }
+    }
+    return null;
+  }
+  function dnatInbound(device, ipv4) {
+    if (ipv4.payload.type !== "tcp") return null;
+    const tcp = ipv4.payload;
+    const rule = (device.config?.portForwards || []).find((r) => r.proto === "tcp" && r.outsideIp === ipv4.dstIp && r.outsidePort === tcp.dstPort);
+    if (!rule) return null;
+    const sim = state.simulation;
+    if (!sim.dnatSessions) sim.dnatSessions = {};
+    const sessions = sim.dnatSessions[device.id] || (sim.dnatSessions[device.id] = []);
+    const known = sessions.some((s) => s.clientIp === ipv4.srcIp && s.clientPort === tcp.srcPort && s.insideIp === rule.insideIp && s.insidePort === rule.insidePort);
+    if (!known) sessions.push({ clientIp: ipv4.srcIp, clientPort: tcp.srcPort, insideIp: rule.insideIp, insidePort: rule.insidePort, outsideIp: rule.outsideIp, outsidePort: rule.outsidePort });
+    return { ...ipv4, dstIp: rule.insideIp, payload: { ...tcp, dstPort: rule.insidePort } };
+  }
+  function dnatReturn(device, ipv4) {
+    if (ipv4.payload.type !== "tcp") return null;
+    const tcp = ipv4.payload;
+    const sessions = state.simulation.dnatSessions?.[device.id] || [];
+    const session = sessions.find((s) => s.insideIp === ipv4.srcIp && s.insidePort === tcp.srcPort && s.clientIp === ipv4.dstIp && s.clientPort === tcp.dstPort);
+    if (!session) return null;
+    return { ...ipv4, srcIp: session.outsideIp, payload: { ...tcp, srcPort: session.outsidePort } };
+  }
+
+  // src/handlers/router.ts
+  function internetFacingIface(router, internetId) {
+    const ifaces = router.config?.interfaces || [];
+    return ifaces.find((i) => i.peerId === internetId && i.vlanTag == null);
+  }
+  function isInternetGatewayIp(internetId, ports, ip) {
+    for (const port of ports) {
+      const peer = port?.peer;
+      if (!peer || peer.type !== "router") continue;
+      const wan = internetFacingIface(peer, internetId);
+      if (wan?.ipv4Address && internetGatewayIp(wan.ipv4Address, prefixOf(wan)) === ip) return true;
+    }
+    return false;
+  }
+  function processAtInternet(device, frame, fromDeviceId) {
+    if (device.poweredOff) return [];
+    const out = [];
+    const cloudMac = deriveMac(device.id);
+    const ports = linkedPortsFor(device.id);
+    if (frame.payload.type === "arp") {
+      const arp = frame.payload;
+      if (arp.operation !== "request" || !fromDeviceId) return out;
+      const ingress = getDevice(fromDeviceId);
+      if (!ingress || ingress.type !== "router") return out;
+      const wan = internetFacingIface(ingress, device.id);
+      if (!wan?.ipv4Address) return out;
+      const gw = internetGatewayIp(wan.ipv4Address, prefixOf(wan));
+      if (gw && arp.targetIp === gw) {
+        logStep(device, "sim-arp", `ARP: ${gw} is-at ${cloudMac} (internet gateway) \u2192 ${ingress.name}`);
+        out.push({ frame: createArpReply(cloudMac, gw, arp.senderMac, arp.senderIp, frame.vlanTag), toDeviceId: fromDeviceId });
+      }
+      return out;
+    }
+    if (frame.payload.type !== "ipv4") return out;
+    const ipv4 = frame.payload;
+    const dstMac = normaliseMacAddress(frame.dstMac);
+    if (dstMac !== cloudMac) {
+      logStep(device, "sim-learn", `${frameLabel(frame)} ${ipv4.srcIp}\u2192${ipv4.dstIp} is for ${dstMac}, not the internet gateway MAC ${cloudMac} \u2014 not ours to route, ignoring`);
+      return out;
+    }
+    if (fromDeviceId && isInternetGatewayIp(device.id, ports, ipv4.dstIp)) {
+      const inner = ipv4.payload;
+      if (inner.type === "icmp" && inner.icmpType === 8) {
+        logStep(device, "sim-icmp", `Received ICMP Echo Request for the internet gateway (${ipv4.dstIp}) \u2014 sending Reply`);
+        out.push({ frame: createIcmpEchoReply(cloudMac, frame.srcMac, ipv4.dstIp, ipv4.srcIp, 64, null, inner.sequence), toDeviceId: fromDeviceId });
+      } else if (inner.type === "tcp" && inner.flags === "syn" || inner.type === "dns" && inner.op === "query") {
+        logStep(device, "sim-drop", inner.type === "tcp" ? `TCP SYN to ${ipv4.dstIp}:${inner.dstPort} \u2014 the internet gateway answers ping only, no service listens there; sending RST` : `DNS query to ${ipv4.dstIp} \u2014 the internet gateway answers ping only, it runs no DNS service (UDP/53 closed); sending ICMP Port Unreachable`);
+        const resp = rejectResponse(frame, ipv4, cloudMac, ipv4.dstIp, null, fromDeviceId);
+        if (resp) out.push(resp);
+      } else {
+        logStep(device, "sim-drop", `${frameLabel(frame)} addressed to the internet gateway itself (${ipv4.dstIp}) \u2014 it answers ping only, dropped`);
+      }
+      return out;
+    }
+    for (const port of ports) {
+      const peer = port?.peer;
+      if (!peer || peer.id === fromDeviceId || peer.type !== "router") continue;
+      const wan = internetFacingIface(peer, device.id);
+      if (!wan?.ipv4Address) continue;
+      if (ipv4.dstIp === wan.ipv4Address || sameSubnet(ipv4.dstIp, wan.ipv4Address, prefixOf(wan))) {
+        if (ipv4.ttl <= 1) {
+          const ingress = fromDeviceId ? getDevice(fromDeviceId) : void 0;
+          const ingressWan = ingress?.type === "router" ? internetFacingIface(ingress, device.id) : void 0;
+          const gwIp = ingressWan?.ipv4Address ? internetGatewayIp(ingressWan.ipv4Address, prefixOf(ingressWan)) : null;
+          if (gwIp && fromDeviceId) {
+            logStep(device, "sim-drop", `TTL expired on the internet for ${ipv4.dstIp} \u2014 sending ICMP Time-Exceeded to ${ipv4.srcIp}`);
+            out.push({ frame: createIcmpTimeExceeded(cloudMac, frame.srcMac, gwIp, ipv4.srcIp, 64, null, icmpOriginalOf(ipv4)), toDeviceId: fromDeviceId });
+          } else {
+            logStep(device, "sim-drop", `TTL expired on the internet for ${ipv4.dstIp} \u2014 dropping`);
+          }
+          return out;
+        }
+        const routed = {
+          ...frame,
+          id: frame.id + "-inet",
+          srcMac: cloudMac,
+          dstMac: wan.macAddress || deriveMac(peer.id),
+          vlanTag: null,
+          payload: { ...ipv4, ttl: ipv4.ttl - 1 }
+        };
+        logStep(device, "sim-forward", `Internet routes ${ipv4.srcIp}\u2192${ipv4.dstIp} \u2192 ${peer.name} (TTL ${ipv4.ttl}\u2192${ipv4.ttl - 1})`);
+        out.push({ frame: routed, toDeviceId: peer.id });
+        return out;
+      }
+    }
+    logStep(device, "sim-drop", `No route to ${ipv4.dstIp} on the internet \u2014 dropping`);
+    return out;
+  }
+  function processAtRouter(device, frame, fromDeviceId) {
+    const outgoing = [];
+    if (device.poweredOff) return outgoing;
+    const config = device.config;
+    if (!config?.interfaces) return outgoing;
+    frame = { ...frame, srcMac: normaliseMacAddress(frame.srcMac), dstMac: normaliseMacAddress(frame.dstMac) };
+    const ifaces = config.interfaces;
+    let ingressIface = null;
+    if (fromDeviceId) {
+      const peerIfaces = ifaces.filter((iface) => iface.peerId === fromDeviceId);
+      if (peerIfaces.length > 1) {
+        const sameTag = peerIfaces.filter(
+          (iface) => frame.vlanTag != null ? iface.vlanTag === frame.vlanTag : iface.vlanTag == null
+        );
+        ingressIface = sameTag.find((iface) => normaliseMacAddress(iface.macAddress || "") === frame.dstMac) ?? sameTag[0] ?? null;
+      } else {
+        ingressIface = peerIfaces[0] || null;
+      }
+    }
+    if (!ingressIface) {
+      logStep(device, "sim-drop", `Received frame but no matching interface for peer`);
+      return outgoing;
+    }
+    if (frame.payload.type === "arp") {
+      return handleRouterArp(device, frame, ifaces, ingressIface, fromDeviceId);
+    } else if (frame.payload.type === "ipv4") {
+      const ipv4 = frame.payload;
+      const ifaceMac = normaliseMacAddress(ingressIface.macAddress || "");
+      const groupAddressed = isGroupMac(frame.dstMac);
+      if (frame.dstMac !== ifaceMac && !groupAddressed) {
+        logStep(device, "sim-learn", `${frameLabel(frame)} ${ipv4.srcIp}\u2192${ipv4.dstIp} is for ${frame.dstMac}, not this interface's MAC ${ifaceMac} \u2014 not ours to route, ignoring`);
+        return outgoing;
+      }
+      if (ipv4.dstIp === "255.255.255.255" && ipv4.payload.type === "dhcp") {
+        return handleRouterDhcp(device, ingressIface, fromDeviceId, ipv4.payload, ipv4);
+      }
+      if (groupAddressed) {
+        logStep(device, "sim-learn", `${frameLabel(frame)} ${ipv4.srcIp}\u2192${ipv4.dstIp} was sent to link-layer ${frame.dstMac === BROADCAST_MAC ? "broadcast" : "multicast"} \u2014 a router does not route it off the segment, ignoring`);
+        return outgoing;
+      }
+      return routeIpv4Frame(device, frame, ifaces, ingressIface, fromDeviceId, ipv4);
+    }
+    return outgoing;
+  }
+  function handleRouterArp(device, frame, ifaces, ingressIface, fromDeviceId) {
+    const sim = state.simulation;
+    const outgoing = [];
+    const arp = frame.payload;
+    if (arp.operation === "request" && arp.targetIp === ingressIface.ipv4Address) {
+      learnRouterArp(ingressIface, arp.senderIp, arp.senderMac);
+      logStep(device, "sim-arp", `Received ARP Request for ${arp.targetIp} on ${ifaceName(device, ingressIface)} \u2014 sending Reply`);
+      const reply = createArpReply(
+        ingressIface.macAddress,
+        ingressIface.ipv4Address,
+        arp.senderMac,
+        arp.senderIp,
+        ingressIface.vlanTag ?? null
+      );
+      outgoing.push({ frame: reply, toDeviceId: fromDeviceId });
+    } else if (arp.operation === "reply") {
+      const pendingKey = `${device.id}:${arp.senderIp}`;
+      const pending = sim.pendingArp[pendingKey];
+      const ifaceMac = normaliseMacAddress(ingressIface.macAddress || "");
+      const known = (ingressIface.arpTable || []).some((e) => e.ipv4Address === arp.senderIp);
+      const forUs = frame.dstMac === ifaceMac || frame.dstMac === BROADCAST_MAC && (known || !!pending?.length);
+      if (!forUs) {
+        logStep(device, "sim-learn", `ARP Reply ${arp.senderIp} is-at ${arp.senderMac} is for ${frame.dstMac}, not this interface's MAC ${ifaceMac} \u2014 not learned, ignoring`);
+        return outgoing;
+      }
+      learnRouterArp(ingressIface, arp.senderIp, arp.senderMac);
+      recordArpPoison(device, arp, attackCtx);
+      logStep(device, "sim-arp", `Received ARP Reply on ${ifaceName(device, ingressIface)}: ${arp.senderIp} is-at ${arp.senderMac}`);
+      if (pending && pending.length > 0) {
+        const table = buildRoutingTable(device);
+        for (const pf of pending) {
+          if (pf.payload.type !== "ipv4") continue;
+          const ipv4 = pf.payload;
+          const route = routingLookup(device, ipv4.dstIp, table);
+          if (route && route.nextHopIp === arp.senderIp) {
+            const forwarded = {
+              ...pf,
+              srcMac: route.egressIface.macAddress,
+              dstMac: arp.senderMac,
+              vlanTag: route.egressIface.vlanTag ?? null,
+              payload: { ...ipv4, ttl: ipv4.ttl - 1 }
+            };
+            logStep(device, "sim-forward", `Forward deferred ${frameLabel(pf)} to ${ipv4.dstIp} via ${ifaceName(device, route.egressIface)} (TTL ${ipv4.ttl}\u2192${ipv4.ttl - 1})`);
+            outgoing.push({ frame: forwarded, toDeviceId: route.egressIface.peerId });
+          } else {
+            logStep(device, "sim-drop", `Deferred frame to ${ipv4.dstIp}: no route via ${arp.senderIp} \u2014 dropping`);
+          }
+        }
+        delete sim.pendingArp[pendingKey];
+      }
+    } else {
+      logStep(device, "sim-arp", `Received ARP for ${arp.targetIp} \u2014 not our IP, ignoring`);
+    }
+    return outgoing;
+  }
+  function handleRouterDhcp(device, ingressIface, fromDeviceId, dhcp, ipv4) {
+    const outgoing = [];
+    if (dhcp.messageType === "discover") {
+      const allocatedIp = allocateDhcpIp(ingressIface, device, dhcp.clientMac);
+      if (!allocatedIp) {
+        logStep(device, "sim-drop", `DHCP Discover from ${dhcp.clientMac}: no addresses available`);
+        return outgoing;
+      }
+      logStep(device, "sim-dhcp", `DHCP Discover from ${dhcp.clientMac} \u2014 offering ${allocatedIp}`);
+      const offer = createDhcpOffer(
+        ingressIface.macAddress,
+        ingressIface.ipv4Address,
+        dhcp.clientMac,
+        allocatedIp,
+        dhcp.transactionId,
+        ingressIface.vlanTag ?? null,
+        prefixOf(ingressIface)
+      );
+      outgoing.push({ frame: offer, toDeviceId: fromDeviceId });
+    } else if (dhcp.messageType === "request") {
+      if (dhcp.serverIp && dhcp.serverIp !== ingressIface.ipv4Address) return outgoing;
+      const requestedIp = dhcp.requestedIp || "";
+      if (!ingressIface.dhcpLeases) ingressIface.dhcpLeases = [];
+      ingressIface.dhcpLeases = normaliseDhcpLeases(ingressIface.dhcpLeases);
+      const existingLease = ingressIface.dhcpLeases.find((l) => l.macAddress === dhcp.clientMac);
+      if (existingLease) {
+        existingLease.ipv4Address = requestedIp;
+      } else {
+        ingressIface.dhcpLeases.push({ macAddress: dhcp.clientMac, ipv4Address: requestedIp });
+      }
+      learnRouterArp(ingressIface, requestedIp, dhcp.clientMac);
+      logStep(device, "sim-dhcp", `DHCP Request from ${dhcp.clientMac} for ${requestedIp} \u2014 sending ACK`);
+      const ack = createDhcpAck(
+        ingressIface.macAddress,
+        ingressIface.ipv4Address,
+        dhcp.clientMac,
+        requestedIp,
+        dhcp.transactionId,
+        ingressIface.vlanTag ?? null,
+        prefixOf(ingressIface)
+      );
+      outgoing.push({ frame: ack, toDeviceId: fromDeviceId });
+    }
+    return outgoing;
+  }
+  function routeIpv4Frame(device, frame, ifaces, ingressIface, fromDeviceId, ipv4) {
+    const sim = state.simulation;
+    const outgoing = [];
+    const restored = natRestoreInbound(device, ipv4, ifaces);
+    if (restored) {
+      logStep(device, "sim-nat", `NAT ${ipv4.dstIp} \u2192 ${restored.dstIp} (un-PAT return flow)`);
+      ipv4 = restored;
+      frame = { ...frame, payload: restored };
+    } else {
+      const forwarded = dnatInbound(device, ipv4);
+      if (forwarded) {
+        const tcp = ipv4.payload;
+        logStep(device, "sim-nat", `NAT ${ipv4.dstIp}:${tcp.dstPort} \u2192 ${forwarded.dstIp}:${forwarded.payload.dstPort} (port-forward)`);
+        ipv4 = forwarded;
+        frame = { ...frame, payload: forwarded };
+      }
+    }
+    const selfIface = ifaces.find((iface) => iface.ipv4Address === ipv4.dstIp);
+    if (selfIface) {
+      const inStateful = firewallUsesConntrack(device);
+      const inputConn = inStateful ? connectionState(device, ipv4) : "new";
+      const inputVerdict = evaluateFirewall(device, ipv4, "input", inputConn);
+      if (inputVerdict !== "accept") {
+        logStep(device, "sim-drop", `Firewall ${inputVerdict.toUpperCase()} ${frameLabel(frame)} ${ipv4.srcIp}\u2192${ipv4.dstIp} (${inStateful ? `INPUT, ${inputConn}` : "INPUT"})`);
+        if (inputVerdict === "reject") {
+          const resp = rejectResponse(frame, ipv4, ingressIface.macAddress, selfIface.ipv4Address, ingressIface.vlanTag ?? null, fromDeviceId);
+          if (resp) outgoing.push(resp);
+        }
+        return outgoing;
+      }
+      if (inStateful) trackConnection(device, ipv4);
+      const inner = ipv4.payload;
+      if (inner.type === "icmp" && inner.icmpType === 8) {
+        logStep(device, "sim-icmp", `Received ICMP Echo Request for self (${ipv4.dstIp}) \u2014 sending Reply`);
+        const reply = createIcmpEchoReply(
+          ingressIface.macAddress,
+          frame.srcMac,
+          ipv4.dstIp,
+          ipv4.srcIp,
+          64,
+          ingressIface.vlanTag ?? null,
+          inner.sequence
+        );
+        outgoing.push({ frame: reply, toDeviceId: fromDeviceId });
+      } else if (inner.type === "tcp" && inner.flags === "syn" || inner.type === "dns" && inner.op === "query") {
+        logStep(device, "sim-drop", inner.type === "tcp" ? `TCP SYN to ${ipv4.dstIp}:${inner.dstPort} \u2014 no service listens on this port of the router, sending RST` : `DNS query to ${ipv4.dstIp} \u2014 the router runs no DNS service (UDP/53 closed), sending ICMP Port Unreachable`);
+        const resp = rejectResponse(frame, ipv4, ingressIface.macAddress, selfIface.ipv4Address, ingressIface.vlanTag ?? null, fromDeviceId);
+        if (resp) outgoing.push(resp);
+      } else {
+        logStep(device, "sim-drop", `${frameLabel(frame)} addressed to the router itself (${ipv4.dstIp}) \u2014 nothing on the router handles it, dropped`);
+      }
+      return outgoing;
+    }
+    if (ipv4.ttl <= 1) {
+      if (ingressIface.ipv4Address) {
+        logStep(device, "sim-drop", `TTL expired for packet to ${ipv4.dstIp} \u2014 sending ICMP Time-Exceeded to ${ipv4.srcIp}`);
+        const timeExceeded = createIcmpTimeExceeded(
+          ingressIface.macAddress,
+          frame.srcMac,
+          ingressIface.ipv4Address,
+          ipv4.srcIp,
+          64,
+          ingressIface.vlanTag ?? null,
+          icmpOriginalOf(ipv4)
+        );
+        outgoing.push({ frame: timeExceeded, toDeviceId: fromDeviceId });
+      } else {
+        logStep(device, "sim-drop", `TTL expired for packet to ${ipv4.dstIp} \u2014 dropping`);
+      }
+      return outgoing;
+    }
+    const routeResult = routingLookup(device, ipv4.dstIp);
+    if (!routeResult) {
+      logStep(device, "sim-drop", `No route to ${ipv4.dstIp} \u2014 dropping`);
+      return outgoing;
+    }
+    const { egressIface, nextHopIp } = routeResult;
+    const fwStateful = firewallUsesConntrack(device);
+    const forwardConn = fwStateful ? connectionState(device, ipv4) : "new";
+    const forwardVerdict = evaluateFirewall(device, ipv4, "forward", forwardConn);
+    if (forwardVerdict !== "accept") {
+      logStep(device, "sim-drop", `Firewall ${forwardVerdict.toUpperCase()} ${frameLabel(frame)} ${ipv4.srcIp}\u2192${ipv4.dstIp} (${fwStateful ? `FORWARD, ${forwardConn}` : "FORWARD"})`);
+      if (forwardVerdict === "reject") {
+        const resp = rejectResponse(frame, ipv4, ingressIface.macAddress, ingressIface.ipv4Address, ingressIface.vlanTag ?? null, fromDeviceId);
+        if (resp) outgoing.push(resp);
+      }
+      return outgoing;
+    }
+    if (fwStateful) trackConnection(device, ipv4);
+    const back2 = dnatReturn(device, ipv4);
+    if (back2) {
+      const tcp = ipv4.payload;
+      logStep(device, "sim-nat", `NAT ${ipv4.srcIp}:${tcp.srcPort} \u2192 ${back2.srcIp}:${back2.payload.srcPort} (port-forward reply)`);
+      ipv4 = back2;
+      frame = { ...frame, payload: back2 };
+    } else if (ingressIface.natRole === "inside" && egressIface.natRole === "outside" && egressIface.ipv4Address) {
+      const translated = natTranslateOutbound(device, ipv4, egressIface);
+      if (translated) {
+        logStep(device, "sim-nat", `NAT ${ipv4.srcIp} \u2192 ${translated.srcIp} (PAT via ${ifaceName(device, egressIface)})`);
+        ipv4 = translated;
+        frame = { ...frame, payload: translated };
+      }
+    }
+    const egressVlanTag = egressIface.vlanTag ?? null;
+    const arpEntry = (egressIface.arpTable || []).find((e) => e.ipv4Address === nextHopIp);
+    if (arpEntry) {
+      const rewrittenFrame = {
+        ...frame,
+        id: frame.id + "-routed",
+        srcMac: egressIface.macAddress,
+        dstMac: arpEntry.macAddress,
+        vlanTag: egressVlanTag,
+        payload: { ...ipv4, ttl: ipv4.ttl - 1 }
+      };
+      const viaStr = nextHopIp !== ipv4.dstIp ? ` next-hop ${nextHopIp}` : "";
+      logStep(device, "sim-forward", `Route ${ipv4.srcIp}\u2192${ipv4.dstIp} via ${ifaceName(device, egressIface)}${viaStr} (TTL ${ipv4.ttl}\u2192${ipv4.ttl - 1})`);
+      outgoing.push({ frame: rewrittenFrame, toDeviceId: egressIface.peerId });
+    } else {
+      const pendingKey = `${device.id}:${nextHopIp}`;
+      if (!sim.pendingArp[pendingKey]) sim.pendingArp[pendingKey] = [];
+      sim.pendingArp[pendingKey].push({ ...frame, id: frame.id + "-buffered" });
+      logStep(device, "sim-arp", `ARP miss for ${nextHopIp} on ${ifaceName(device, egressIface)} \u2014 buffering frame, sending ARP Request`);
+      const arpReq = createArpRequest(egressIface.macAddress, egressIface.ipv4Address, nextHopIp, egressVlanTag);
+      outgoing.push({ frame: arpReq, toDeviceId: egressIface.peerId });
+    }
+    return outgoing;
+  }
+
   // src/engine.ts
   var RUN_BUSY = "A simulation is already running (or paused) \u2014 wait for it to finish, or stop it first (Ctrl+C or Stop).";
   function runActive() {
@@ -9214,7 +10695,6 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       finishSimulation();
     }
   }
-  var attackCtx = { logStep, processAtComputer };
   var PROCESSORS = {
     computer: processAtComputer,
     laptop: processAtComputer,
@@ -9233,933 +10713,6 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     kali: (device, frame, fromDeviceId) => processAttacker(device, frame, fromDeviceId, attackCtx)
     // a Kali PC tallies its own hand-run attacks
   };
-  function handleDot11(device, frame, fromDeviceId) {
-    const payload = frame.payload;
-    const ssid = payload.ssid;
-    const next = (subtype) => fromDeviceId ? [{ frame: createDot11Frame(frame.dstMac, frame.srcMac, subtype, ssid), toDeviceId: fromDeviceId }] : [];
-    const done = () => {
-      state.simulation.wifiAssociated = true;
-      logStep(device, "sim-wifi", `Associated to "${ssid}"`);
-      return [];
-    };
-    if (device.type === "access-point") {
-      const secured2 = !!device.config?.wifiPassword;
-      switch (payload.subtype) {
-        case "probe-req": {
-          const apSsid = (device.config?.ssid || "").trim();
-          if (ssid !== apSsid) {
-            const who = getDevice(fromDeviceId || "")?.name || "client";
-            state.simulation.wifiFailure = `${device.name} broadcasts "${apSsid}", not "${ssid}" \u2014 ${who} is probing for a different network (set matching SSIDs)`;
-            logStep(device, "sim-drop", `Probe Request for "${ssid}" ignored \u2014 ${device.name} broadcasts "${apSsid}"`);
-            return [];
-          }
-          logStep(device, "sim-wifi", `Probe Request for "${ssid}" \u2014 sending Probe Response`);
-          return next("probe-resp");
-        }
-        case "auth-req":
-          logStep(device, "sim-wifi", `Open-system Authentication \u2014 sending success`);
-          return next("auth-resp");
-        case "assoc-req":
-          logStep(device, "sim-wifi", `Association Request \u2014 sending Association Response${secured2 ? " (WPA2 follows)" : ""}`);
-          return next("assoc-resp");
-        case "eapol-start":
-          logStep(device, "sim-wifi", `WPA2 4-way handshake \u2014 sending Message 1`);
-          return next("eapol-m1");
-        case "eapol-m2": {
-          const client = getDevice(fromDeviceId || "");
-          if ((client?.config?.wifiPassword || "") === (device.config?.wifiPassword || "")) return next("eapol-m3");
-          logStep(device, "sim-drop", `WPA2 key mismatch from ${client?.name || "client"} \u2014 sending Deauthentication`);
-          return next("deauth");
-        }
-        case "eapol-m4":
-          return done();
-      }
-      return [];
-    }
-    const ap = getDevice(fromDeviceId || "");
-    const secured = !!ap?.config?.wifiPassword;
-    switch (payload.subtype) {
-      case "probe-resp":
-        logStep(device, "sim-wifi", `Found "${ssid}" \u2014 authenticating`);
-        return next("auth-req");
-      case "auth-resp":
-        return next("assoc-req");
-      case "assoc-resp":
-        if (secured) {
-          logStep(device, "sim-wifi", `Associated \u2014 beginning WPA2 key exchange`);
-          return next("eapol-start");
-        }
-        return done();
-      // open network: associated once the response lands
-      case "eapol-m1":
-        return next("eapol-m2");
-      case "eapol-m3":
-        return next("eapol-m4");
-      case "deauth":
-        logStep(device, "sim-drop", `Deauthenticated from "${ssid}" \u2014 wrong password (WPA2 handshake failed)`);
-        return [];
-    }
-    return [];
-  }
-  function radiusServerFor(sw) {
-    for (const link of linksFor(sw.id)) {
-      if (!isPhysicalLink(link) || link.shutdown) continue;
-      const peer = getDevice(link.from === sw.id ? link.to : link.from);
-      if (peer?.type === "server" && peer.config?.radius?.users?.length) return peer;
-    }
-    return null;
-  }
-  function supplicantByMac(sw, mac) {
-    if (!mac) return null;
-    for (const link of linksFor(sw.id)) {
-      if (!isPhysicalLink(link) || link.shutdown || link.wireless) continue;
-      const host = getDevice(link.from === sw.id ? link.to : link.from);
-      if (host && host.config?.macAddress === mac) return { host, link };
-    }
-    return null;
-  }
-  function supplicantByIdentity(sw, identity) {
-    for (const link of linksFor(sw.id)) {
-      if (!isPhysicalLink(link) || link.shutdown || link.wireless) continue;
-      const host = getDevice(link.from === sw.id ? link.to : link.from);
-      if (host && isDot1xSupplicant(host.type) && host.config?.dot1x?.identity === identity) {
-        return { host, link };
-      }
-    }
-    return null;
-  }
-  function handleDot1x(device, frame, fromDeviceId) {
-    const p = frame.payload;
-    const identity = p.identity || "";
-    const ownMac = device.config?.macAddress || deriveMac(device.id);
-    const back2 = (subtype, id) => fromDeviceId ? [{ frame: createDot1xFrame(ownMac, frame.srcMac, subtype, id), toDeviceId: fromDeviceId }] : [];
-    switch (p.subtype) {
-      case "eapol-start": {
-        const port = dot1xPortFacing(device, fromDeviceId);
-        if (port?.mode === "force-unauthorized") {
-          state.simulation.dot1xFailure = `${device.name} ${port.port} is 802.1X force-unauthorized: the switch refuses every login on it without asking RADIUS, whatever the credentials \u2014 set it to auto to authenticate ("portauth ${quoteArg(device.name)} ${port.port} auto")`;
-          logStep(device, "sim-drop", `EAPOL-Start on ${port.port} \u2014 the port is force-unauthorized: EAP-Failure without asking RADIUS (the port stays closed whatever the credentials)`);
-          return back2("eap-failure", identity);
-        }
-        if (port?.mode !== "auto") {
-          logStep(device, "sim-dot1x", `EAPOL-Start on ${port?.port ?? "this port"} \u2014 the port is force-authorized (no 802.1X control): EAP-Success without asking RADIUS; nothing was authenticated`);
-          return back2("eap-success", identity);
-        }
-        logStep(device, "sim-dot1x", `EAPOL-Start \u2014 requesting the supplicant's identity`);
-        return back2("eap-req-id");
-      }
-      case "eap-req-id": {
-        const id = device.config?.dot1x?.identity || "";
-        logStep(device, "sim-dot1x", `EAP Identity request \u2014 responding "${id}"`);
-        return back2("eap-resp-id", id);
-      }
-      case "eap-resp-id": {
-        const server = radiusServerFor(device);
-        if (!server) {
-          state.simulation.dot1xFailure = `${device.name} has no RADIUS server attached to check "${identity}" against \u2014 cable a server to it and add the user ("radius <server> <identity> <password>")`;
-          logStep(device, "sim-drop", `802.1X: no RADIUS server reachable \u2014 cannot authenticate`);
-          return [];
-        }
-        logStep(device, "sim-dot1x", `Relaying identity "${identity}" to RADIUS (${server.name})`);
-        return [{ frame: createDot1xFrame(deriveMac(device.id), server.config?.macAddress || deriveMac(server.id), "radius-request", identity, frame.srcMac), toDeviceId: server.id }];
-      }
-      case "radius-request": {
-        const users = device.config?.radius?.users || [];
-        const sup = (p.supplicantMac ? state.devices.find((d) => d.config?.macAddress === p.supplicantMac) : void 0) ?? state.devices.find((d) => d.config?.dot1x?.identity === identity);
-        const supPw = sup?.config?.dot1x?.identity === identity ? sup?.config?.dot1x?.password : void 0;
-        const ok2 = users.some((u) => u.identity === identity && u.password === supPw);
-        logStep(device, "sim-dot1x", `RADIUS Access-Request "${identity}" \u2014 ${ok2 ? "Access-Accept" : "Access-Reject"}`);
-        const reply = back2(ok2 ? "radius-accept" : "radius-reject", identity);
-        for (const r of reply) r.frame.payload.supplicantMac = p.supplicantMac;
-        return reply;
-      }
-      case "radius-accept": {
-        const sup = supplicantByMac(device, p.supplicantMac) ?? supplicantByIdentity(device, identity);
-        if (!sup) return [];
-        sup.link.dot1xAuthorized = true;
-        logStep(device, "sim-dot1x", `Access-Accept \u2014 authorising ${sup.host.name}`);
-        return [{ frame: createDot1xFrame(ownMac, sup.host.config?.macAddress || "", "eap-success", identity), toDeviceId: sup.host.id }];
-      }
-      case "radius-reject": {
-        const sup = supplicantByMac(device, p.supplicantMac) ?? supplicantByIdentity(device, identity);
-        if (!sup) return [];
-        sup.link.dot1xAuthorized = false;
-        state.simulation.dot1xFailure = `RADIUS rejected "${identity}" \u2014 the identity or password ${sup.host.name} presents does not match a user on the server`;
-        logStep(device, "sim-drop", `Access-Reject \u2014 ${sup.host.name} stays unauthorized`);
-        return [{ frame: createDot1xFrame(ownMac, sup.host.config?.macAddress || "", "eap-failure", identity), toDeviceId: sup.host.id }];
-      }
-      case "eap-success":
-        state.simulation.dot1xAuthorized = true;
-        logStep(device, "sim-dot1x", `EAP-Success \u2014 the port is authorised, traffic may pass`);
-        return [];
-      case "eap-failure": {
-        const closed = dot1xPortFacing(getDevice(fromDeviceId), device.id)?.mode === "force-unauthorized";
-        logStep(device, "sim-drop", closed ? `EAP-Failure \u2014 the switch port is force-unauthorized; no credentials can open it` : `EAP-Failure \u2014 802.1X authentication denied (check the identity/password)`);
-        return [];
-      }
-    }
-    return [];
-  }
-  function processAtComputer(device, frame, fromDeviceId) {
-    const sim = state.simulation;
-    const outgoing = [];
-    if (device.poweredOff) return outgoing;
-    const config = device.config;
-    if (!config) return outgoing;
-    if (frame.payload.type === "dot11") return handleDot11(device, frame, fromDeviceId);
-    if (frame.payload.type === "dot1x") return handleDot1x(device, frame, fromDeviceId);
-    frame = { ...frame, srcMac: normaliseMacAddress(frame.srcMac), dstMac: normaliseMacAddress(frame.dstMac) };
-    if (frame.payload.type === "arp") {
-      const arp = frame.payload;
-      if (arp.operation === "request") {
-        if (arp.targetIp === config.ipv4Address) {
-          learnArp(config, arp.senderIp, arp.senderMac);
-          logStep(device, "sim-arp", `Received ARP Request for ${arp.targetIp} \u2014 sending ARP Reply`);
-          const reply = createArpReply(config.macAddress || "", config.ipv4Address || "", arp.senderMac, arp.senderIp, frame.vlanTag);
-          if (fromDeviceId) outgoing.push({ frame: reply, toDeviceId: fromDeviceId });
-        } else {
-          logStep(device, "sim-arp", `Received ARP Request for ${arp.targetIp} \u2014 not our IP, ignoring`);
-        }
-      } else if (arp.operation === "reply") {
-        learnArp(config, arp.senderIp, arp.senderMac);
-        recordArpPoison(device, arp, attackCtx);
-        logStep(device, "sim-arp", `Received ARP Reply: ${arp.senderIp} is-at ${arp.senderMac}`);
-        const pendingKey = `${device.id}:${arp.senderIp}`;
-        const pending = sim.pendingArp[pendingKey];
-        if (pending && pending.length > 0) {
-          for (const pf of pending) {
-            pf.dstMac = arp.senderMac;
-            logStep(device, "sim-icmp", `Sending deferred ${frameLabel(pf)} to ${arp.senderIp}`);
-            if (fromDeviceId) outgoing.push({ frame: pf, toDeviceId: fromDeviceId });
-          }
-          delete sim.pendingArp[pendingKey];
-        }
-      }
-    } else if (frame.payload.type === "ipv4") {
-      const ipv4 = frame.payload;
-      if (config.ipForward && ipv4.dstIp !== config.ipv4Address && frame.dstMac === normaliseMacAddress(config.macAddress || "") && frame.dstMac !== BROADCAST_MAC) {
-        forwardIntercepted(device, config, frame, ipv4, fromDeviceId, outgoing, attackCtx);
-        return outgoing;
-      }
-      if (ipv4.payload.type === "icmp") {
-        if (ipv4.dstIp !== config.ipv4Address) return outgoing;
-        if (ipv4.payload.icmpType === 8) {
-          if (!hostHasReturnRoute(config, ipv4.srcIp)) {
-            logStep(device, "sim-drop", `Cannot reply to ${ipv4.srcIp} \u2014 no route (no default gateway)`);
-            return outgoing;
-          }
-          logStep(device, "sim-icmp", `Received ICMP Echo Request from ${ipv4.srcIp} \u2014 sending Reply`);
-          const seq = ipv4.payload.sequence;
-          emitHostReply(
-            device,
-            config,
-            hostReplyPath(config, ipv4.srcIp, frame.srcMac),
-            (dstMac) => createIcmpEchoReply(config.macAddress || "", dstMac, config.ipv4Address || "", ipv4.srcIp, 64, frame.vlanTag, seq),
-            fromDeviceId,
-            outgoing,
-            frame.vlanTag
-          );
-        } else if (ipv4.payload.icmpType === 0) {
-          if (device.id === sim.originDeviceId && ipv4.srcIp === sim.pingTargetIp) {
-            sim.pingSuccess = true;
-            sim.pingTtl = ipv4.ttl;
-            sim.pingResponderIp = ipv4.srcIp;
-            logStep(device, "sim-icmp", `Received ICMP Echo Reply from ${ipv4.srcIp} (TTL=${ipv4.ttl})`);
-          }
-        } else if (ipv4.payload.icmpType === 11) {
-          if (device.id === sim.originDeviceId) {
-            sim.pingResponderIp = ipv4.srcIp;
-            sim.pingTimeExceeded = true;
-            logStep(device, "sim-icmp", `Received ICMP Time-Exceeded from ${ipv4.srcIp}`);
-          }
-        } else if (ipv4.payload.icmpType === 3) {
-          if (device.id === sim.originDeviceId) {
-            sim.pingUnreachableFrom = ipv4.srcIp;
-            logStep(device, "sim-icmp", `Received ICMP Destination Unreachable from ${ipv4.srcIp}`);
-          }
-        }
-      } else if (ipv4.payload.type === "tcp") {
-        const tcp = ipv4.payload;
-        if (ipv4.dstIp !== config.ipv4Address) return outgoing;
-        if (tcp.flags === "syn") {
-          if (!hostHasReturnRoute(config, ipv4.srcIp)) {
-            logStep(device, "sim-drop", `Cannot answer ${ipv4.srcIp} \u2014 no route (no default gateway)`);
-            return outgoing;
-          }
-          const listening = !Array.isArray(config.openPorts) || config.openPorts.includes(tcp.dstPort);
-          learnOnLinkArp(config, ipv4.srcIp, frame.srcMac);
-          if (listening) {
-            logStep(device, "sim-tcp", `TCP SYN on port ${tcp.dstPort} \u2014 sending SYN-ACK`);
-            emitHostReply(
-              device,
-              config,
-              hostReplyPath(config, ipv4.srcIp, frame.srcMac),
-              (dstMac) => createTcpSegment(config.macAddress || "", dstMac, config.ipv4Address || "", ipv4.srcIp, tcp.dstPort, tcp.srcPort, "syn-ack", 64, frame.vlanTag),
-              fromDeviceId,
-              outgoing,
-              frame.vlanTag
-            );
-          } else {
-            logStep(device, "sim-drop", `TCP SYN on closed port ${tcp.dstPort} \u2014 sending RST`);
-            emitHostReply(
-              device,
-              config,
-              hostReplyPath(config, ipv4.srcIp, frame.srcMac),
-              (dstMac) => createTcpSegment(config.macAddress || "", dstMac, config.ipv4Address || "", ipv4.srcIp, tcp.dstPort, tcp.srcPort, "rst", 64, frame.vlanTag),
-              fromDeviceId,
-              outgoing,
-              frame.vlanTag
-            );
-          }
-        } else if (tcp.flags === "syn-ack") {
-          logStep(device, "sim-tcp", `TCP SYN-ACK from ${ipv4.srcIp}:${tcp.srcPort} \u2014 sending ACK (connection established)`);
-          if (device.id === sim.originDeviceId) {
-            sim.tcpSuccess = true;
-            sim.pingResponderIp = ipv4.srcIp;
-          }
-          outgoing.push({ frame: createTcpSegment(config.macAddress || "", frame.srcMac, config.ipv4Address || "", ipv4.srcIp, tcp.dstPort, tcp.srcPort, "ack", 64, frame.vlanTag), toDeviceId: fromDeviceId });
-          if (sim.mode === "http" && device.id === sim.originDeviceId) {
-            const host = sim.dnsName || ipv4.srcIp;
-            logStep(device, "sim-tcp", `HTTP GET ${sim.httpPath} (Host: ${host})`);
-            outgoing.push({ frame: createHttpRequest(config.macAddress || "", frame.srcMac, config.ipv4Address || "", ipv4.srcIp, tcp.dstPort, tcp.srcPort, sim.httpPath, host, 64, frame.vlanTag), toDeviceId: fromDeviceId });
-          }
-        } else if (tcp.flags === "rst") {
-          if (device.id === sim.originDeviceId) {
-            sim.tcpRefused = true;
-            logStep(device, "sim-drop", `TCP RST from ${ipv4.srcIp}:${tcp.srcPort} \u2014 connection refused`);
-          }
-        } else if (tcp.flags === "ack" && tcp.http?.kind === "request") {
-          if (config.httpEnabled && tcp.dstPort === 80) {
-            const title = config.httpTitle || `${device.name} \u2014 RouteSim web server`;
-            logStep(device, "sim-tcp", `HTTP ${tcp.http.method} ${tcp.http.path} \u2192 200 OK`);
-            emitHostReply(device, config, hostReplyPath(config, ipv4.srcIp, frame.srcMac), (dstMac) => createHttpResponse(config.macAddress || "", dstMac, config.ipv4Address || "", ipv4.srcIp, tcp.dstPort, tcp.srcPort, 200, "OK", title, 64, frame.vlanTag), fromDeviceId, outgoing, frame.vlanTag);
-          } else {
-            logStep(device, "sim-drop", `HTTP ${tcp.http.method} ${tcp.http.path} on port ${tcp.dstPort} \u2014 no web service (no response)`);
-          }
-        } else if (tcp.flags === "ack" && tcp.http?.kind === "response") {
-          if (device.id === sim.originDeviceId) {
-            sim.httpStatus = tcp.http.status ?? null;
-            sim.httpStatusText = tcp.http.statusText ?? null;
-            sim.httpServerTitle = tcp.http.title ?? null;
-            sim.httpSuccess = (tcp.http.status ?? 0) >= 200 && (tcp.http.status ?? 0) < 300;
-            logStep(device, "sim-tcp", `HTTP ${tcp.http.status} ${tcp.http.statusText} from ${ipv4.srcIp}`);
-          }
-        } else if (tcp.flags === "ack") {
-          logStep(device, "sim-tcp", `TCP ACK from ${ipv4.srcIp} \u2014 handshake complete`);
-        }
-      } else if (ipv4.payload.type === "dns") {
-        const dns = ipv4.payload;
-        if (ipv4.dstIp !== config.ipv4Address) return outgoing;
-        if (dns.op === "query") {
-          logStep(device, "sim-drop", `DNS query for ${dns.name} \u2014 ${device.name} runs no DNS service (UDP/53 closed), sending ICMP Port Unreachable`);
-          emitHostReply(
-            device,
-            config,
-            hostReplyPath(config, ipv4.srcIp, frame.srcMac),
-            (dstMac) => createIcmpDestUnreachable(config.macAddress || "", dstMac, config.ipv4Address || "", ipv4.srcIp, 64, frame.vlanTag, icmpOriginalOf(ipv4)),
-            fromDeviceId,
-            outgoing,
-            frame.vlanTag
-          );
-          return outgoing;
-        }
-        if (dns.op === "response" && device.id === sim.originDeviceId && dns.name === sim.dnsName) {
-          if (dns.address) {
-            sim.dnsResolvedIp = dns.address;
-            logStep(device, "sim-dns", `DNS: ${dns.name} is ${dns.address}`);
-            if (sim.resolveThen && fromDeviceId) {
-              sim.pingTargetIp = dns.address;
-              const followOn = buildFollowOnFrames(device, config, dns.address, sim.resolveThen, sim.tcpTargetPort, frame.vlanTag);
-              if (typeof followOn === "string") {
-                logStep(device, "sim-drop", followOn);
-              } else {
-                for (const f of followOn) outgoing.push({ frame: f, toDeviceId: fromDeviceId });
-              }
-            }
-          } else {
-            logStep(device, "sim-drop", `DNS: ${dns.name} \u2014 NXDOMAIN (no such name)`);
-          }
-        }
-      } else if (ipv4.payload.type === "dhcp") {
-        const dhcp = ipv4.payload;
-        if (dhcp.clientMac !== config.macAddress) return outgoing;
-        if (dhcp.messageType === "offer") {
-          if (sim.dhcpOfferTaken) {
-            logStep(device, "sim-dhcp", `Ignoring competing DHCP Offer from ${dhcp.serverIp} (already requesting)`);
-            return outgoing;
-          }
-          sim.dhcpOfferTaken = true;
-          logStep(device, "sim-dhcp", `Received DHCP Offer: ${dhcp.assignedIp} from ${dhcp.serverIp}`);
-          const request = createDhcpRequest(config.macAddress, dhcp.assignedIp, dhcp.serverIp, dhcp.transactionId, frame.vlanTag);
-          if (fromDeviceId) outgoing.push({ frame: request, toDeviceId: fromDeviceId });
-        } else if (dhcp.messageType === "ack") {
-          logStep(device, "sim-dhcp", `Received DHCP ACK: assigned ${dhcp.assignedIp}, gateway ${dhcp.gatewayIp}`);
-          config.ipv4Address = dhcp.assignedIp || "";
-          config.ipSource = "dhcp";
-          if (dhcp.prefixLength != null) config.prefixLength = dhcp.prefixLength;
-          config.gatewayIpv4Address = dhcp.gatewayIp || "";
-          if (dhcp.dnsServerIp) config.dnsServerIp = dhcp.dnsServerIp;
-          if (dhcp.gatewayIp && dhcp.gatewayIp === dhcp.serverIp && frame.srcMac && frame.srcMac !== BROADCAST_MAC) {
-            learnArp(config, dhcp.gatewayIp, frame.srcMac);
-          }
-          sim.dhcpSuccess = true;
-          sim.dhcpAssignedIp = dhcp.assignedIp || null;
-          sim.dhcpAssignedGateway = dhcp.gatewayIp || null;
-        }
-      }
-    }
-    return outgoing;
-  }
-  function buildFollowOnFrames(device, config, dstIp, then, port, vlanTag) {
-    const sim = state.simulation;
-    const srcIp = config.ipv4Address || "";
-    const srcMac = config.macAddress || "";
-    let nextHopIp = dstIp;
-    if (!sameSubnet(srcIp, dstIp, prefixOf(config))) {
-      if (!config.gatewayIpv4Address) return `Cannot reach ${dstIp} \u2014 no default gateway`;
-      nextHopIp = config.gatewayIpv4Address;
-    }
-    const srcPort = 3e4 + sim.stepIndex % 2e4;
-    const make = (dstMac) => then === "ping" ? createIcmpEchoRequest(srcMac, dstMac, srcIp, dstIp, 64, vlanTag) : createTcpSegment(srcMac, dstMac, srcIp, dstIp, srcPort, port ?? 80, "syn", 64, vlanTag);
-    const arpEntry = (config.arpTable || []).find((e) => e.ipv4Address === nextHopIp);
-    if (arpEntry) return [make(arpEntry.macAddress)];
-    const pendingKey = `${device.id}:${nextHopIp}`;
-    if (!sim.pendingArp[pendingKey]) sim.pendingArp[pendingKey] = [];
-    sim.pendingArp[pendingKey].push(make("00:00:00:00:00:00"));
-    return [createArpRequest(srcMac, srcIp, nextHopIp, vlanTag)];
-  }
-  function processAtServer(device, frame, fromDeviceId) {
-    const config = device.config;
-    if (!device.poweredOff && config && frame.payload.type === "ipv4") {
-      const ipv4 = frame.payload;
-      const running = config.dnsmasqRunning !== false;
-      if (running && ipv4.dstIp === "255.255.255.255" && ipv4.payload.type === "dhcp" && config.dhcpRangeStart && config.dhcpRangeEnd && config.ipv4Address) {
-        return handleServerDhcp(device, fromDeviceId, ipv4.payload, frame);
-      }
-      if (ipv4.payload.type === "dns" && ipv4.payload.op === "query" && ipv4.dstIp === config.ipv4Address) {
-        if (!running) {
-          logStep(device, "sim-drop", `DNS query for ${ipv4.payload.name} \u2014 dnsmasq is not running`);
-          return [];
-        }
-        if (!hostHasReturnRoute(config, ipv4.srcIp)) {
-          logStep(device, "sim-drop", `Cannot answer ${ipv4.srcIp} \u2014 no route (no default gateway)`);
-          return [];
-        }
-        learnOnLinkArp(config, ipv4.srcIp, frame.srcMac);
-        const dns = ipv4.payload;
-        const record = (config.dnsRecords || []).find((r) => r.name === dns.name.toLowerCase());
-        const address = record?.ip ?? hostnameToIp(dns.name);
-        logStep(
-          device,
-          address ? "sim-dns" : "sim-drop",
-          address ? `DNS query: ${dns.name} \u2192 ${address}` : `DNS query: ${dns.name} \u2014 NXDOMAIN`
-        );
-        const out = [];
-        emitHostReply(
-          device,
-          config,
-          hostReplyPath(config, ipv4.srcIp, frame.srcMac),
-          (dstMac) => createDnsResponse(config.macAddress || "", dstMac, config.ipv4Address || "", ipv4.srcIp, dns.name, address, dns.id, 64, frame.vlanTag),
-          fromDeviceId,
-          out,
-          frame.vlanTag
-        );
-        return out;
-      }
-    }
-    return processAtComputer(device, frame, fromDeviceId);
-  }
-  function handleServerDhcp(device, fromDeviceId, dhcp, frame) {
-    const outgoing = [];
-    const config = device.config;
-    const serverIp = config.ipv4Address || "";
-    const routerIp = config.dhcpRouterIp || serverIp;
-    if (dhcp.messageType === "discover") {
-      const allocatedIp = allocateServerDhcpIp(device, dhcp.clientMac);
-      if (!allocatedIp) {
-        logStep(device, "sim-drop", `DHCP Discover from ${dhcp.clientMac}: no addresses available in dhcp-range`);
-        return outgoing;
-      }
-      logStep(device, "sim-dhcp", `DHCP Discover from ${dhcp.clientMac} \u2014 offering ${allocatedIp}`);
-      const offer = createDhcpOffer(
-        config.macAddress || "",
-        serverIp,
-        dhcp.clientMac,
-        allocatedIp,
-        dhcp.transactionId,
-        frame.vlanTag,
-        prefixOf(config),
-        routerIp,
-        serverIp
-      );
-      outgoing.push({ frame: offer, toDeviceId: fromDeviceId });
-    } else if (dhcp.messageType === "request") {
-      if (dhcp.serverIp && dhcp.serverIp !== serverIp) return outgoing;
-      const requestedIp = dhcp.requestedIp || "";
-      if (!Array.isArray(config.dhcpLeases)) config.dhcpLeases = [];
-      config.dhcpLeases = normaliseDhcpLeases(config.dhcpLeases);
-      const existingLease = config.dhcpLeases.find((l) => l.macAddress === dhcp.clientMac);
-      if (existingLease) existingLease.ipv4Address = requestedIp;
-      else config.dhcpLeases.push({ macAddress: dhcp.clientMac, ipv4Address: requestedIp });
-      learnArp(config, requestedIp, dhcp.clientMac);
-      logStep(device, "sim-dhcp", `DHCP Request from ${dhcp.clientMac} for ${requestedIp} \u2014 sending ACK`);
-      const ack = createDhcpAck(
-        config.macAddress || "",
-        serverIp,
-        dhcp.clientMac,
-        requestedIp,
-        dhcp.transactionId,
-        frame.vlanTag,
-        prefixOf(config),
-        routerIp,
-        serverIp
-      );
-      outgoing.push({ frame: ack, toDeviceId: fromDeviceId });
-    }
-    return outgoing;
-  }
-  function allocateServerDhcpIp(device, clientMac) {
-    const config = device.config;
-    const start = ipv4ToInt(config.dhcpRangeStart);
-    const end = ipv4ToInt(config.dhcpRangeEnd);
-    if (end < start) return null;
-    const used = /* @__PURE__ */ new Set();
-    if (config.ipv4Address) used.add(config.ipv4Address);
-    const leases = normaliseDhcpLeases(config.dhcpLeases || []);
-    const mine = dhcpClientsOwn(clientMac, leases);
-    for (const lease of leases) if (lease !== mine.lease) used.add(lease.ipv4Address);
-    for (const d of state.devices) {
-      const ip = d.config?.ipv4Address;
-      if (ip && isValidIpv4(ip) && d !== mine.device) used.add(ip);
-    }
-    if (mine.lease && isValidIpv4(mine.lease.ipv4Address) && !used.has(mine.lease.ipv4Address)) {
-      const bound = ipv4ToInt(mine.lease.ipv4Address);
-      if (bound >= start && bound <= end) return mine.lease.ipv4Address;
-    }
-    for (let i = start; i <= end; i++) {
-      const candidate = intToIpv4(i);
-      if (!used.has(candidate)) return candidate;
-    }
-    return null;
-  }
-  function handleBpdu(device, frame, fromDeviceId) {
-    const stp = device.config?.stp;
-    if (!stp || !isStpParticipant(device)) return [];
-    const p = frame.payload;
-    const ports = linkedPortsFor(device.id);
-    const ingressIdx = fromDeviceId ? ports.findIndex((pt) => pt?.peer?.id === fromDeviceId) : -1;
-    const ingressPort = ingressIdx >= 0 ? `Ethernet${ingressIdx + 1}` : null;
-    const ingressRole = ingressPort ? stp.ports?.[ingressPort]?.role : void 0;
-    if (p.flavour !== "config" || ingressRole !== "root") {
-      const agree = p.rootId === stp.rootId ? "agrees on root" : "inferior";
-      logStep(device, "sim-stp", `BPDU on ${ingressPort || "?"} (${ingressRole || "edge"}) \u2014 ${agree}, not relayed`);
-      return [];
-    }
-    logStep(device, "sim-stp", `Root BPDU on root port ${ingressPort} \u2014 relaying toward designated ports (cost ${stp.rootCost ?? 0})`);
-    const srcMac = device.config?.macAddress || deriveMac(device.id);
-    const out = [];
-    ports.forEach((pt, idx) => {
-      if (!pt?.peer || !isStpParticipant(pt.peer)) return;
-      const name = `Ethernet${idx + 1}`;
-      if (stp.ports?.[name]?.role !== "designated") return;
-      out.push({ frame: createBpduFrame(srcMac, stp.rootId || "", stp.bridgeId || "", stp.rootCost ?? 0, name), toDeviceId: pt.peer.id });
-    });
-    return out;
-  }
-  function processAtSwitch(device, frame, fromDeviceId) {
-    const outgoing = [];
-    if (device.poweredOff) return outgoing;
-    const config = device.config;
-    if (!config) return outgoing;
-    if (device.type === "access-point" && frame.payload.type === "dot11") return handleDot11(device, frame, fromDeviceId);
-    if (frame.payload.type === "dot1x") return handleDot1x(device, frame, fromDeviceId);
-    if (frame.payload.type === "bpdu") return handleBpdu(device, frame, fromDeviceId);
-    frame = { ...frame, srcMac: normaliseMacAddress(frame.srcMac), dstMac: normaliseMacAddress(frame.dstMac) };
-    const ports = linkedPortsFor(device.id);
-    const ingressIdx = fromDeviceId ? ports.findIndex((p) => p?.peer?.id === fromDeviceId) : -1;
-    const ingressPortName = ingressIdx >= 0 ? `Ethernet${ingressIdx + 1}` : null;
-    const managed = Boolean(config.managed);
-    const portVlans = managed ? normalisePortVlans(config.portVlans || {}) : {};
-    const portModes = managed ? normalisePortModes(config.portModes || {}) : {};
-    const trunkNativeVlans = managed ? normalisePortVlans(config.trunkNativeVlans || {}) : {};
-    const trunkAllowedVlans = managed ? normaliseTrunkAllowedVlans(config.trunkAllowedVlans || {}) : {};
-    let ingressVlan = null;
-    if (managed && ingressPortName) {
-      const mode = portModes[ingressPortName] || "access";
-      if (mode === "trunk") {
-        ingressVlan = frame.vlanTag ?? (trunkNativeVlans[ingressPortName] || 1);
-        const allowed = trunkAllowedVlans[ingressPortName];
-        if (allowed && allowed.length > 0 && !allowed.includes(ingressVlan)) {
-          logStep(device, "sim-drop", `Drop ${frameLabel(frame)} \u2014 VLAN ${ingressVlan} not allowed on trunk ${ingressPortName}`);
-          return outgoing;
-        }
-      } else {
-        if (frame.vlanTag != null) {
-          logStep(device, "sim-drop", `Drop ${frameLabel(frame)} \u2014 tagged frame on access port ${ingressPortName}`);
-          return outgoing;
-        }
-        ingressVlan = portVlans[ingressPortName] || 1;
-      }
-    }
-    if (ingressPortName && frame.srcMac !== BROADCAST_MAC) {
-      config.macTable = normaliseMacTable(config.macTable || []);
-      const vlanStr = managed ? String(ingressVlan || 1) : "";
-      const existing = config.macTable.find((e) => e.macAddress === frame.srcMac);
-      if (existing) {
-        existing.port = ingressPortName;
-        if (vlanStr) existing.vlan = vlanStr;
-      } else {
-        config.macTable.push({
-          macAddress: frame.srcMac,
-          port: ingressPortName,
-          type: "DYNAMIC",
-          vlan: vlanStr
-        });
-      }
-      logStep(device, "sim-learn", `MAC learn ${frame.srcMac} \u2192 ${ingressPortName}${managed ? ` (VLAN ${ingressVlan})` : ""}`);
-    }
-    function portCarriesVlan(portName, vlan) {
-      if (!managed) return true;
-      const mode = portModes[portName] || "access";
-      if (mode === "trunk") {
-        const allowed = trunkAllowedVlans[portName];
-        return !allowed || allowed.length === 0 || allowed.includes(vlan);
-      }
-      return (portVlans[portName] || 1) === vlan;
-    }
-    const isBroadcast = frame.dstMac === BROADCAST_MAC;
-    let forwardPorts = [];
-    const floodPorts = () => ports.map((_, idx) => idx).filter((idx) => idx !== ingressIdx).filter((idx) => ingressVlan == null || portCarriesVlan(`Ethernet${idx + 1}`, ingressVlan));
-    if (isBroadcast) {
-      forwardPorts = floodPorts();
-      const portNames = forwardPorts.map((i) => `Ethernet${i + 1}`).join(", ");
-      logStep(device, "sim-forward", `Flood ${frameLabel(frame)} \u2192 ${portNames || "(none)"}`);
-    } else {
-      config.macTable = normaliseMacTable(config.macTable || []);
-      const entry = config.macTable.find((e) => {
-        if (e.macAddress !== frame.dstMac) return false;
-        if (managed && ingressVlan != null && e.vlan && Number(e.vlan) !== ingressVlan) return false;
-        return true;
-      });
-      const portIdx = entry ? ports.findIndex((_, idx) => `Ethernet${idx + 1}` === entry.port) : -1;
-      if (entry && !ports[portIdx]?.peer) {
-        if (entry.type !== "STATIC") config.macTable = config.macTable.filter((e) => e !== entry);
-        logStep(device, "sim-learn", `Stale MAC entry ${frame.dstMac} \u2192 ${entry.port} \u2014 no cable on that port now, so the entry is ${entry.type === "STATIC" ? "ignored" : "forgotten"}`);
-      }
-      if (entry && ports[portIdx]?.peer) {
-        if (portIdx !== ingressIdx) {
-          forwardPorts = [portIdx];
-          logStep(device, "sim-forward", `Forward ${frameLabel(frame)} \u2192 ${entry.port} (known unicast)`);
-        } else {
-          logStep(device, "sim-drop", `Drop ${frameLabel(frame)} \u2014 ${frame.dstMac} was learnt on ingress port ${entry.port}, so the switch filters it (the destination is on the segment it came from)`);
-        }
-      } else {
-        forwardPorts = floodPorts();
-        const portNames = forwardPorts.map((i) => `Ethernet${i + 1}`).join(", ");
-        logStep(device, "sim-forward", `Flood ${frameLabel(frame)} \u2192 ${portNames} (unknown unicast)`);
-      }
-    }
-    const mirror = managed ? config.mirror : void 0;
-    let mirrorDestIdx = -1;
-    if (mirror?.dest) {
-      mirrorDestIdx = ports.findIndex((p, idx) => p?.peer && `Ethernet${idx + 1}` === mirror.dest);
-      if (mirrorDestIdx >= 0) forwardPorts = forwardPorts.filter((idx) => idx !== mirrorDestIdx);
-    }
-    for (const idx of forwardPorts) {
-      const peer = ports[idx]?.peer;
-      if (peer) {
-        const egressPort = `Ethernet${idx + 1}`;
-        const egressFrame = { ...frame, id: frame.id + `-${idx}` };
-        if (managed && ingressVlan != null) {
-          const egressMode = portModes[egressPort] || "access";
-          if (egressMode === "trunk") {
-            const native = trunkNativeVlans[egressPort] || 1;
-            egressFrame.vlanTag = ingressVlan === native ? null : ingressVlan;
-          } else {
-            egressFrame.vlanTag = null;
-          }
-        }
-        outgoing.push({ frame: egressFrame, toDeviceId: peer.id });
-      }
-    }
-    if (mirrorDestIdx >= 0 && ingressIdx !== mirrorDestIdx) {
-      const sources = mirror.sources;
-      const srcOk = !sources || sources.length === 0 || ingressPortName != null && sources.includes(ingressPortName);
-      const destPeer = ports[mirrorDestIdx]?.peer;
-      if (srcOk && destPeer) {
-        outgoing.push({ frame: { ...frame, id: frame.id + "-span" }, toDeviceId: destPeer.id });
-        logStep(device, "sim-forward", `SPAN: mirror ${frameLabel(frame)} \u2192 ${mirror.dest} (monitor)`);
-      }
-    }
-    return outgoing;
-  }
-  function processAtHub(device, frame, fromDeviceId) {
-    const outgoing = [];
-    if (device.poweredOff) return outgoing;
-    const ports = linkedPortsFor(device.id);
-    const ingressIdx = fromDeviceId ? ports.findIndex((p) => p?.peer?.id === fromDeviceId) : -1;
-    const repeated = [];
-    ports.forEach((port, idx) => {
-      if (idx === ingressIdx || !port?.peer) return;
-      outgoing.push({ frame: { ...frame, id: `${frame.id}-${idx}` }, toDeviceId: port.peer.id });
-      repeated.push(`Ethernet${idx + 1}`);
-    });
-    logStep(device, "sim-forward", `Repeat ${frameLabel(frame)} \u2192 ${repeated.join(", ") || "(none)"}`);
-    return outgoing;
-  }
-  function processAtIds(device, frame, _fromDeviceId) {
-    if (device.poweredOff) return [];
-    const cfg = device.config;
-    if (!cfg) return [];
-    const hits = runIdsRules(cfg.idsRules, frame);
-    if (hits.length) {
-      cfg.alerts = cfg.alerts || [];
-      for (const h of hits) {
-        cfg.alerts.push(h.alert);
-        logStep(device, "sim-ids", `Snort alert [${h.rule.gid}:${h.rule.sid}] ${h.rule.msg}`);
-      }
-      if (cfg.alerts.length > 500) cfg.alerts.splice(0, cfg.alerts.length - 500);
-    }
-    return [];
-  }
-  function internetFacingIface(router, internetId) {
-    const ifaces = router.config?.interfaces || [];
-    return ifaces.find((i) => i.peerId === internetId && i.vlanTag == null);
-  }
-  function isInternetGatewayIp(internetId, ports, ip) {
-    for (const port of ports) {
-      const peer = port?.peer;
-      if (!peer || peer.type !== "router") continue;
-      const wan = internetFacingIface(peer, internetId);
-      if (wan?.ipv4Address && internetGatewayIp(wan.ipv4Address, prefixOf(wan)) === ip) return true;
-    }
-    return false;
-  }
-  function processAtInternet(device, frame, fromDeviceId) {
-    if (device.poweredOff) return [];
-    const out = [];
-    const cloudMac = deriveMac(device.id);
-    const ports = linkedPortsFor(device.id);
-    if (frame.payload.type === "arp") {
-      const arp = frame.payload;
-      if (arp.operation !== "request" || !fromDeviceId) return out;
-      const ingress = getDevice(fromDeviceId);
-      if (!ingress || ingress.type !== "router") return out;
-      const wan = internetFacingIface(ingress, device.id);
-      if (!wan?.ipv4Address) return out;
-      const gw = internetGatewayIp(wan.ipv4Address, prefixOf(wan));
-      if (gw && arp.targetIp === gw) {
-        logStep(device, "sim-arp", `ARP: ${gw} is-at ${cloudMac} (internet gateway) \u2192 ${ingress.name}`);
-        out.push({ frame: createArpReply(cloudMac, gw, arp.senderMac, arp.senderIp, frame.vlanTag), toDeviceId: fromDeviceId });
-      }
-      return out;
-    }
-    if (frame.payload.type !== "ipv4") return out;
-    const ipv4 = frame.payload;
-    const dstMac = normaliseMacAddress(frame.dstMac);
-    if (dstMac !== cloudMac) {
-      logStep(device, "sim-learn", `${frameLabel(frame)} ${ipv4.srcIp}\u2192${ipv4.dstIp} is for ${dstMac}, not the internet gateway MAC ${cloudMac} \u2014 not ours to route, ignoring`);
-      return out;
-    }
-    if (fromDeviceId && isInternetGatewayIp(device.id, ports, ipv4.dstIp)) {
-      const inner = ipv4.payload;
-      if (inner.type === "icmp" && inner.icmpType === 8) {
-        logStep(device, "sim-icmp", `Received ICMP Echo Request for the internet gateway (${ipv4.dstIp}) \u2014 sending Reply`);
-        out.push({ frame: createIcmpEchoReply(cloudMac, frame.srcMac, ipv4.dstIp, ipv4.srcIp, 64, null, inner.sequence), toDeviceId: fromDeviceId });
-      } else if (inner.type === "tcp" && inner.flags === "syn" || inner.type === "dns" && inner.op === "query") {
-        logStep(device, "sim-drop", inner.type === "tcp" ? `TCP SYN to ${ipv4.dstIp}:${inner.dstPort} \u2014 the internet gateway answers ping only, no service listens there; sending RST` : `DNS query to ${ipv4.dstIp} \u2014 the internet gateway answers ping only, it runs no DNS service (UDP/53 closed); sending ICMP Port Unreachable`);
-        const resp = rejectResponse(frame, ipv4, cloudMac, ipv4.dstIp, null, fromDeviceId);
-        if (resp) out.push(resp);
-      } else {
-        logStep(device, "sim-drop", `${frameLabel(frame)} addressed to the internet gateway itself (${ipv4.dstIp}) \u2014 it answers ping only, dropped`);
-      }
-      return out;
-    }
-    for (const port of ports) {
-      const peer = port?.peer;
-      if (!peer || peer.id === fromDeviceId || peer.type !== "router") continue;
-      const wan = internetFacingIface(peer, device.id);
-      if (!wan?.ipv4Address) continue;
-      if (ipv4.dstIp === wan.ipv4Address || sameSubnet(ipv4.dstIp, wan.ipv4Address, prefixOf(wan))) {
-        if (ipv4.ttl <= 1) {
-          const ingress = fromDeviceId ? getDevice(fromDeviceId) : void 0;
-          const ingressWan = ingress?.type === "router" ? internetFacingIface(ingress, device.id) : void 0;
-          const gwIp = ingressWan?.ipv4Address ? internetGatewayIp(ingressWan.ipv4Address, prefixOf(ingressWan)) : null;
-          if (gwIp && fromDeviceId) {
-            logStep(device, "sim-drop", `TTL expired on the internet for ${ipv4.dstIp} \u2014 sending ICMP Time-Exceeded to ${ipv4.srcIp}`);
-            out.push({ frame: createIcmpTimeExceeded(cloudMac, frame.srcMac, gwIp, ipv4.srcIp, 64, null, icmpOriginalOf(ipv4)), toDeviceId: fromDeviceId });
-          } else {
-            logStep(device, "sim-drop", `TTL expired on the internet for ${ipv4.dstIp} \u2014 dropping`);
-          }
-          return out;
-        }
-        const routed = {
-          ...frame,
-          id: frame.id + "-inet",
-          srcMac: cloudMac,
-          dstMac: wan.macAddress || deriveMac(peer.id),
-          vlanTag: null,
-          payload: { ...ipv4, ttl: ipv4.ttl - 1 }
-        };
-        logStep(device, "sim-forward", `Internet routes ${ipv4.srcIp}\u2192${ipv4.dstIp} \u2192 ${peer.name} (TTL ${ipv4.ttl}\u2192${ipv4.ttl - 1})`);
-        out.push({ frame: routed, toDeviceId: peer.id });
-        return out;
-      }
-    }
-    logStep(device, "sim-drop", `No route to ${ipv4.dstIp} on the internet \u2014 dropping`);
-    return out;
-  }
-  function processAtRouter(device, frame, fromDeviceId) {
-    const outgoing = [];
-    if (device.poweredOff) return outgoing;
-    const config = device.config;
-    if (!config?.interfaces) return outgoing;
-    frame = { ...frame, srcMac: normaliseMacAddress(frame.srcMac), dstMac: normaliseMacAddress(frame.dstMac) };
-    const ifaces = config.interfaces;
-    let ingressIface = null;
-    if (fromDeviceId) {
-      const peerIfaces = ifaces.filter((iface) => iface.peerId === fromDeviceId);
-      if (peerIfaces.length > 1) {
-        const sameTag = peerIfaces.filter(
-          (iface) => frame.vlanTag != null ? iface.vlanTag === frame.vlanTag : iface.vlanTag == null
-        );
-        ingressIface = sameTag.find((iface) => normaliseMacAddress(iface.macAddress || "") === frame.dstMac) ?? sameTag[0] ?? null;
-      } else {
-        ingressIface = peerIfaces[0] || null;
-      }
-    }
-    if (!ingressIface) {
-      logStep(device, "sim-drop", `Received frame but no matching interface for peer`);
-      return outgoing;
-    }
-    if (frame.payload.type === "arp") {
-      return handleRouterArp(device, frame, ifaces, ingressIface, fromDeviceId);
-    } else if (frame.payload.type === "ipv4") {
-      const ipv4 = frame.payload;
-      const ifaceMac = normaliseMacAddress(ingressIface.macAddress || "");
-      const groupAddressed = isGroupMac(frame.dstMac);
-      if (frame.dstMac !== ifaceMac && !groupAddressed) {
-        logStep(device, "sim-learn", `${frameLabel(frame)} ${ipv4.srcIp}\u2192${ipv4.dstIp} is for ${frame.dstMac}, not this interface's MAC ${ifaceMac} \u2014 not ours to route, ignoring`);
-        return outgoing;
-      }
-      if (ipv4.dstIp === "255.255.255.255" && ipv4.payload.type === "dhcp") {
-        return handleRouterDhcp(device, ingressIface, fromDeviceId, ipv4.payload, ipv4);
-      }
-      if (groupAddressed) {
-        logStep(device, "sim-learn", `${frameLabel(frame)} ${ipv4.srcIp}\u2192${ipv4.dstIp} was sent to link-layer ${frame.dstMac === BROADCAST_MAC ? "broadcast" : "multicast"} \u2014 a router does not route it off the segment, ignoring`);
-        return outgoing;
-      }
-      return routeIpv4Frame(device, frame, ifaces, ingressIface, fromDeviceId, ipv4);
-    }
-    return outgoing;
-  }
-  function handleRouterArp(device, frame, ifaces, ingressIface, fromDeviceId) {
-    const sim = state.simulation;
-    const outgoing = [];
-    const arp = frame.payload;
-    if (arp.operation === "request" && arp.targetIp === ingressIface.ipv4Address) {
-      learnRouterArp(ingressIface, arp.senderIp, arp.senderMac);
-      logStep(device, "sim-arp", `Received ARP Request for ${arp.targetIp} on ${ifaceName(device, ingressIface)} \u2014 sending Reply`);
-      const reply = createArpReply(
-        ingressIface.macAddress,
-        ingressIface.ipv4Address,
-        arp.senderMac,
-        arp.senderIp,
-        ingressIface.vlanTag ?? null
-      );
-      outgoing.push({ frame: reply, toDeviceId: fromDeviceId });
-    } else if (arp.operation === "reply") {
-      const pendingKey = `${device.id}:${arp.senderIp}`;
-      const pending = sim.pendingArp[pendingKey];
-      const ifaceMac = normaliseMacAddress(ingressIface.macAddress || "");
-      const known = (ingressIface.arpTable || []).some((e) => e.ipv4Address === arp.senderIp);
-      const forUs = frame.dstMac === ifaceMac || frame.dstMac === BROADCAST_MAC && (known || !!pending?.length);
-      if (!forUs) {
-        logStep(device, "sim-learn", `ARP Reply ${arp.senderIp} is-at ${arp.senderMac} is for ${frame.dstMac}, not this interface's MAC ${ifaceMac} \u2014 not learned, ignoring`);
-        return outgoing;
-      }
-      learnRouterArp(ingressIface, arp.senderIp, arp.senderMac);
-      recordArpPoison(device, arp, attackCtx);
-      logStep(device, "sim-arp", `Received ARP Reply on ${ifaceName(device, ingressIface)}: ${arp.senderIp} is-at ${arp.senderMac}`);
-      if (pending && pending.length > 0) {
-        const table = buildRoutingTable(device);
-        for (const pf of pending) {
-          if (pf.payload.type !== "ipv4") continue;
-          const ipv4 = pf.payload;
-          const route = routingLookup(device, ipv4.dstIp, table);
-          if (route && route.nextHopIp === arp.senderIp) {
-            const forwarded = {
-              ...pf,
-              srcMac: route.egressIface.macAddress,
-              dstMac: arp.senderMac,
-              vlanTag: route.egressIface.vlanTag ?? null,
-              payload: { ...ipv4, ttl: ipv4.ttl - 1 }
-            };
-            logStep(device, "sim-forward", `Forward deferred ${frameLabel(pf)} to ${ipv4.dstIp} via ${ifaceName(device, route.egressIface)} (TTL ${ipv4.ttl}\u2192${ipv4.ttl - 1})`);
-            outgoing.push({ frame: forwarded, toDeviceId: route.egressIface.peerId });
-          } else {
-            logStep(device, "sim-drop", `Deferred frame to ${ipv4.dstIp}: no route via ${arp.senderIp} \u2014 dropping`);
-          }
-        }
-        delete sim.pendingArp[pendingKey];
-      }
-    } else {
-      logStep(device, "sim-arp", `Received ARP for ${arp.targetIp} \u2014 not our IP, ignoring`);
-    }
-    return outgoing;
-  }
-  function handleRouterDhcp(device, ingressIface, fromDeviceId, dhcp, ipv4) {
-    const outgoing = [];
-    if (dhcp.messageType === "discover") {
-      const allocatedIp = allocateDhcpIp(ingressIface, device, dhcp.clientMac);
-      if (!allocatedIp) {
-        logStep(device, "sim-drop", `DHCP Discover from ${dhcp.clientMac}: no addresses available`);
-        return outgoing;
-      }
-      logStep(device, "sim-dhcp", `DHCP Discover from ${dhcp.clientMac} \u2014 offering ${allocatedIp}`);
-      const offer = createDhcpOffer(
-        ingressIface.macAddress,
-        ingressIface.ipv4Address,
-        dhcp.clientMac,
-        allocatedIp,
-        dhcp.transactionId,
-        ingressIface.vlanTag ?? null,
-        prefixOf(ingressIface)
-      );
-      outgoing.push({ frame: offer, toDeviceId: fromDeviceId });
-    } else if (dhcp.messageType === "request") {
-      if (dhcp.serverIp && dhcp.serverIp !== ingressIface.ipv4Address) return outgoing;
-      const requestedIp = dhcp.requestedIp || "";
-      if (!ingressIface.dhcpLeases) ingressIface.dhcpLeases = [];
-      ingressIface.dhcpLeases = normaliseDhcpLeases(ingressIface.dhcpLeases);
-      const existingLease = ingressIface.dhcpLeases.find((l) => l.macAddress === dhcp.clientMac);
-      if (existingLease) {
-        existingLease.ipv4Address = requestedIp;
-      } else {
-        ingressIface.dhcpLeases.push({ macAddress: dhcp.clientMac, ipv4Address: requestedIp });
-      }
-      learnRouterArp(ingressIface, requestedIp, dhcp.clientMac);
-      logStep(device, "sim-dhcp", `DHCP Request from ${dhcp.clientMac} for ${requestedIp} \u2014 sending ACK`);
-      const ack = createDhcpAck(
-        ingressIface.macAddress,
-        ingressIface.ipv4Address,
-        dhcp.clientMac,
-        requestedIp,
-        dhcp.transactionId,
-        ingressIface.vlanTag ?? null,
-        prefixOf(ingressIface)
-      );
-      outgoing.push({ frame: ack, toDeviceId: fromDeviceId });
-    }
-    return outgoing;
-  }
-  function linkPeer(device, link) {
-    return getDevice(link.from === device.id ? link.to : link.from);
-  }
-  function ownsIp(device, ip) {
-    const cfg = device.config;
-    return cfg?.ipv4Address === ip || !!cfg?.interfaces?.some((iface) => iface.ipv4Address === ip);
-  }
   function noteArpDrop(frame, headedTo, reason) {
     const arp = frame.payload;
     if (arp.type !== "arp") return;
@@ -10190,543 +10743,6 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       logStep(device, "sim-learn", `${linkName(link)} carries ${link.loss}% loss \u2014 not applied in this headless run (checks stay deterministic; the animated run may drop frames here)`);
     }
     return true;
-  }
-  function hostReplyPath(config, dstIp, ingressMac) {
-    const srcIp = config.ipv4Address;
-    if (sameSubnet(srcIp, dstIp, prefixOf(config))) return { dstMac: ingressMac };
-    const gw = config.gatewayIpv4Address;
-    if (!gw || !isValidIpv4(gw)) return { drop: `Cannot reply to ${dstIp} \u2014 no route (no default gateway)` };
-    if (!sameSubnet(srcIp, gw, prefixOf(config))) return { drop: `Cannot reply to ${dstIp} \u2014 gateway ${gw} is not on this host's subnet` };
-    const entry = (config.arpTable || []).find((e) => e.ipv4Address === gw);
-    return entry ? { dstMac: entry.macAddress } : { arpFor: gw };
-  }
-  function emitHostReply(device, config, path, make, fromDeviceId, outgoing, vlanTag) {
-    if ("drop" in path) {
-      logStep(device, "sim-drop", path.drop);
-      return;
-    }
-    if (!fromDeviceId) return;
-    if ("dstMac" in path) {
-      outgoing.push({ frame: make(path.dstMac), toDeviceId: fromDeviceId });
-      return;
-    }
-    const sim = state.simulation;
-    const key = `${device.id}:${path.arpFor}`;
-    (sim.pendingArp[key] ||= []).push(make("00:00:00:00:00:00"));
-    logStep(device, "sim-arp", `Reply must go via the gateway \u2014 sending ARP Request for ${path.arpFor}`);
-    outgoing.push({ frame: createArpRequest(config.macAddress || "", config.ipv4Address || "", path.arpFor, vlanTag), toDeviceId: fromDeviceId });
-  }
-  function hostHasReturnRoute(config, srcIp) {
-    if (!config?.ipv4Address) return false;
-    if (sameSubnet(config.ipv4Address, srcIp, prefixOf(config))) return true;
-    return Boolean(config.gatewayIpv4Address);
-  }
-  function natTable(device) {
-    ensureConfig(device);
-    if (!Array.isArray(device.config.natTranslations)) device.config.natTranslations = [];
-    return device.config.natTranslations;
-  }
-  function allocNatId(translations) {
-    let p = 2e4 + translations.length;
-    while (translations.some((t) => t.outsidePort === p)) p++;
-    return p;
-  }
-  function touchNat(device, entry) {
-    entry.lastStep = state.simulation.stepIndex;
-    if (state.configuringId === device.id) sync().syncPanel();
-  }
-  function natTranslateOutbound(device, ipv4, egressIface) {
-    const translations = natTable(device);
-    const outsideIp = egressIface.ipv4Address;
-    if (ipv4.payload.type === "icmp" && ipv4.payload.icmpType === 8) {
-      const icmp = ipv4.payload;
-      let entry = translations.find((t) => t.protocol === "icmp" && t.insideIp === ipv4.srcIp && t.insidePort === icmp.sequence && t.destIp === ipv4.dstIp);
-      if (!entry) {
-        entry = { protocol: "icmp", insideIp: ipv4.srcIp, insidePort: icmp.sequence, outsideIp, outsidePort: allocNatId(translations), destIp: ipv4.dstIp };
-        translations.push(entry);
-      }
-      touchNat(device, entry);
-      return { ...ipv4, srcIp: outsideIp, payload: { ...icmp, sequence: entry.outsidePort } };
-    }
-    if (ipv4.payload.type === "tcp") {
-      const tcp = ipv4.payload;
-      let entry = translations.find((t) => t.protocol === "tcp" && t.insideIp === ipv4.srcIp && t.insidePort === tcp.srcPort && t.destIp === ipv4.dstIp && t.destPort === tcp.dstPort);
-      if (!entry) {
-        entry = { protocol: "tcp", insideIp: ipv4.srcIp, insidePort: tcp.srcPort, outsideIp, outsidePort: allocNatId(translations), destIp: ipv4.dstIp, destPort: tcp.dstPort };
-        translations.push(entry);
-      }
-      touchNat(device, entry);
-      return { ...ipv4, srcIp: outsideIp, payload: { ...tcp, srcPort: entry.outsidePort } };
-    }
-    if (ipv4.payload.type === "dns" && ipv4.payload.op === "query") {
-      const dns = ipv4.payload;
-      let entry = translations.find((t) => t.protocol === "udp" && t.insideIp === ipv4.srcIp && t.insidePort === dns.id && t.destIp === ipv4.dstIp);
-      if (!entry) {
-        entry = { protocol: "udp", insideIp: ipv4.srcIp, insidePort: dns.id, outsideIp, outsidePort: allocNatId(translations), destIp: ipv4.dstIp };
-        translations.push(entry);
-      }
-      touchNat(device, entry);
-      return { ...ipv4, srcIp: outsideIp, payload: { ...dns, id: entry.outsidePort } };
-    }
-    return null;
-  }
-  function natRestoreInbound(device, ipv4, ifaces) {
-    const outsideIface = ifaces.find((i) => i.natRole === "outside" && i.ipv4Address === ipv4.dstIp);
-    if (!outsideIface) return null;
-    const translations = device.config?.natTranslations || [];
-    if (ipv4.payload.type === "icmp" && ipv4.payload.icmpType === 0) {
-      const icmp = ipv4.payload;
-      const entry = translations.find((t) => t.protocol === "icmp" && t.outsidePort === icmp.sequence && t.destIp === ipv4.srcIp);
-      if (entry) {
-        touchNat(device, entry);
-        return { ...ipv4, dstIp: entry.insideIp, payload: { ...icmp, sequence: entry.insidePort } };
-      }
-    }
-    if (ipv4.payload.type === "icmp" && (ipv4.payload.icmpType === 11 || ipv4.payload.icmpType === 3) && ipv4.payload.original) {
-      const icmp = ipv4.payload;
-      const o = icmp.original;
-      const entry = translations.find((t) => t.protocol === o.proto && t.outsidePort === o.flowId && t.destIp === o.dstIp);
-      if (entry) {
-        touchNat(device, entry);
-        return { ...ipv4, dstIp: entry.insideIp, payload: { ...icmp, original: { ...o, srcIp: entry.insideIp, flowId: entry.insidePort } } };
-      }
-    }
-    if (ipv4.payload.type === "tcp") {
-      const tcp = ipv4.payload;
-      const entry = translations.find((t) => t.protocol === "tcp" && t.outsidePort === tcp.dstPort && t.destIp === ipv4.srcIp && (t.destPort == null || t.destPort === tcp.srcPort));
-      if (entry) {
-        touchNat(device, entry);
-        return { ...ipv4, dstIp: entry.insideIp, payload: { ...tcp, dstPort: entry.insidePort } };
-      }
-    }
-    if (ipv4.payload.type === "dns" && ipv4.payload.op === "response") {
-      const dns = ipv4.payload;
-      const entry = translations.find((t) => t.protocol === "udp" && t.outsidePort === dns.id && t.destIp === ipv4.srcIp);
-      if (entry) {
-        touchNat(device, entry);
-        return { ...ipv4, dstIp: entry.insideIp, payload: { ...dns, id: entry.insidePort } };
-      }
-    }
-    return null;
-  }
-  function dnatInbound(device, ipv4) {
-    if (ipv4.payload.type !== "tcp") return null;
-    const tcp = ipv4.payload;
-    const rule = (device.config?.portForwards || []).find((r) => r.proto === "tcp" && r.outsideIp === ipv4.dstIp && r.outsidePort === tcp.dstPort);
-    if (!rule) return null;
-    const sim = state.simulation;
-    if (!sim.dnatSessions) sim.dnatSessions = {};
-    const sessions = sim.dnatSessions[device.id] || (sim.dnatSessions[device.id] = []);
-    const known = sessions.some((s) => s.clientIp === ipv4.srcIp && s.clientPort === tcp.srcPort && s.insideIp === rule.insideIp && s.insidePort === rule.insidePort);
-    if (!known) sessions.push({ clientIp: ipv4.srcIp, clientPort: tcp.srcPort, insideIp: rule.insideIp, insidePort: rule.insidePort, outsideIp: rule.outsideIp, outsidePort: rule.outsidePort });
-    return { ...ipv4, dstIp: rule.insideIp, payload: { ...tcp, dstPort: rule.insidePort } };
-  }
-  function dnatReturn(device, ipv4) {
-    if (ipv4.payload.type !== "tcp") return null;
-    const tcp = ipv4.payload;
-    const sessions = state.simulation.dnatSessions?.[device.id] || [];
-    const session = sessions.find((s) => s.insideIp === ipv4.srcIp && s.insidePort === tcp.srcPort && s.clientIp === ipv4.dstIp && s.clientPort === tcp.dstPort);
-    if (!session) return null;
-    return { ...ipv4, srcIp: session.outsideIp, payload: { ...tcp, srcPort: session.outsidePort } };
-  }
-  function routeIpv4Frame(device, frame, ifaces, ingressIface, fromDeviceId, ipv4) {
-    const sim = state.simulation;
-    const outgoing = [];
-    const restored = natRestoreInbound(device, ipv4, ifaces);
-    if (restored) {
-      logStep(device, "sim-nat", `NAT ${ipv4.dstIp} \u2192 ${restored.dstIp} (un-PAT return flow)`);
-      ipv4 = restored;
-      frame = { ...frame, payload: restored };
-    } else {
-      const forwarded = dnatInbound(device, ipv4);
-      if (forwarded) {
-        const tcp = ipv4.payload;
-        logStep(device, "sim-nat", `NAT ${ipv4.dstIp}:${tcp.dstPort} \u2192 ${forwarded.dstIp}:${forwarded.payload.dstPort} (port-forward)`);
-        ipv4 = forwarded;
-        frame = { ...frame, payload: forwarded };
-      }
-    }
-    const selfIface = ifaces.find((iface) => iface.ipv4Address === ipv4.dstIp);
-    if (selfIface) {
-      const inStateful = firewallUsesConntrack(device);
-      const inputConn = inStateful ? connectionState(device, ipv4) : "new";
-      const inputVerdict = evaluateFirewall(device, ipv4, "input", inputConn);
-      if (inputVerdict !== "accept") {
-        logStep(device, "sim-drop", `Firewall ${inputVerdict.toUpperCase()} ${frameLabel(frame)} ${ipv4.srcIp}\u2192${ipv4.dstIp} (${inStateful ? `INPUT, ${inputConn}` : "INPUT"})`);
-        if (inputVerdict === "reject") {
-          const resp = rejectResponse(frame, ipv4, ingressIface.macAddress, selfIface.ipv4Address, ingressIface.vlanTag ?? null, fromDeviceId);
-          if (resp) outgoing.push(resp);
-        }
-        return outgoing;
-      }
-      if (inStateful) trackConnection(device, ipv4);
-      const inner = ipv4.payload;
-      if (inner.type === "icmp" && inner.icmpType === 8) {
-        logStep(device, "sim-icmp", `Received ICMP Echo Request for self (${ipv4.dstIp}) \u2014 sending Reply`);
-        const reply = createIcmpEchoReply(
-          ingressIface.macAddress,
-          frame.srcMac,
-          ipv4.dstIp,
-          ipv4.srcIp,
-          64,
-          ingressIface.vlanTag ?? null,
-          inner.sequence
-        );
-        outgoing.push({ frame: reply, toDeviceId: fromDeviceId });
-      } else if (inner.type === "tcp" && inner.flags === "syn" || inner.type === "dns" && inner.op === "query") {
-        logStep(device, "sim-drop", inner.type === "tcp" ? `TCP SYN to ${ipv4.dstIp}:${inner.dstPort} \u2014 no service listens on this port of the router, sending RST` : `DNS query to ${ipv4.dstIp} \u2014 the router runs no DNS service (UDP/53 closed), sending ICMP Port Unreachable`);
-        const resp = rejectResponse(frame, ipv4, ingressIface.macAddress, selfIface.ipv4Address, ingressIface.vlanTag ?? null, fromDeviceId);
-        if (resp) outgoing.push(resp);
-      } else {
-        logStep(device, "sim-drop", `${frameLabel(frame)} addressed to the router itself (${ipv4.dstIp}) \u2014 nothing on the router handles it, dropped`);
-      }
-      return outgoing;
-    }
-    if (ipv4.ttl <= 1) {
-      if (ingressIface.ipv4Address) {
-        logStep(device, "sim-drop", `TTL expired for packet to ${ipv4.dstIp} \u2014 sending ICMP Time-Exceeded to ${ipv4.srcIp}`);
-        const timeExceeded = createIcmpTimeExceeded(
-          ingressIface.macAddress,
-          frame.srcMac,
-          ingressIface.ipv4Address,
-          ipv4.srcIp,
-          64,
-          ingressIface.vlanTag ?? null,
-          icmpOriginalOf(ipv4)
-        );
-        outgoing.push({ frame: timeExceeded, toDeviceId: fromDeviceId });
-      } else {
-        logStep(device, "sim-drop", `TTL expired for packet to ${ipv4.dstIp} \u2014 dropping`);
-      }
-      return outgoing;
-    }
-    const routeResult = routingLookup(device, ipv4.dstIp);
-    if (!routeResult) {
-      logStep(device, "sim-drop", `No route to ${ipv4.dstIp} \u2014 dropping`);
-      return outgoing;
-    }
-    const { egressIface, nextHopIp } = routeResult;
-    const fwStateful = firewallUsesConntrack(device);
-    const forwardConn = fwStateful ? connectionState(device, ipv4) : "new";
-    const forwardVerdict = evaluateFirewall(device, ipv4, "forward", forwardConn);
-    if (forwardVerdict !== "accept") {
-      logStep(device, "sim-drop", `Firewall ${forwardVerdict.toUpperCase()} ${frameLabel(frame)} ${ipv4.srcIp}\u2192${ipv4.dstIp} (${fwStateful ? `FORWARD, ${forwardConn}` : "FORWARD"})`);
-      if (forwardVerdict === "reject") {
-        const resp = rejectResponse(frame, ipv4, ingressIface.macAddress, ingressIface.ipv4Address, ingressIface.vlanTag ?? null, fromDeviceId);
-        if (resp) outgoing.push(resp);
-      }
-      return outgoing;
-    }
-    if (fwStateful) trackConnection(device, ipv4);
-    const back2 = dnatReturn(device, ipv4);
-    if (back2) {
-      const tcp = ipv4.payload;
-      logStep(device, "sim-nat", `NAT ${ipv4.srcIp}:${tcp.srcPort} \u2192 ${back2.srcIp}:${back2.payload.srcPort} (port-forward reply)`);
-      ipv4 = back2;
-      frame = { ...frame, payload: back2 };
-    } else if (ingressIface.natRole === "inside" && egressIface.natRole === "outside" && egressIface.ipv4Address) {
-      const translated = natTranslateOutbound(device, ipv4, egressIface);
-      if (translated) {
-        logStep(device, "sim-nat", `NAT ${ipv4.srcIp} \u2192 ${translated.srcIp} (PAT via ${ifaceName(device, egressIface)})`);
-        ipv4 = translated;
-        frame = { ...frame, payload: translated };
-      }
-    }
-    const egressVlanTag = egressIface.vlanTag ?? null;
-    const arpEntry = (egressIface.arpTable || []).find((e) => e.ipv4Address === nextHopIp);
-    if (arpEntry) {
-      const rewrittenFrame = {
-        ...frame,
-        id: frame.id + "-routed",
-        srcMac: egressIface.macAddress,
-        dstMac: arpEntry.macAddress,
-        vlanTag: egressVlanTag,
-        payload: { ...ipv4, ttl: ipv4.ttl - 1 }
-      };
-      const viaStr = nextHopIp !== ipv4.dstIp ? ` next-hop ${nextHopIp}` : "";
-      logStep(device, "sim-forward", `Route ${ipv4.srcIp}\u2192${ipv4.dstIp} via ${ifaceName(device, egressIface)}${viaStr} (TTL ${ipv4.ttl}\u2192${ipv4.ttl - 1})`);
-      outgoing.push({ frame: rewrittenFrame, toDeviceId: egressIface.peerId });
-    } else {
-      const pendingKey = `${device.id}:${nextHopIp}`;
-      if (!sim.pendingArp[pendingKey]) sim.pendingArp[pendingKey] = [];
-      sim.pendingArp[pendingKey].push({ ...frame, id: frame.id + "-buffered" });
-      logStep(device, "sim-arp", `ARP miss for ${nextHopIp} on ${ifaceName(device, egressIface)} \u2014 buffering frame, sending ARP Request`);
-      const arpReq = createArpRequest(egressIface.macAddress, egressIface.ipv4Address, nextHopIp, egressVlanTag);
-      outgoing.push({ frame: arpReq, toDeviceId: egressIface.peerId });
-    }
-    return outgoing;
-  }
-  function parseFirewallAddress(pattern) {
-    const slash = pattern.indexOf("/");
-    if (slash < 0) {
-      const ip = parseIpv4(pattern);
-      return ip === null ? null : cidrOf(ip, 32);
-    }
-    const net = parseIpv4(pattern.slice(0, slash));
-    const bits = parseInt(pattern.slice(slash + 1), 10);
-    if (net === null || !(bits >= 0 && bits <= 32)) return null;
-    return cidrOf(net, bits);
-  }
-  var firewallAddressCache = /* @__PURE__ */ new Map();
-  function firewallAddress(pattern) {
-    let parsed = firewallAddressCache.get(pattern);
-    if (parsed === void 0) {
-      parsed = parseFirewallAddress(pattern);
-      if (firewallAddressCache.size >= 4096) firewallAddressCache.clear();
-      firewallAddressCache.set(pattern, parsed);
-    }
-    return parsed;
-  }
-  function addressMatches(addr, pattern) {
-    if (addr === null) return false;
-    const cidr = firewallAddress(pattern);
-    return cidr !== null && cidrHas(cidr, addr);
-  }
-  function ruleMatchesParsed(rule, ipv4, srcAddr, dstAddr, conn) {
-    if (rule.protocol && rule.protocol !== "all") {
-      const proto = ipv4.protocol === 1 ? "icmp" : ipv4.protocol === 6 ? "tcp" : ipv4.protocol === 17 ? "udp" : "other";
-      if (rule.protocol !== proto) return false;
-    }
-    if (rule.dport != null) {
-      if (ipv4.payload.type !== "tcp" || ipv4.payload.dstPort !== rule.dport) return false;
-    }
-    if (rule.icmpType) {
-      if (ipv4.payload.type !== "icmp") return false;
-      if (rule.icmpType !== "any" && icmpTypeName(ipv4.payload.icmpType) !== rule.icmpType) return false;
-    }
-    if (rule.src && !addressMatches(srcAddr, rule.src)) return false;
-    if (rule.dst && !addressMatches(dstAddr, rule.dst)) return false;
-    if (rule.states && rule.states.length && !rule.states.includes(conn)) return false;
-    return true;
-  }
-  function connTuple(ipv4) {
-    const p = ipv4.payload;
-    if (p.type === "tcp") return { proto: "tcp", sport: p.srcPort, dport: p.dstPort };
-    const proto = ipv4.protocol === 1 ? "icmp" : ipv4.protocol === 17 ? "udp" : ipv4.protocol === 6 ? "tcp" : "other";
-    return { proto, sport: 0, dport: 0 };
-  }
-  function firewallUsesConntrack(device) {
-    return (device.config?.rules || []).some((r) => r.states && r.states.length > 0);
-  }
-  function connectionState(device, ipv4) {
-    const table = state.simulation.conntrack?.[device.id];
-    if (!table) return "new";
-    const { proto, sport, dport } = connTuple(ipv4);
-    for (const e of table) {
-      if (e.proto === proto && e.srcIp === ipv4.dstIp && e.dstIp === ipv4.srcIp && e.srcPort === dport && e.dstPort === sport) return "established";
-      if (e.established && e.proto === proto && e.srcIp === ipv4.srcIp && e.dstIp === ipv4.dstIp && e.srcPort === sport && e.dstPort === dport) return "established";
-    }
-    const p = ipv4.payload;
-    if (p.type === "icmp" && (p.icmpType === 11 || p.icmpType === 3) && p.original) {
-      const o = p.original;
-      for (const e of table) {
-        if (e.proto === o.proto && e.srcIp === o.srcIp && e.dstIp === o.dstIp && (e.srcPort === 0 || e.srcPort === o.flowId)) return "related";
-      }
-    }
-    return "new";
-  }
-  function trackConnection(device, ipv4) {
-    const sim = state.simulation;
-    if (!sim.conntrack) sim.conntrack = {};
-    const table = sim.conntrack[device.id] || (sim.conntrack[device.id] = []);
-    const { proto, sport, dport } = connTuple(ipv4);
-    const reply = table.find((e) => e.proto === proto && e.srcIp === ipv4.dstIp && e.dstIp === ipv4.srcIp && e.srcPort === dport && e.dstPort === sport);
-    if (reply) {
-      reply.established = true;
-      return;
-    }
-    if (table.some((e) => e.proto === proto && e.srcIp === ipv4.srcIp && e.dstIp === ipv4.dstIp && e.srcPort === sport && e.dstPort === dport)) return;
-    table.push({ proto, srcIp: ipv4.srcIp, dstIp: ipv4.dstIp, srcPort: sport, dstPort: dport, established: false });
-  }
-  function rejectResponse(frame, ipv4, srcMac, icmpSrcIp, vlanTag, fromDeviceId) {
-    if (!fromDeviceId) return null;
-    const inner = ipv4.payload;
-    if (inner.type === "tcp") {
-      const rst = createTcpSegment(srcMac, frame.srcMac, ipv4.dstIp, ipv4.srcIp, inner.dstPort, inner.srcPort, "rst", 64, vlanTag);
-      return { frame: rst, toDeviceId: fromDeviceId };
-    }
-    const unreach = createIcmpDestUnreachable(srcMac, frame.srcMac, icmpSrcIp, ipv4.srcIp, 64, vlanTag, icmpOriginalOf(ipv4));
-    return { frame: unreach, toDeviceId: fromDeviceId };
-  }
-  function evaluateFirewall(device, ipv4, chain = "forward", conn = "new") {
-    const rules = device.config?.rules || [];
-    const srcAddr = parseIpv4(ipv4.srcIp);
-    const dstAddr = parseIpv4(ipv4.dstIp);
-    for (let i = 0; i < rules.length; i++) {
-      const rule = rules[i];
-      if ((rule.chain || "forward") !== chain) continue;
-      if (ruleMatchesParsed(rule, ipv4, srcAddr, dstAddr, conn)) return rule.target;
-    }
-    return (device.config?.policy || {})[chain] || "accept";
-  }
-  function processAtFirewall(device, frame, fromDeviceId) {
-    const outgoing = [];
-    if (device.poweredOff) return outgoing;
-    const egressAll = linkedPortsFor(device.id).filter((p) => p !== null).map((p) => p.peer.id).filter((id) => id !== fromDeviceId);
-    const cfg = device.config;
-    if (fromDeviceId && frame.srcMac && frame.srcMac !== BROADCAST_MAC) {
-      cfg.macTable = normaliseMacTable(cfg.macTable || []);
-      const existing = cfg.macTable.find((e) => e.macAddress === frame.srcMac);
-      if (existing) existing.port = fromDeviceId;
-      else cfg.macTable.push({ macAddress: frame.srcMac, port: fromDeviceId, type: "DYNAMIC", vlan: "" });
-    }
-    if (frame.payload.type === "ipv4") {
-      const ipv4 = frame.payload;
-      const stateful = firewallUsesConntrack(device);
-      const conn = stateful ? connectionState(device, ipv4) : "new";
-      const tag = stateful ? `FORWARD, ${conn}` : "FORWARD";
-      const verdict = evaluateFirewall(device, ipv4, "forward", conn);
-      if (verdict !== "accept") {
-        logStep(device, "sim-drop", `Firewall ${verdict.toUpperCase()} ${frameLabel(frame)} ${ipv4.srcIp}\u2192${ipv4.dstIp} (${tag})`);
-        if (verdict === "reject") {
-          const resp = rejectResponse(frame, ipv4, frame.dstMac, ipv4.dstIp, frame.vlanTag, fromDeviceId);
-          if (resp) outgoing.push(resp);
-        }
-        return outgoing;
-      }
-      if (stateful) trackConnection(device, ipv4);
-      logStep(device, "sim-forward", `Firewall ACCEPT ${frameLabel(frame)} ${ipv4.srcIp}\u2192${ipv4.dstIp} (${tag})`);
-    }
-    let targets = egressAll;
-    if (frame.dstMac && frame.dstMac !== BROADCAST_MAC) {
-      const entry = (cfg.macTable || []).find((e) => e.macAddress === frame.dstMac);
-      if (entry && egressAll.includes(entry.port)) targets = [entry.port];
-    }
-    targets.forEach((toDeviceId, i) => {
-      outgoing.push({ frame: { ...frame, id: `${frame.id}-fw${i}` }, toDeviceId });
-    });
-    return outgoing;
-  }
-  function generateApipaAddress(self) {
-    for (let attempt = 0; attempt < 64; attempt++) {
-      const candidate = `169.254.${simRandomInt(1, 255)}.${simRandomInt(1, 255)}`;
-      if (!state.devices.some((d) => d !== self && d.config?.ipv4Address === candidate)) return candidate;
-    }
-    return `169.254.${simRandomInt(1, 255)}.${simRandomInt(1, 255)}`;
-  }
-  function assignApipa(device) {
-    const apipaIp = generateApipaAddress(device);
-    if (device.config) {
-      device.config.ipv4Address = apipaIp;
-      device.config.ipSource = "apipa";
-      device.config.prefixLength = 16;
-      device.config.gatewayIpv4Address = "";
-    }
-    return apipaIp;
-  }
-  function dhcpClientsOwn(clientMac, leases) {
-    if (!clientMac) return { lease: void 0, device: void 0 };
-    const mac = normaliseMacAddress(clientMac);
-    return {
-      lease: leases.find((l) => normaliseMacAddress(l.macAddress) === mac),
-      device: state.devices.find((d) => !!d.config?.macAddress && normaliseMacAddress(d.config.macAddress) === mac)
-    };
-  }
-  function allocateDhcpIp(iface, router, clientMac) {
-    if (!iface.ipv4Address || !isValidIpv4(iface.ipv4Address)) return null;
-    const ifPrefix = prefixOf(iface);
-    const net = ifPrefix <= 0 ? 0 : (ipv4ToInt(iface.ipv4Address) & 4294967295 << 32 - ifPrefix) >>> 0;
-    const size = 2 ** (32 - ifPrefix);
-    const first = net + 1, last = net + size - 2;
-    if (last < first) return null;
-    const start = size >= 256 ? net + 100 : first;
-    const usedIps = /* @__PURE__ */ new Set();
-    for (const ri of router.config?.interfaces || []) {
-      if (ri.ipv4Address && sameSubnet(ri.ipv4Address, iface.ipv4Address, ifPrefix)) {
-        usedIps.add(ri.ipv4Address);
-      }
-    }
-    const leases = normaliseDhcpLeases(iface.dhcpLeases || []);
-    const mine = dhcpClientsOwn(clientMac, leases);
-    for (const lease of leases) {
-      if (lease !== mine.lease) usedIps.add(lease.ipv4Address);
-    }
-    for (const d of state.devices) {
-      const ip = d.config?.ipv4Address;
-      if (ip && isValidIpv4(ip) && d !== mine.device && sameSubnet(ip, iface.ipv4Address, ifPrefix)) {
-        usedIps.add(ip);
-      }
-    }
-    usedIps.add(iface.ipv4Address);
-    if (mine.lease && isValidIpv4(mine.lease.ipv4Address) && !usedIps.has(mine.lease.ipv4Address)) {
-      const bound = ipv4ToInt(mine.lease.ipv4Address);
-      if (bound >= first && bound <= last) return mine.lease.ipv4Address;
-    }
-    const scan = (from, to) => {
-      for (let v = from; v <= to; v++) {
-        const c = intToIpv4(v);
-        if (!usedIps.has(c)) return c;
-      }
-      return null;
-    };
-    return scan(start, last) ?? (start > first ? scan(first, start - 1) : null);
-  }
-  var ifaceNameCaches = /* @__PURE__ */ new Map();
-  function resetIfaceNames() {
-    ifaceNameCaches = /* @__PURE__ */ new Map();
-  }
-  var ifaceKey = (peerId, vlanTag) => vlanTag == null ? peerId : `${peerId}#${vlanTag}`;
-  function buildIfaceNames(router) {
-    const names = /* @__PURE__ */ new Map();
-    for (const iface of routerInterfacesWithNames(router, true)) {
-      const key = ifaceKey(iface.peerId, iface.config?.vlanTag);
-      if (!names.has(key)) names.set(key, iface.name);
-      const dot = iface.name.indexOf(".");
-      if (dot > 0 && !names.has(iface.peerId)) names.set(iface.peerId, iface.name.slice(0, dot));
-    }
-    return names;
-  }
-  function ifaceName(router, iface) {
-    const peerId = iface.peerId || "";
-    const key = ifaceKey(peerId, iface.vlanTag);
-    let cache = ifaceNameCaches.get(router.id);
-    const fresh = cache && cache.devices === state.devices && cache.links === state.links && cache.linkCount === state.links.length;
-    if (!cache || !fresh || !cache.names.has(key)) {
-      cache = { devices: state.devices, links: state.links, linkCount: state.links.length, names: buildIfaceNames(router) };
-      ifaceNameCaches.set(router.id, cache);
-    }
-    const name = cache.names.get(key);
-    if (name) return name;
-    const peer = peerId ? getDevice(peerId) : void 0;
-    if (peer) return `the interface to ${peer.name}`;
-    return iface.name || "an unnamed interface";
-  }
-  function learnArp(config, ip, mac) {
-    config.arpTable = normaliseArpTable(config.arpTable || []);
-    const existing = config.arpTable.find((e) => e.ipv4Address === ip);
-    if (existing) {
-      existing.macAddress = mac;
-    } else {
-      config.arpTable.push({ ipv4Address: ip, macAddress: mac });
-    }
-  }
-  function learnOnLinkArp(config, ip, mac) {
-    if (config?.ipv4Address && sameSubnet(config.ipv4Address, ip, prefixOf(config))) learnArp(config, ip, mac);
-  }
-  function isGroupMac(mac) {
-    const first = parseInt(mac.slice(0, 2), 16);
-    return Number.isFinite(first) && (first & 1) === 1;
-  }
-  function learnRouterArp(iface, ip, mac) {
-    iface.arpTable = normaliseArpTable(iface.arpTable || []);
-    const existing = iface.arpTable.find((e) => e.ipv4Address === ip);
-    if (existing) {
-      existing.macAddress = mac;
-    } else {
-      iface.arpTable.push({ ipv4Address: ip, macAddress: mac });
-    }
-  }
-  function logStep(device, kind, summary) {
-    const sim = state.simulation;
-    const entry = {
-      step: sim.stepIndex,
-      deviceId: device.id,
-      deviceName: device.name,
-      action: summary,
-      kind,
-      summary: `[Step ${sim.stepIndex}] ${device.name}: ${summary}`
-    };
-    sim.log.push(entry);
   }
   var CAPTURE_HISTORY_CAP = 12;
   function captureEntriesFor(capId) {

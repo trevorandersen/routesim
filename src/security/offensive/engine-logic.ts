@@ -11,17 +11,19 @@
  * never imports engine.ts at runtime: the two engine-private helpers these
  * functions need — `logStep` and the `processAtComputer` fallthrough — are passed
  * in as an `AttackContext`, and `OutgoingFrame` is a type-only import (erased at
- * build). engine.ts imports these functions and supplies the context.
+ * build). handlers/host.ts builds the context; engine.ts and the host and router
+ * handlers pass it in.
  */
 import type { Device, EthernetFrame, Ipv4Payload, ArpPayload, SimulationState } from "../../types";
-import type { OutgoingFrame } from "../../engine";
+import type { OutgoingFrame } from "../../handlers/shared";
 import { state } from "../../state";
 import { getDevice } from "../../devices";
 import { sameSubnet, prefixOf, normaliseMacAddress } from "../../utils";
 import { createArpRequest, frameLabel } from "../../frame";
 
-// The engine-private helpers the offensive logic needs, injected by engine.ts so
-// this module does not import the engine (which would form a cycle).
+// The engine-private helpers the offensive logic needs, injected (the context
+// is built in handlers/host.ts) so this module imports neither the engine nor a
+// handler (either would form a cycle).
 export interface AttackContext {
   logStep: (device: Device, kind: string, summary: string) => void;
   processAtComputer: (device: Device, frame: EthernetFrame, fromDeviceId: string | null) => OutgoingFrame[];

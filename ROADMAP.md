@@ -5,7 +5,11 @@ that makes invisible network behaviour visible, faithfully and fast.* Each item
 notes rough effort and how it leverages what already exists. Nothing here is
 committed scope — it's a menu for "what next".
 
-> **Released:** [`v0.7.2-alpha`](https://github.com/trevorandersen/routesim/releases/tag/v0.7.2-alpha)
+> **Released:** [`v0.7.3-alpha`](https://github.com/trevorandersen/routesim/releases/tag/v0.7.3-alpha)
+> (2026-12) — a maintenance release with no change in behaviour: the
+> per-device packet handlers move out of `engine.ts` into `src/handlers/`.
+>
+> **Earlier:** [`v0.7.2-alpha`](https://github.com/trevorandersen/routesim/releases/tag/v0.7.2-alpha)
 > (2026-12) — Tab completes commands, files and host names in the Linux
 > shells; a link's latency and loss show in its canvas label; the script
 > export replays sub-interfaces parked on an unplugged port; and a standalone

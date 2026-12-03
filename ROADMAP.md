@@ -5,7 +5,14 @@ that makes invisible network behaviour visible, faithfully and fast.* Each item
 notes rough effort and how it leverages what already exists. Nothing here is
 committed scope — it's a menu for "what next".
 
-> **Released:** [`v0.7.1-alpha`](https://github.com/trevorandersen/routesim/releases/tag/v0.7.1-alpha)
+> **Released:** [`v0.7.2-alpha`](https://github.com/trevorandersen/routesim/releases/tag/v0.7.2-alpha)
+> (2026-12) — Tab completes commands, files and host names in the Linux
+> shells; a link's latency and loss show in its canvas label; the script
+> export replays sub-interfaces parked on an unplugged port; and a standalone
+> HTML user guide (`docs/user-guide.html`) explains both the tool and the
+> simulation beneath it.
+>
+> **Earlier:** [`v0.7.1-alpha`](https://github.com/trevorandersen/routesim/releases/tag/v0.7.1-alpha)
 > (2026-11) — a shared link carries the scenario in progress, so an exercise
 > arrives with its goal; Clear ends the active scenario along with its
 > network.

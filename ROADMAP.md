@@ -227,6 +227,28 @@ north star, so they rank ahead of the deeper simulation work below.
   `nslookup` / `dhcp` / `traceroute` in a device terminal ends with a
   `Likely cause:` line, as do the console's `run` and `traceroute`.
 
+### Learner levels — networking (Basic · Intermediate · Advanced) × cybersecurity
+A setting that scopes the tool to what a class has reached: the level decides
+which device tools and scenarios are offered, so a first-week learner is not
+facing a firewall and a trunk port. Networking has three cumulative levels;
+cybersecurity is a separate track alongside them, not a fourth level. Agreed
+scope (2026-12):
+
+| Level | Topics | Status |
+|---|---|---|
+| **Basic** | Cabling, MAC learning and flooding (basic switch, hub), ARP; IP addressing, subnets, the default gateway, ping, traceroute; static routes; **internal routing protocols — RIP and OSPF**; DHCP and DNS as a client uses them | All shipped except **OSPF** (below) |
+| **Intermediate** | VLANs and 802.1Q trunks (managed switch); inter-VLAN routing (router on a stick); spanning tree and broadcast storms; NAT/PAT and port-forwarding; running the services (DHCP pools, DNS records, a web server); WiFi (access points, SSIDs, WPA2); link latency and loss | All shipped |
+| **Advanced** | External routing — BGP between autonomous systems; multi-site over the internet cloud with border routers | Multi-site shipped; **BGP not started** (the cloud routes with no protocol on it) |
+| **Cybersecurity** (track) | Firewalls, 802.1X, MACsec, the IDS, the Kali PC and Red Team actor | All shipped; its own levels are not yet defined |
+
+**To build:** (1) the level setting itself — hides tools and scenario groups
+above the chosen level (a loaded network that contains a hidden device still
+works), travels in the URL so a class can be handed a pre-set link, and
+defaults to everything shown so nothing changes for existing users; no engine
+work. (2) **OSPF**, which Basic needs for "internal routing protocols" to be
+more than RIP. (3) **BGP**, without which Advanced is one scenario. Effort:
+low–moderate for (1); high for each of (2) and (3).
+
 ### Simulation modes — frame/packet · physical · streams
 Three complementary lenses on the same topology, switchable per run, so a
 learner can move from one packet, to the wires beneath, to a network under
@@ -383,6 +405,8 @@ Effort: moderate per phase; the unified gate is the keystone.
 ### OSPF
 A second IGP to contrast with RIP (link-state vs distance-vector, areas, cost).
 Pairs with the existing `runRipConvergence` structure. Effort: high.
+Part of the **Basic** learner level (see *Learner levels* above), so it ranks
+ahead of the other deep-simulation items.
 
 ### Scenario authoring UI
 An in-app editor (define topology + goal checks from the UI, export as JSON).

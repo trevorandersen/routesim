@@ -93,6 +93,7 @@ The curriculum is a progression from L2 basics to routing, services, security, a
 | `router-on-a-stick` | Router on a stick | Add dot1q sub-interfaces (192.168.10.1 / 192.168.20.1) so the VLANs route to each other over the trunk. |
 | `static-routes` | Static routes | Add a static route on each of two routers so the offices reach each other over the serial link. |
 | `dhcp-service` | DHCP service | Cable PC-A → SW-1 → R1 and obtain a lease from R1's 192.168.50.0/24 pool. |
+| `ospf-single-area` | OSPF: link-state routing | Enable OSPF in area 0 on a three-router triangle so the end LANs reach each other; the slow direct link makes OSPF route the long way round, by cost. |
 | `rip-convergence` | RIP convergence | Enable RIP (with the right `network` statements) on a 3-router chain so the end LANs converge. |
 | `firewall-guard` | Firewall: allow SSH, block Telnet | Write iptables rules on FW-1 so Telnet (23) is blocked while SSH (22) and ping keep working. |
 | `troubleshoot-gateway` | Troubleshoot: broken gateway | One-way reachability — find and fix PC-A's wrong default gateway. |

@@ -641,7 +641,7 @@ export function linksChanged(deviceIds?: readonly string[]): void {
 
 // A device as an undo snapshot stores it: its configuration and what it has
 // learnt from traffic (ARP caches, DHCP leases, NAT translations), but nothing
-// DERIVED from the topology — RIP's learned routes, the spanning tree's bridge
+// DERIVED from the topology — RIP's and OSPF's learned routes, the spanning tree's bridge
 // id / root / port roles, and a bridge's dynamic MAC entries. Those are
 // recomputed from the restored topology (RIP at each read and each run, STP and
 // the MAC flush by restoreSnapshot's linksChanged), so storing them only made
@@ -653,6 +653,7 @@ function persistentDevice(device: Device): Device {
   if (!config) return device;
   let kept = config;
   if (config.rip?.learnedRoutes?.length) kept = { ...kept, rip: { ...config.rip, learnedRoutes: [] } };
+  if (config.ospf?.learnedRoutes?.length) kept = { ...kept, ospf: { ...config.ospf, learnedRoutes: [] } };
   const stp = config.stp;
   if (stp && (stp.bridgeId !== undefined || stp.rootId !== undefined || stp.rootCost !== undefined || stp.ports !== undefined)) {
     const { bridgeId, rootId, rootCost, ports, ...stpConfig } = stp;

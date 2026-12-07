@@ -108,7 +108,7 @@
     <li><a href="#m-run">Anatomy of a run</a></li>
     <li><a href="#m-l2">Layer 2: switching</a></li>
     <li><a href="#m-l3">Layer 3: routing</a></li>
-    <li><a href="#m-ctl">Control planes: RIP, STP</a></li>
+    <li><a href="#m-ctl">Control planes: RIP, OSPF, STP</a></li>
     <li><a href="#m-svc">Services: DHCP, DNS, TCP, HTTP</a></li>
     <li><a href="#m-nat">NAT and firewalling</a></li>
     <li><a href="#m-sec">Port security and detection</a></li>
@@ -173,7 +173,7 @@ bun test-server.ts       # optional: serve on http://localhost:8767</code></pre>
   <tr><td>Client PC / Laptop</td><td>A host with one NIC. Set IP, gateway and DNS in the inspector or with Linux commands in its terminal. A laptop is WiFi-only and associates to an access point.</td></tr>
   <tr><td>Server</td><td>A host running <code>dnsmasq</code> (DNS records and a DHCP pool) that can also serve HTTP. The DNS, DHCP, RADIUS and Web tool variants are the same device with different services switched on.</td></tr>
   <tr><td>Switch</td><td>Learns MAC addresses per port and floods the unknown. The <em>basic</em> switch is unmanaged. The <em>managed</em> variant adds 802.1Q VLANs, a SONiC-style CLI, SPAN port mirroring and spanning tree.</td></tr>
-  <tr><td>Router</td><td>Longest-prefix routing, static routes, RIP, NAT/PAT and netfilter INPUT/FORWARD chains, through an FRRouting-style CLI. The <em>border</em> variant (a &ldquo;B&rdquo; badge) is the edge archetype.</td></tr>
+  <tr><td>Router</td><td>Longest-prefix routing, static routes, the RIP and OSPF routing protocols, NAT/PAT and netfilter INPUT/FORWARD chains, through an FRRouting-style CLI. The <em>border</em> variant (a &ldquo;B&rdquo; badge) is the edge archetype.</td></tr>
   <tr><td>Internet</td><td>A cloud that stands in for the public internet. Cable several routers to it, each on its own public subnet, and it routes between them.</td></tr>
   <tr><td>Firewall</td><td>A transparent inline packet filter (the FORWARD chain). Rules can be written in <code>iptables</code> or <code>nftables</code> syntax; both shells parse either.</td></tr>
   <tr><td>Hub</td><td>A layer-1 repeater that floods every frame out every other port. It is the Legacy tool, there to show why switches exist.</td></tr>
@@ -264,13 +264,13 @@ help           # every command; "help ping" for one</code></pre>
 
 <h3 id="scenarios">10. Scenarios</h3>
 <p>A scenario is a guided challenge: a starting topology and a goal. Load one from File &rarr; Load scenario. A goal banner appears top-left with a checklist; edit the network, then press <strong>Check goal</strong>. Each line turns to a tick or a cross, with the reason beneath any failure. The banner can collapse to a small progress pill.</p>
-<p>The curriculum has <!--param:SCENARIO_COUNT-->29<!--/param--> scenarios in seven groups, each with a tested reference solution:</p>
+<p>The curriculum has <!--param:SCENARIO_COUNT-->30<!--/param--> scenarios in seven groups, each with a tested reference solution:</p>
 <table>
   <thead><tr><th>Group</th><th>Scenarios</th></tr></thead>
   <tbody>
   <tr><td>Getting started</td><td>Connect a LAN</td></tr>
   <tr><td>Switching &amp; VLANs</td><td>VLAN segmentation; Router on a stick; Break the loop (spanning tree)</td></tr>
-  <tr><td>Routing</td><td>Static routes; RIP convergence; NAT gateway; Publish a web server (port-forward); Reach a server across the internet</td></tr>
+  <tr><td>Routing</td><td>Static routes; RIP convergence; OSPF: link-state routing; NAT gateway; Publish a web server (port-forward); Reach a server across the internet</td></tr>
   <tr><td>Services</td><td>DHCP service; Name service (DNS); DHCP from the server; Publish a web page</td></tr>
   <tr><td>Wireless</td><td>Join a WiFi network; WiFi hotspot + DHCP</td></tr>
   <tr><td>Security</td><td>Firewall: allow SSH, block Telnet; Harden the gateway; Stateful firewall: browse out, block scans in; 802.1X port authentication; MACsec the inter-switch trunk; Secure access (802.1X + MACsec); Catch the intruder (IDS + SPAN); Detect the Red Team scan (IDS rule)</td></tr>
@@ -426,14 +426,17 @@ help           # every command; "help ping" for one</code></pre>
   <li>Apply NAT and the INPUT or FORWARD chains (section 7).</li>
   <li>Look up the destination by <strong>longest-prefix match</strong>, decrement TTL, rewrite the Ethernet header for the next hop, and ARP for that next hop if needed.</li>
 </ol>
-<p>The routing table merges three sources in priority order: <strong>connected</strong> routes (metric 0), <strong>static</strong> routes (metric 1) and <strong>RIP</strong>-learned routes (metric 2 and up). An internet cloud presents an implicit default route to each router cabled to it.</p>
+<p>The routing table merges four sources in priority order: <strong>connected</strong> routes, <strong>static</strong> routes, <strong>OSPF</strong>-learned routes and <strong>RIP</strong>-learned routes. Where OSPF and RIP both offer a prefix, OSPF wins (administrative distance 110 against 120). An internet cloud presents an implicit default route to each router cabled to it.</p>
 <p><code>traceroute</code> is implemented the real way. It sends probes with TTL 1, 2, 3&hellip; (up to 30) and records who answered each: a router&rsquo;s Time Exceeded marks an intermediate hop, and the destination&rsquo;s echo reply marks the end. Because ICMP errors quote the offending datagram, traceroute still sees every hop from behind NAT.</p>
 <p>Interfaces belong to <em>ports</em>. A router interface&rsquo;s address, prefix, NAT role and MAC stay with the port when you unplug the cable and follow it onto the next cable, so moving a cable keeps the interface and only a cable on a different port creates a new one.</p>
 
-<h3 id="m-ctl">5. Control planes: RIP and spanning tree</h3>
-<p>Both are computed <em>before</em> each run and whenever the topology changes, and both are treated as <strong>derived state</strong>: recomputed from the live topology, never trusted from storage, never saved in undo snapshots.</p>
+<h3 id="m-ctl">5. Control planes: RIP, OSPF and spanning tree</h3>
+<p>All three are computed <em>before</em> each run and whenever the topology changes, and all are treated as <strong>derived state</strong>: recomputed from the live topology, never trusted from storage, never saved in undo snapshots.</p>
 <h4>RIP</h4>
 <p><code>runRipConvergence</code> iterates up to 15 rounds, exchanging advertisements between RIP-enabled routers until a round changes nothing. Split horizon stops a route being advertised back where it came from, and metric 16 means unreachable. A <code>network</code> statement enables RIP on the interfaces it covers, and an adjacency forms only when <em>both</em> ends are covered. Neighbours are found per <em>segment</em>, not per cable: because RIPv2 multicasts, routers joined through a switch form adjacencies with each other. A router cabled to an internet cloud originates a default route into RIP, so routers several hops from the edge learn a way out.</p>
+<h4>OSPF</h4>
+<p>OSPF is the link-state contrast to RIP. Instead of passing distances from neighbour to neighbour, every router learns the map of its area and runs a shortest-path calculation over it (<code>runOspfConvergence</code>). Two routers become <strong>neighbours</strong> when both run OSPF on an interface of the same segment, in the same subnet and the <em>same area</em>, and neither interface is passive. Each interface has a <strong>cost</strong>: 100 Mbit/s divided by the link&rsquo;s bandwidth (10 where none is set), or whatever <code>ip ospf cost</code> says. The route installed is the path with the lowest total cost, so a fast two-hop path beats a slow direct link, which hop count cannot express.</p>
+<p><strong>Areas</strong> meet at the backbone, area 0. A router with interfaces in area 0 and another area is an area border router; it summarises each side to the other, and those routes show as <code>O IA</code>. Two areas with no backbone between them exchange nothing. A router cabled to the internet cloud originates a default route (<code>O E2</code>). When a neighbour is missing, <code>show ip ospf neighbor</code> names the reason beneath the table, which real OSPF does not.</p>
 <h4>Spanning tree (802.1D)</h4>
 <p><code>runStpConvergence</code> elects a root bridge per connected set of switches (lowest priority, then lowest bridge MAC; the MAC derives from the switch&rsquo;s name so the same script always builds the same tree). It costs each bridge to the root, gives every port a role (root, designated, alternate) and a state, and marks each alternate port as blocked. The block is enforced at the same admission gate as every other data-plane rule, so a redundant path is cut and the loop broken. Blocked links are drawn dashed amber.</p>
 <p>Turn STP off on a looped topology and the point becomes visible: a broadcast circulates forever. The engine detects this <em>by evidence</em> rather than a step count: the same frame lineage crossing the same wire in the same direction, at the same TTL, a second time means a copy came back round the loop. The sim log names that wire. Because detection counts only steps that send frames, a large loop-free run is never mistaken for a storm.</p>
@@ -486,6 +489,7 @@ help           # every command; "help ping" for one</code></pre>
   <tr><td>Time</td><td>No clock. ARP never ages out; a MAC leaving the wire takes its cached ARP entries with it.</td><td>Entries expire on timers.</td></tr>
   <tr><td>Hosts</td><td>One NIC per computer or server, so one cable.</td><td>Multi-homed hosts.</td></tr>
   <tr><td>Spanning tree</td><td>One tree per bridge (no per-VLAN trees), a fixed cost of 1 per link, instant convergence, loops across directly linked managed switches.</td><td>PVST/RSTP, path costs, listening and learning timers.</td></tr>
+  <tr><td>OSPF</td><td>Neighbours, shortest paths and inter-area routes are computed instantly before the run; one best path per destination.</td><td>Hello and dead timers, LSA flooding and ageing, equal-cost multipath, stub areas, authentication.</td></tr>
   <tr><td>RIP</td><td>Converges before the run begins, up to 15 rounds.</td><td>Periodic updates, timers, triggered updates.</td></tr>
   <tr><td>Addressing</td><td>IPv4 only.</td><td>IPv6 and NDP.</td></tr>
   <tr><td>Link bandwidth</td><td>Stored as metadata; it does not yet limit throughput.</td><td>Congestion and queues.</td></tr>

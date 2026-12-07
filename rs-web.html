@@ -3703,12 +3703,39 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         ipv4Address: String(entry.ipv4Address || entry.ip || "").trim(),
         ...entry.prefixLength != null ? { prefixLength: clampPrefixLength(entry.prefixLength) } : {},
         ...entry.natRole === "inside" || entry.natRole === "outside" ? { natRole: entry.natRole } : {},
+        ...isOspfCost(entry.ospfCost) ? { ospfCost: entry.ospfCost } : {},
         macAddress,
         arpTable: normaliseArpTable(entry.arpTable || []),
         dhcpLeases: normaliseDhcpLeases(entry.dhcpLeases || []),
         vlanTag: entry.vlanTag != null ? normaliseVlanId(entry.vlanTag) || null : null
       };
     }).filter((entry) => entry.peerId || entry.name || entry.ipv4Address || entry.arpTable.length);
+  }
+  function isOspfCost(value) {
+    return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 65535;
+  }
+  function normaliseOspfConfig(ospf) {
+    const empty = { enabled: false, networks: [], passiveInterfaces: [], learnedRoutes: [] };
+    if (!ospf || typeof ospf !== "object") return empty;
+    const raw = ospf;
+    const networks = [];
+    for (const entry of Array.isArray(raw.networks) ? raw.networks : []) {
+      if (!entry || typeof entry !== "object") continue;
+      const { network, area } = entry;
+      const cidr = parseCidr(String(network ?? "").trim());
+      const areaId = Number(area);
+      if (!cidr || !Number.isInteger(areaId) || areaId < 0 || areaId > 4294967295) continue;
+      const text = cidrText(cidr);
+      if (!networks.some((n) => n.network === text)) networks.push({ network: text, area: areaId });
+    }
+    const routerId = typeof raw.routerId === "string" && isValidIpv4(raw.routerId.trim()) ? raw.routerId.trim() : void 0;
+    return {
+      enabled: Boolean(raw.enabled),
+      ...routerId ? { routerId } : {},
+      networks,
+      passiveInterfaces: Array.isArray(raw.passiveInterfaces) ? raw.passiveInterfaces.map((n) => String(n).trim()).filter(Boolean) : [],
+      learnedRoutes: []
+    };
   }
   function normaliseRipConfig(rip) {
     if (!rip || typeof rip !== "object") return { enabled: false, networks: [], passiveInterfaces: [], learnedRoutes: [] };
@@ -3902,6 +3929,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         throw new Error(`${device.name || device.id || "Router"} has an invalid interface IPv4 address.`);
       }
       const ripConfig = normaliseRipConfig(device.config?.rip);
+      const ospfConfig = normaliseOspfConfig(device.config?.ospf);
       const rules = normaliseFirewallRules(device.config?.rules || []);
       const rawPolicy = device.config?.policy || {};
       const policy = {};
@@ -3915,6 +3943,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         interfaces,
         staticRoutes: normaliseStaticRoutes(device.config?.staticRoutes || []),
         ...ripConfig.enabled ? { rip: ripConfig } : {},
+        ...ospfConfig.enabled ? { ospf: ospfConfig } : {},
         ...rules.length ? { rules } : {},
         ...Object.keys(policy).length ? { policy } : {},
         ...device.config?.ruleLang === "nftables" ? { ruleLang: "nftables" } : {},
@@ -4646,6 +4675,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     if (!config) return device;
     let kept = config;
     if (config.rip?.learnedRoutes?.length) kept = { ...kept, rip: { ...config.rip, learnedRoutes: [] } };
+    if (config.ospf?.learnedRoutes?.length) kept = { ...kept, ospf: { ...config.ospf, learnedRoutes: [] } };
     const stp = config.stp;
     if (stp && (stp.bridgeId !== void 0 || stp.rootId !== void 0 || stp.rootCost !== void 0 || stp.ports !== void 0)) {
       const { bridgeId, rootId, rootCost, ports, ...stpConfig } = stp;
@@ -8217,6 +8247,13 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         seen.add("0.0.0.0/0");
       }
     }
+    if (router.config?.ospf?.enabled && Array.isArray(router.config.ospf.learnedRoutes)) {
+      for (const or of router.config.ospf.learnedRoutes) {
+        if (seen.has(or.network)) continue;
+        seen.add(or.network);
+        table.push({ network: or.network, cidr: cachedCidr(or.network), nextHop: or.nextHop, interface: or.interface, type: "O", metric: or.metric, ospfKind: or.kind });
+      }
+    }
     if (router.config?.rip?.enabled && Array.isArray(router.config.rip.learnedRoutes)) {
       for (const rr of router.config.rip.learnedRoutes) {
         if (seen.has(rr.network)) continue;
@@ -8410,6 +8447,319 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       if (!changed) break;
     }
     return { iterations, routesExchanged: totalExchanged };
+  }
+
+  // src/ospf.ts
+  var OSPF_REFERENCE_MBPS = 100;
+  var OSPF_DEFAULT_COST = 10;
+  var OSPF_DEFAULT_ROUTE_METRIC = 10;
+  var BACKBONE = 0;
+  var DEFAULT_NET = "0.0.0.0/0";
+  function parseOspfArea(token) {
+    if (/^\d+$/.test(token)) {
+      const n = Number(token);
+      return n <= 4294967295 ? n : null;
+    }
+    return parseIpv4(token);
+  }
+  function ospfAreaText(area) {
+    return intToIpv4(area);
+  }
+  function ospfInterfaceCost(iface) {
+    const set = iface.config?.ospfCost;
+    if (typeof set === "number" && set >= 1) return set;
+    const mbps = iface.link?.bandwidth ?? 0;
+    return mbps > 0 ? Math.max(1, Math.floor(OSPF_REFERENCE_MBPS / mbps)) : OSPF_DEFAULT_COST;
+  }
+  function runsOspf(device) {
+    return device.type === "router" && !device.hidden && !device.poweredOff && Boolean(device.config?.ospf?.enabled);
+  }
+  function buildOspfRouter(device, index) {
+    const ospf = device.config.ospf;
+    const named = routerInterfacesWithNames(device, true);
+    const statements = (ospf.networks || []).map((n) => ({ cidr: cachedCidr(n.network), area: n.area }));
+    const passive = ospf.passiveInterfaces || [];
+    const ifaces = [];
+    const connectedNets = /* @__PURE__ */ new Set();
+    let highest = 0;
+    for (const iface of named) {
+      const addr = parseIpv4(iface.config?.ipv4Address ?? "");
+      if (addr === null || !iface.peer) continue;
+      const network = cidrText(cidrOf(addr, prefixOf(iface.config)));
+      connectedNets.add(network);
+      if (addr > highest) highest = addr;
+      let area = null;
+      let bestPrefix = -1;
+      for (const s of statements) {
+        if (s.cidr !== null && cidrHas(s.cidr, addr) && s.cidr.prefix > bestPrefix) {
+          area = s.area;
+          bestPrefix = s.cidr.prefix;
+        }
+      }
+      ifaces.push({
+        iface,
+        name: iface.name,
+        ip: iface.config.ipv4Address,
+        network,
+        area,
+        cost: ospfInterfaceCost(iface),
+        passive: passive.includes(iface.name),
+        up: !iface.link?.shutdown
+      });
+    }
+    const explicit = parseIpv4(ospf.routerId ?? "");
+    const routerId = explicit ?? highest;
+    const areas = [...new Set(ifaces.filter((i) => i.area !== null && i.up).map((i) => i.area))].sort((a, b) => a - b);
+    return {
+      index,
+      device,
+      routerId,
+      routerIdText: intToIpv4(routerId),
+      ifaces,
+      areas,
+      isEdge: internetDefaultGateway(named) !== null,
+      connectedNets,
+      neighbours: []
+    };
+  }
+  function onOneSegment(a, b) {
+    if (a.peer?.type === "router" || b.peer?.type === "router") {
+      return Boolean(a.link) && a.link === b.link && (a.config.vlanTag ?? null) === (b.config.vlanTag ?? null);
+    }
+    return routerIfacesShareSegment(a, b);
+  }
+  function adjacencyBlock(a, ai, b, bi) {
+    if (ai.area === null) return `no network statement on ${a.device.name} covers ${ai.name} (${ai.ip})`;
+    if (bi.area === null) return `no network statement on ${b.device.name} covers its ${bi.name} (${bi.ip})`;
+    if (ai.network !== bi.network) return `subnet mismatch (${ai.network} here, ${bi.network} on ${b.device.name})`;
+    if (ai.area !== bi.area) return `area mismatch (area ${ai.area} here, area ${bi.area} on ${b.device.name})`;
+    if (ai.passive) return `${ai.name} is a passive interface`;
+    if (bi.passive) return `${b.device.name}'s ${bi.name} is a passive interface`;
+    if (a.routerId === b.routerId) return `duplicate router id ${a.routerIdText}`;
+    return null;
+  }
+  function buildOspfTopology() {
+    const routers = state.devices.filter(runsOspf).map(buildOspfRouter);
+    const groups = /* @__PURE__ */ new Map();
+    for (const router of routers) {
+      for (const iface of router.ifaces) {
+        if (iface.area === null || !iface.up || iface.passive) continue;
+        const key = `${iface.network}|${iface.area}`;
+        let group = groups.get(key);
+        if (!group) groups.set(key, group = []);
+        group.push({ router, iface });
+      }
+    }
+    for (const group of groups.values()) {
+      for (let i = 0; i < group.length; i++) {
+        for (let j = i + 1; j < group.length; j++) {
+          const a = group[i], b = group[j];
+          if (a.router === b.router || a.router.routerId === b.router.routerId) continue;
+          if (!onOneSegment(a.iface.iface, b.iface.iface)) continue;
+          a.router.neighbours.push({ router: b.router, facing: b.iface, via: a.iface });
+          b.router.neighbours.push({ router: a.router, facing: a.iface, via: b.iface });
+        }
+      }
+    }
+    return { routers };
+  }
+  function shortestPaths(routers, area, src) {
+    const n = routers.length;
+    const dist = new Array(n).fill(Infinity);
+    const hop = new Array(n).fill(null);
+    const done = new Array(n).fill(false);
+    dist[src] = 0;
+    for (; ; ) {
+      let u = -1;
+      for (let i = 0; i < n; i++) {
+        if (!done[i] && dist[i] !== Infinity && (u === -1 || dist[i] < dist[u])) u = i;
+      }
+      if (u === -1) break;
+      done[u] = true;
+      for (const nb of routers[u].neighbours) {
+        if (nb.via.area !== area) continue;
+        const v = nb.router.index;
+        const d = dist[u] + nb.via.cost;
+        if (d < dist[v]) {
+          dist[v] = d;
+          hop[v] = u === src ? { nextHop: nb.facing.ip, iface: nb.via.name } : hop[u];
+        }
+      }
+    }
+    return { dist, hop };
+  }
+  var KIND_RANK = { intra: 0, inter: 1, external: 2 };
+  function offer(table, network, cost, hop, kind) {
+    const have = table.get(network);
+    if (have && (KIND_RANK[have.kind] < KIND_RANK[kind] || have.kind === kind && have.cost <= cost)) return;
+    table.set(network, { cost, hop, kind });
+  }
+  var kindOf = (network, base) => network === DEFAULT_NET ? "external" : base;
+  function runOspfConvergence() {
+    for (const d of state.devices) {
+      if (d.type === "router" && d.config?.ospf?.learnedRoutes?.length) d.config.ospf.learnedRoutes = [];
+    }
+    const { routers } = buildOspfTopology();
+    if (routers.length === 0) return { routers: 0, adjacencies: 0, routes: 0 };
+    const n = routers.length;
+    const stubs = (router, area) => {
+      const out = router.ifaces.filter((i) => i.area === area && i.up).map((i) => ({ network: i.network, cost: i.cost }));
+      if (router.isEdge) out.push({ network: DEFAULT_NET, cost: 0 });
+      return out;
+    };
+    const areas = [...new Set(routers.flatMap((r) => r.areas))].sort((a, b) => a - b);
+    const paths = /* @__PURE__ */ new Map();
+    const tables = routers.map(() => /* @__PURE__ */ new Map());
+    const areaCosts = /* @__PURE__ */ new Map();
+    for (const area of areas) {
+      const perRouter = new Array(n).fill(null);
+      const costs = routers.map(() => /* @__PURE__ */ new Map());
+      for (const router of routers) {
+        if (!router.areas.includes(area)) continue;
+        const sp = shortestPaths(routers, area, router.index);
+        perRouter[router.index] = sp;
+        for (let x = 0; x < n; x++) {
+          if (sp.dist[x] === Infinity || !routers[x].areas.includes(area)) continue;
+          for (const stub of stubs(routers[x], area)) {
+            const cost = sp.dist[x] + stub.cost;
+            const known = costs[router.index].get(stub.network);
+            if (known === void 0 || cost < known) costs[router.index].set(stub.network, cost);
+            const hop = sp.hop[x];
+            if (hop) offer(tables[router.index], stub.network, cost, hop, kindOf(stub.network, "intra"));
+          }
+        }
+      }
+      paths.set(area, perRouter);
+      areaCosts.set(area, costs);
+    }
+    const abrs = routers.filter((r) => r.areas.includes(BACKBONE) && r.areas.length > 1);
+    const backbone = paths.get(BACKBONE);
+    if (backbone && abrs.length) {
+      const intoBackbone = /* @__PURE__ */ new Map();
+      for (const abr of abrs) {
+        const summary = /* @__PURE__ */ new Map();
+        for (const area of abr.areas) {
+          if (area === BACKBONE) continue;
+          for (const [network, cost] of areaCosts.get(area)[abr.index]) {
+            const known = summary.get(network);
+            if (known === void 0 || cost < known) summary.set(network, cost);
+          }
+        }
+        intoBackbone.set(abr.index, summary);
+      }
+      const viaBackbone = routers.map(() => /* @__PURE__ */ new Map());
+      for (const router of routers) {
+        const sp = backbone[router.index];
+        if (!sp) continue;
+        for (const abr of abrs) {
+          if (abr === router || sp.dist[abr.index] === Infinity) continue;
+          const hop = sp.hop[abr.index];
+          for (const [network, summaryCost] of intoBackbone.get(abr.index)) {
+            const cost = sp.dist[abr.index] + summaryCost;
+            const known = viaBackbone[router.index].get(network);
+            if (known === void 0 || cost < known) viaBackbone[router.index].set(network, cost);
+            offer(tables[router.index], network, cost, hop, kindOf(network, "inter"));
+          }
+        }
+      }
+      for (const abr of abrs) {
+        const outside = new Map(areaCosts.get(BACKBONE)[abr.index]);
+        for (const [network, cost] of viaBackbone[abr.index]) {
+          const known = outside.get(network);
+          if (known === void 0 || cost < known) outside.set(network, cost);
+        }
+        for (const area of abr.areas) {
+          if (area === BACKBONE) continue;
+          const inArea = areaCosts.get(area)[abr.index];
+          const perRouter = paths.get(area);
+          for (const router of routers) {
+            if (router === abr || abrs.includes(router)) continue;
+            const sp = perRouter[router.index];
+            if (!sp || sp.dist[abr.index] === Infinity) continue;
+            const hop = sp.hop[abr.index];
+            for (const [network, cost] of outside) {
+              if (inArea.has(network)) continue;
+              offer(tables[router.index], network, sp.dist[abr.index] + cost, hop, kindOf(network, "inter"));
+            }
+          }
+        }
+      }
+    }
+    let routes = 0;
+    let adjacencies = 0;
+    for (const router of routers) {
+      adjacencies += router.neighbours.length;
+      const learned = [];
+      for (const [network, c] of tables[router.index]) {
+        if (router.connectedNets.has(network)) continue;
+        if (network === DEFAULT_NET && router.isEdge) continue;
+        learned.push({
+          network,
+          nextHop: c.hop.nextHop,
+          interface: c.hop.iface,
+          cost: c.cost,
+          kind: c.kind,
+          metric: c.kind === "external" ? OSPF_DEFAULT_ROUTE_METRIC : c.cost
+        });
+      }
+      learned.sort((a, b) => a.cost - b.cost || (a.network < b.network ? -1 : a.network > b.network ? 1 : 0));
+      router.device.config.ospf.learnedRoutes = learned;
+      routes += learned.length;
+    }
+    return { routers: n, adjacencies: adjacencies / 2, routes };
+  }
+  function ospfNeighbours(router, topology = buildOspfTopology()) {
+    const me = topology.routers.find((r) => r.device === router);
+    if (!me) return [];
+    const rows = [];
+    for (const iface of me.ifaces) {
+      const onSegment = me.neighbours.filter((nb) => nb.via === iface);
+      if (!onSegment.length) continue;
+      const ids = [me.routerId, ...onSegment.map((nb) => nb.router.routerId)].sort((a, b) => b - a);
+      const [dr, bdr] = ids;
+      const role = (id) => id === dr ? "DR" : id === bdr ? "Backup" : "DROther";
+      const mine = role(me.routerId);
+      for (const nb of onSegment) {
+        const theirs = role(nb.router.routerId);
+        const full = mine !== "DROther" || theirs !== "DROther";
+        rows.push({
+          routerId: nb.router.routerIdText,
+          name: nb.router.device.name,
+          address: nb.facing.ip,
+          iface: iface.name,
+          area: iface.area,
+          state: `${full ? "Full" : "2-Way"}/${theirs}`
+        });
+      }
+    }
+    return rows;
+  }
+  function ospfAdjacencyNotes(router, topology = buildOspfTopology()) {
+    const me = topology.routers.find((r) => r.device === router);
+    if (!me) return [];
+    const notes = [];
+    const others = state.devices.filter((d) => d.type === "router" && d !== router && !d.hidden && !d.poweredOff);
+    for (const mine of me.ifaces) {
+      if (!mine.up) continue;
+      for (const other of others) {
+        const view = topology.routers.find((r) => r.device === other);
+        if (!view) {
+          const shares = routerInterfacesWithNames(other, true).some((i) => i.config?.ipv4Address && onOneSegment(mine.iface, i));
+          if (shares && mine.area !== null) notes.push(`No adjacency with ${other.name} on ${mine.name}: ${other.name} is not running OSPF.`);
+          continue;
+        }
+        for (const theirs of view.ifaces) {
+          if (!theirs.up || !onOneSegment(mine.iface, theirs.iface)) continue;
+          if (me.neighbours.some((nb) => nb.via === mine && nb.facing === theirs)) continue;
+          const why = adjacencyBlock(me, mine, view, theirs);
+          if (why) notes.push(`No adjacency with ${other.name} on ${mine.name}: ${why}.`);
+        }
+      }
+    }
+    return notes;
+  }
+  function isOspfAbr(router) {
+    return router.areas.includes(BACKBONE) && router.areas.length > 1;
   }
 
   // src/hints.ts
@@ -9383,7 +9733,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         return outgoing;
       }
       logStep(device, "sim-dhcp", `DHCP Discover from ${dhcp.clientMac} \u2014 offering ${allocatedIp}`);
-      const offer = createDhcpOffer(
+      const offer2 = createDhcpOffer(
         config.macAddress || "",
         serverIp,
         dhcp.clientMac,
@@ -9394,7 +9744,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         routerIp,
         serverIp
       );
-      outgoing.push({ frame: offer, toDeviceId: fromDeviceId });
+      outgoing.push({ frame: offer2, toDeviceId: fromDeviceId });
     } else if (dhcp.messageType === "request") {
       if (dhcp.serverIp && dhcp.serverIp !== serverIp) return outgoing;
       const requestedIp = dhcp.requestedIp || "";
@@ -9909,7 +10259,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         return outgoing;
       }
       logStep(device, "sim-dhcp", `DHCP Discover from ${dhcp.clientMac} \u2014 offering ${allocatedIp}`);
-      const offer = createDhcpOffer(
+      const offer2 = createDhcpOffer(
         ingressIface.macAddress,
         ingressIface.ipv4Address,
         dhcp.clientMac,
@@ -9918,7 +10268,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         ingressIface.vlanTag ?? null,
         prefixOf(ingressIface)
       );
-      outgoing.push({ frame: offer, toDeviceId: fromDeviceId });
+      outgoing.push({ frame: offer2, toDeviceId: fromDeviceId });
     } else if (dhcp.messageType === "request") {
       if (dhcp.serverIp && dhcp.serverIp !== ingressIface.ipv4Address) return outgoing;
       const requestedIp = dhcp.requestedIp || "";
@@ -10146,6 +10496,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     }
     if (!boot) bootQueue = [];
     runRipConvergence();
+    runOspfConvergence();
     runStpConvergence();
     if (!headless) {
       if (!boot) pushUndo();
@@ -12166,13 +12517,16 @@ ${body}
   }
   function currentRoutingTable(router) {
     runRipConvergence();
+    runOspfConvergence();
     return buildRoutingTable(router);
   }
   function showRouterRoute(router) {
     const table = currentRoutingTable(router);
-    if (!table.length) return "Codes: C - connected, S - static, R - RIP\n\nNo routes configured.";
+    if (!table.length) return `${ROUTE_CODES}
+
+No routes configured.`;
     return [
-      "Codes: C - connected, S - static, R - RIP",
+      ROUTE_CODES,
       "",
       ...table.map((route) => {
         if (route.type === "C") {
@@ -12181,8 +12535,61 @@ ${body}
         if (route.type === "S") {
           return route.inactive ? `S   ${route.network} [1/0] via ${route.nextHop} inactive` : `S>* ${route.network} via ${route.nextHop}`;
         }
+        if (route.type === "O") return ospfRouteLine(route);
         return `R>* ${route.network} via ${route.nextHop} [${route.metric}]`;
       })
+    ].join("\n");
+  }
+  var ROUTE_CODES = "Codes: C - connected, S - static, R - RIP, O - OSPF, IA - OSPF inter area, E2 - OSPF external";
+  function ospfRouteLine(route) {
+    const lead = route.ospfKind === "inter" ? "O IA>*" : route.ospfKind === "external" ? "O E2>*" : "O>*";
+    return `${lead} ${route.network} [110/${route.metric}] via ${route.nextHop}${route.interface ? `, ${route.interface}` : ""}`;
+  }
+  function showRouterRouteOspf(router) {
+    const table = currentRoutingTable(router).filter((r) => r.type === "O");
+    if (!table.length) return `${ROUTE_CODES}
+
+No OSPF routes.`;
+    return [ROUTE_CODES, "", ...table.map(ospfRouteLine)].join("\n");
+  }
+  var OSPF_OFF = "OSPF is not enabled on this router.";
+  function showRouterOspf(router) {
+    runOspfConvergence();
+    const ospf = router.config?.ospf;
+    if (!ospf?.enabled) return OSPF_OFF;
+    const view = buildOspfTopology().routers.find((r) => r.device === router);
+    if (!view) return OSPF_OFF;
+    const lines = [
+      ` OSPF Routing Process, Router ID: ${view.routerIdText}${ospf.routerId ? "" : " (the highest interface address)"}`,
+      ` Reference bandwidth: ${OSPF_REFERENCE_MBPS} Mbit/s (cost = reference / link bandwidth; ${ospfInterfaceCostNote})`,
+      isOspfAbr(view) ? " This router is an ABR (area border router): it joins the backbone to another area" : "",
+      view.isEdge ? " This router originates a default route (it is cabled to the internet)" : "",
+      ` Number of areas attached to this router: ${view.areas.length}`
+    ].filter(Boolean);
+    for (const area of view.areas) {
+      const inArea = view.ifaces.filter((i) => i.area === area && i.up);
+      lines.push(` Area ID: ${ospfAreaText(area)}${area === 0 ? " (Backbone)" : ""}`);
+      for (const i of inArea) {
+        lines.push(`   ${i.name}  ${i.ip}/${i.network.split("/")[1]}  cost ${i.cost}${i.passive ? "  passive" : ""}`);
+      }
+    }
+    const uncovered = view.ifaces.filter((i) => i.area === null);
+    if (uncovered.length) lines.push(` Not running OSPF (no network statement covers them): ${uncovered.map((i) => i.name).join(", ")}`);
+    lines.push(` Learned routes: ${ospf.learnedRoutes.length}`);
+    return lines.join("\n");
+  }
+  var ospfInterfaceCostNote = "a link with no bandwidth set costs 10; ip ospf cost overrides";
+  function showRouterOspfNeighbors(router) {
+    if (!router.config?.ospf?.enabled) return OSPF_OFF;
+    const topology = buildOspfTopology();
+    const rows = ospfNeighbours(router, topology);
+    const notes = ospfAdjacencyNotes(router, topology).map((n) => `% ${n}`);
+    const header = `${"Neighbor ID".padEnd(16)}${"State".padEnd(16)}${"Address".padEnd(16)}${"Interface".padEnd(14)}Area`;
+    if (!rows.length) return [header, "--- No neighbours ---", ...notes].join("\n");
+    return [
+      header,
+      ...rows.map((r) => `${r.routerId.padEnd(16)}${r.state.padEnd(16)}${r.address.padEnd(16)}${r.iface.padEnd(14)}${ospfAreaText(r.area)}`),
+      ...notes
     ].join("\n");
   }
   function showRouterArp(router) {
@@ -12245,7 +12652,9 @@ ${body}
   }
   function showRouterRouteRip(router) {
     const table = currentRoutingTable(router).filter((r) => r.type === "R");
-    if (!table.length) return "Codes: C - connected, S - static, R - RIP\n\nNo RIP routes.";
+    if (!table.length) return `${ROUTE_CODES}
+
+No RIP routes.`;
     return [
       "Codes: C - connected, S - static, R - RIP",
       "",
@@ -12264,6 +12673,7 @@ ${body}
         if (iface.config.vlanTag != null) lines.push(` encapsulation dot1q ${iface.config.vlanTag}`);
         lines.push(iface.config.ipv4Address ? ` ip address ${iface.config.ipv4Address}/${prefixOf(iface.config)}` : " no ip address");
         if (iface.config.natRole) lines.push(` ip nat ${iface.config.natRole}`);
+        if (iface.config.ospfCost) lines.push(` ip ospf cost ${iface.config.ospfCost}`);
         lines.push(" exit", "!");
         return lines;
       }),
@@ -12277,6 +12687,14 @@ ${body}
         "router rip",
         ...(router.config.rip.networks || []).map((n) => ` network ${n}`),
         ...(router.config.rip.passiveInterfaces || []).map((n) => ` passive-interface ${n}`),
+        " exit",
+        "!"
+      ] : [],
+      ...router.config?.ospf?.enabled ? [
+        "router ospf",
+        ...router.config.ospf.routerId ? [` ospf router-id ${router.config.ospf.routerId}`] : [],
+        ...(router.config.ospf.networks || []).map((n) => ` network ${n.network} area ${n.area}`),
+        ...(router.config.ospf.passiveInterfaces || []).map((n) => ` passive-interface ${n}`),
         " exit",
         "!"
       ] : [],
@@ -12316,7 +12734,7 @@ ${body}
     sync().syncPanel();
     sync().render();
   }
-  var ALL_ROUTER_MODES = ["exec", "privileged", "config", "interface", "rip"];
+  var ALL_ROUTER_MODES = ["exec", "privileged", "config", "interface", "rip", "ospf"];
   var ROUTER_COMMANDS = [
     { tokens: ["enable"], modes: ["exec", "privileged"] },
     { tokens: ["disable"], modes: ["exec", "privileged"] },
@@ -12331,7 +12749,10 @@ ${body}
     { tokens: ["show", "running-config"], modes: ALL_ROUTER_MODES },
     { tokens: ["write", "memory"], modes: ["privileged"] },
     { tokens: ["clear", "ip", "rip", "database"], modes: ["privileged", "config", "rip"] },
-    { tokens: ["do"], args: true, modes: ["config", "interface", "rip"] },
+    { tokens: ["show", "ip", "route", "ospf"], modes: ALL_ROUTER_MODES },
+    { tokens: ["show", "ip", "ospf"], modes: ALL_ROUTER_MODES },
+    { tokens: ["show", "ip", "ospf", "neighbor"], modes: ALL_ROUTER_MODES },
+    { tokens: ["do"], args: true, modes: ["config", "interface", "rip", "ospf"] },
     { tokens: ["hostname"], args: true, modes: ["config"] },
     { tokens: ["interface"], args: true, modes: ["config"] },
     { tokens: ["ip", "address"], args: true, modes: ["interface"] },
@@ -12352,12 +12773,18 @@ ${body}
     { tokens: ["no", "ip", "route"], args: true, modes: ["config"] },
     { tokens: ["router", "rip"], modes: ["config"] },
     { tokens: ["no", "router", "rip"], modes: ["config"] },
-    { tokens: ["network"], args: true, modes: ["rip"] },
-    { tokens: ["no", "network"], args: true, modes: ["rip"] },
-    { tokens: ["passive-interface"], args: true, modes: ["rip"] },
-    { tokens: ["no", "passive-interface"], args: true, modes: ["rip"] },
+    { tokens: ["router", "ospf"], modes: ["config"] },
+    { tokens: ["no", "router", "ospf"], modes: ["config"] },
+    { tokens: ["network"], args: true, modes: ["rip", "ospf"] },
+    { tokens: ["no", "network"], args: true, modes: ["rip", "ospf"] },
+    { tokens: ["passive-interface"], args: true, modes: ["rip", "ospf"] },
+    { tokens: ["no", "passive-interface"], args: true, modes: ["rip", "ospf"] },
+    { tokens: ["ospf", "router-id"], args: true, modes: ["ospf"] },
+    { tokens: ["no", "ospf", "router-id"], modes: ["ospf"] },
+    { tokens: ["ip", "ospf", "cost"], args: true, modes: ["interface"] },
+    { tokens: ["no", "ip", "ospf", "cost"], modes: ["interface"] },
     { tokens: ["exit"], modes: ALL_ROUTER_MODES },
-    { tokens: ["end"], modes: ["privileged", "config", "interface", "rip"] },
+    { tokens: ["end"], modes: ["privileged", "config", "interface", "rip", "ospf"] },
     { tokens: ["clear"], modes: ALL_ROUTER_MODES }
   ];
   function reconcileRouterSession(session, router) {
@@ -12365,6 +12792,12 @@ ${body}
       if (router.config?.rip?.enabled) return;
       session.mode = "config";
       terminalLineFor(session, "muted", `% RIP is no longer enabled on ${router.name} \u2014 back in configuration mode (router rip to re-enter).`);
+      return;
+    }
+    if (session.mode === "ospf") {
+      if (router.config?.ospf?.enabled) return;
+      session.mode = "config";
+      terminalLineFor(session, "muted", `% OSPF is no longer enabled on ${router.name} \u2014 back in configuration mode (router ospf to re-enter).`);
       return;
     }
     if (session.mode !== "interface") return;
@@ -12435,7 +12868,7 @@ ${body}
   var notCabledNote = (name) => `% ${name} is not cabled \u2014 it stays down, with no connected route, until a cable is plugged in.`;
   function routerMode() {
     const m = state.terminal.mode;
-    return m === "privileged" || m === "config" || m === "interface" || m === "rip" ? m : "exec";
+    return m === "privileged" || m === "config" || m === "interface" || m === "rip" || m === "ospf" ? m : "exec";
   }
   function routerCmdMatches(tokens, spec) {
     const k = spec.tokens.length;
@@ -12615,6 +13048,7 @@ ${body}
     if (routerSessionCommand(lower)) return;
     if (routerShowCommand(router, lower)) return;
     if (routerInterfaceCommand(router, command, lower)) return;
+    if (routerOspfCommand(router, command, lower)) return;
     if (routerRipCommand(router, command, lower)) return;
     if (routerStaticRouteCommand(router, command)) return;
     terminalLine("error", `% Unknown command: ${command}`);
@@ -12628,7 +13062,7 @@ ${body}
       if (state.terminal.mode === "interface") {
         state.terminal.mode = "config";
         clearInterfaceTarget(state.terminal);
-      } else if (state.terminal.mode === "rip") {
+      } else if (state.terminal.mode === "rip" || state.terminal.mode === "ospf") {
         state.terminal.mode = "config";
       } else if (state.terminal.mode === "config") {
         state.terminal.mode = "privileged";
@@ -12700,6 +13134,18 @@ ${body}
     }
     if (lower === "show ip route rip") {
       terminalLine("", showRouterRouteRip(router));
+      return true;
+    }
+    if (lower === "show ip route ospf") {
+      terminalLine("", showRouterRouteOspf(router));
+      return true;
+    }
+    if (lower === "show ip ospf neighbor" || lower === "show ip ospf neighbour") {
+      terminalLine("", showRouterOspfNeighbors(router));
+      return true;
+    }
+    if (lower === "show ip ospf") {
+      terminalLine("", showRouterOspf(router));
       return true;
     }
     if (lower === "show ip rip status") {
@@ -12895,6 +13341,171 @@ ${body}
       sync().syncPanel();
       sync().render();
       terminalLine("", "Encapsulation removed.");
+      return true;
+    }
+    return false;
+  }
+  function routerOspfCommand(router, command, lower) {
+    const mode = state.terminal.mode;
+    if (lower === "router ospf") {
+      if (mode !== "config") {
+        terminalLine("error", "% Configuration mode required.");
+        return true;
+      }
+      if (!router.config?.ospf?.enabled) {
+        pushUndo();
+        router.config = router.config || {};
+        router.config.ospf = { ...normaliseOspfConfig(router.config.ospf), enabled: true };
+        sync().syncPanel();
+      }
+      state.terminal.mode = "ospf";
+      return true;
+    }
+    if (lower === "no router ospf") {
+      if (mode !== "config") {
+        terminalLine("error", "% Configuration mode required.");
+        return true;
+      }
+      if (!router.config?.ospf?.enabled) {
+        terminalLine("", "OSPF is not enabled on this router.");
+        return true;
+      }
+      pushUndo();
+      delete router.config.ospf;
+      sync().syncPanel();
+      terminalLine("", "OSPF routing disabled. Learned routes cleared.");
+      return true;
+    }
+    const costMatch = lower.match(/^(no\s+)?ip\s+ospf\s+cost(?:\s+(\S+))?$/);
+    if (costMatch) {
+      if (!inInterfaceMode()) {
+        terminalLine("error", "% Interface mode required.");
+        return true;
+      }
+      const iface = sessionInterfaceEntry(router);
+      if (costMatch[1]) {
+        if (iface.ospfCost === void 0) {
+          terminalLine("", "No OSPF cost is set on this interface \u2014 it already follows the link bandwidth.");
+          return true;
+        }
+        pushUndo();
+        delete iface.ospfCost;
+        terminalLine("", "OSPF cost cleared \u2014 the interface follows the link bandwidth again.");
+      } else {
+        const cost = Number(costMatch[2]);
+        if (!isOspfCost(cost)) {
+          terminalLine("error", "% Usage: ip ospf cost <1-65535>");
+          return true;
+        }
+        if (iface.ospfCost === cost) {
+          terminalLine("", `The OSPF cost is already ${cost}.`);
+          return true;
+        }
+        pushUndo();
+        iface.ospfCost = cost;
+        terminalLine("", `OSPF cost set to ${cost}.`);
+      }
+      sync().syncPanel();
+      return true;
+    }
+    if (mode !== "ospf") {
+      if (/^(no\s+)?ospf\s+router-id\b/.test(lower) || /^(no\s+)?network\s+\S+\s+area\b/.test(lower)) {
+        terminalLine("error", "% Enter router ospf mode first.");
+        return true;
+      }
+      return false;
+    }
+    const ospf = router.config.ospf;
+    const ridMatch = lower.match(/^(no\s+)?ospf\s+router-id(?:\s+(\S+))?$/);
+    if (ridMatch) {
+      if (ridMatch[1]) {
+        if (!ospf.routerId) {
+          terminalLine("", "No router id is set \u2014 it already follows the highest interface address.");
+          return true;
+        }
+        pushUndo();
+        delete ospf.routerId;
+        terminalLine("", "Router id cleared \u2014 it follows the highest interface address again.");
+      } else {
+        const id = ridMatch[2] ?? "";
+        if (!isValidIpv4(id)) {
+          terminalLine("error", "% Usage: ospf router-id A.B.C.D");
+          return true;
+        }
+        if (ospf.routerId === id) {
+          terminalLine("", `The router id is already ${id}.`);
+          return true;
+        }
+        pushUndo();
+        ospf.routerId = id;
+        terminalLine("", `Router id set to ${id}.`);
+      }
+      sync().syncPanel();
+      return true;
+    }
+    const netMatch = command.match(/^(no\s+)?network\s+(.*)$/i);
+    if (netMatch) {
+      const parts = netMatch[2].trim().split(/\s+/);
+      const parsed = parseIpv4Token(parts[0] ?? "");
+      const area = parts.length === 3 && parts[1].toLowerCase() === "area" ? parseOspfArea(parts[2]) : null;
+      if (!parsed || parsed.prefixLength === null || area === null) {
+        terminalLine("error", "% Usage: network A.B.C.D/M area <id>   (for example: network 10.0.12.0/24 area 0)");
+        return true;
+      }
+      const network = networkOf(parsed.address, parsed.prefixLength);
+      const existing = ospf.networks.find((n) => n.network === network);
+      if (netMatch[1]) {
+        if (!existing || existing.area !== area) {
+          terminalLine("error", `% ${network} area ${area} is not an OSPF network on this router.`);
+          return true;
+        }
+        pushUndo();
+        ospf.networks = ospf.networks.filter((n) => n !== existing);
+        terminalLine("", `Removed network ${network} from OSPF.`);
+      } else {
+        if (existing?.area === area) {
+          terminalLine("", `${network} is already in area ${area}.`);
+          return true;
+        }
+        pushUndo();
+        if (existing) {
+          const was = existing.area;
+          existing.area = area;
+          terminalLine("", `Moved network ${network} from area ${was} to area ${area}.`);
+        } else {
+          ospf.networks.push({ network, area });
+          terminalLine("", `Added network ${network} to OSPF area ${area}.`);
+        }
+      }
+      sync().syncPanel();
+      return true;
+    }
+    const passiveMatch = command.match(/^(no\s+)?passive-interface\s+(\S+)$/i);
+    if (passiveMatch) {
+      const typed = passiveMatch[2];
+      const name = routerInterfaceByName(router, typed)?.name ?? ospf.passiveInterfaces.find((n) => n.toLowerCase() === typed.toLowerCase());
+      if (passiveMatch[1]) {
+        if (!name || !ospf.passiveInterfaces.includes(name)) {
+          terminalLine("error", `% ${name ?? typed} is not a passive interface on this router.`);
+          return true;
+        }
+        pushUndo();
+        ospf.passiveInterfaces = ospf.passiveInterfaces.filter((n) => n !== name);
+        terminalLine("", `Removed ${name} from passive interfaces.`);
+      } else {
+        if (!name || !routerInterfaceByName(router, typed)) {
+          terminalLine("error", `% Unknown interface ${typed}`);
+          return true;
+        }
+        if (ospf.passiveInterfaces.includes(name)) {
+          terminalLine("", `${name} is already passive.`);
+          return true;
+        }
+        pushUndo();
+        ospf.passiveInterfaces.push(name);
+        terminalLine("", `Set ${name} as passive (its network is still advertised, but no OSPF neighbour forms on it).`);
+      }
+      sync().syncPanel();
       return true;
     }
     return false;
@@ -14172,7 +14783,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     if (device.type === "router") {
       if (state.terminal.mode === "config") return `${device.name}(config)#`;
       if (state.terminal.mode === "interface") return `${device.name}(config-if)#`;
-      if (state.terminal.mode === "rip") return `${device.name}(config-router)#`;
+      if (state.terminal.mode === "rip" || state.terminal.mode === "ospf") return `${device.name}(config-router)#`;
       if (state.terminal.mode === "privileged") return `${device.name}#`;
       return `${device.name}>`;
     }
@@ -16719,7 +17330,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     { type: "kali", body: "A hand-driven pentest workstation. Its terminal is an ordinary Linux shell plus `nmap -sS` (SYN port scan), `nmap -sn` (ping sweep) and `arpspoof` \u2014 you launch the attacks yourself, one command at a time. With `sysctl -w net.ipv4.ip_forward=1` it becomes a transparent man-in-the-middle: a poisoned victim's traffic is relayed on to its real destination instead of dropped, so the connection keeps working while you watch it." },
     { type: "server", body: "A host that also runs dnsmasq \u2014 DNS A-records and a DHCP pool \u2014 and can serve HTTP. The DNS / DHCP / RADIUS / Web tool variants are the same device with a different service switched on; enable more from the inspector." },
     { type: "switch", body: "Forwards frames by learning which MAC lives on each port (floods the unknown). Adding, removing or shutting a cable flushes what it learnt on that LAN, so a moved host is re-learnt. The basic switch is unmanaged; the Managed variant adds 802.1Q VLANs, a SONiC-style CLI, SPAN port mirroring (to feed an IDS), and spanning tree." },
-    { type: "router", body: "Forwards IP packets between subnets \u2014 longest-prefix routing, static routes and RIP \u2014 over an FRR-style CLI, with NAT and netfilter INPUT/FORWARD chains. The Border variant is the edge archetype (a \u201CB\u201D badge): the natural home for NAT and a firewall." },
+    { type: "router", body: "Forwards IP packets between subnets \u2014 longest-prefix routing, static routes, and the RIP and OSPF routing protocols \u2014 over an FRR-style CLI, with NAT and netfilter INPUT/FORWARD chains. The Border variant is the edge archetype (a \u201CB\u201D badge): the natural home for NAT and a firewall." },
     { type: "internet", body: "Stands in for the public internet. Cable several routers to it \u2014 each on its own public subnet \u2014 and it routes between them by destination, handing each a default route and answering ARP \u2014 and ping \u2014 for the gateway it presents (the hop traceroute shows). Pair with NAT + port-forwarding for the full multi-site story." },
     { type: "firewall", body: "A transparent inline packet filter (the netfilter FORWARD chain). Write `iptables` rules to accept / drop / reject by protocol, address, port and connection state; a stateful `-m state ESTABLISHED,RELATED` ruleset lets replies back while blocking new inbound flows." },
     { type: "ids", body: "A passive Snort sensor. Cable it to a managed switch's SPAN/monitor port; it matches the mirrored traffic against your Snort rules (`local.rules`) and raises alerts. It only detects \u2014 it never forwards or drops." },
@@ -16957,6 +17568,43 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
         { from: "v6-r1", to: "v6-r2" },
         { from: "v6-r2", to: "v6-r3" },
         { from: "v6-r3", to: "v6-c" }
+      ]
+    },
+    checks: [
+      { kind: "ping", from: "PC-A", to: "PC-C", label: "PC-A can reach PC-C" },
+      { kind: "ping", from: "PC-C", to: "PC-A", label: "PC-C can reach PC-A" }
+    ]
+  };
+  var ospfSingleArea = {
+    id: "ospf-single-area",
+    name: "OSPF: link-state routing",
+    objective: "Three routers in a triangle, no routes between the end LANs. Enable OSPF on R1, R2 and R3 (router ospf, then a network statement in area 0 for each connected network) so PC-A and PC-C can reach each other. The direct R1-R3 link is slow (2 Mbit/s): afterwards, show ip route on R1 shows which way OSPF sends the traffic, and show ip ospf neighbor who it learned the map from.",
+    topology: {
+      version: 1,
+      devices: [
+        { id: "os-r1", type: "router", name: "R1", x: -300, y: 120, config: { ethernetPorts: 2, serialPorts: 2, interfaces: [
+          { peerId: "os-a", type: "ethernet", ipv4Address: "192.168.1.1" },
+          { peerId: "os-r2", type: "serial", ipv4Address: "10.0.12.1" },
+          { peerId: "os-r3", type: "serial", ipv4Address: "10.0.13.1" }
+        ] } },
+        { id: "os-r2", type: "router", name: "R2", x: 0, y: -160, config: { ethernetPorts: 2, serialPorts: 2, interfaces: [
+          { peerId: "os-r1", type: "serial", ipv4Address: "10.0.12.2" },
+          { peerId: "os-r3", type: "serial", ipv4Address: "10.0.23.2" }
+        ] } },
+        { id: "os-r3", type: "router", name: "R3", x: 300, y: 120, config: { ethernetPorts: 2, serialPorts: 2, interfaces: [
+          { peerId: "os-r2", type: "serial", ipv4Address: "10.0.23.3" },
+          { peerId: "os-r1", type: "serial", ipv4Address: "10.0.13.3" },
+          { peerId: "os-c", type: "ethernet", ipv4Address: "192.168.3.1" }
+        ] } },
+        { id: "os-a", type: "computer", name: "PC-A", x: -560, y: 120, config: { ipv4Address: "192.168.1.10", gatewayIpv4Address: "192.168.1.1", macAddress: "02:00:00:00:1E:0A", arpTable: [] } },
+        { id: "os-c", type: "computer", name: "PC-C", x: 560, y: 120, config: { ipv4Address: "192.168.3.10", gatewayIpv4Address: "192.168.3.1", macAddress: "02:00:00:00:1E:0C", arpTable: [] } }
+      ],
+      links: [
+        { from: "os-a", to: "os-r1" },
+        { from: "os-r1", to: "os-r2", bandwidth: 100 },
+        { from: "os-r2", to: "os-r3", bandwidth: 100 },
+        { from: "os-r1", to: "os-r3", bandwidth: 2 },
+        { from: "os-r3", to: "os-c" }
       ]
     },
     checks: [
@@ -17551,6 +18199,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     staticRoutes,
     dhcpService,
     ripConvergence,
+    ospfSingleArea,
     firewallGuard,
     troubleshootGateway,
     troubleshootVlan,
@@ -17578,7 +18227,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   var SCENARIO_GROUPS = [
     { label: "Getting started", ids: ["connect-lan"] },
     { label: "Switching & VLANs", ids: ["vlan-segmentation", "router-on-a-stick", "spanning-tree"] },
-    { label: "Routing", ids: ["static-routes", "rip-convergence", "nat-gateway", "port-forward", "across-the-internet"] },
+    { label: "Routing", ids: ["static-routes", "rip-convergence", "ospf-single-area", "nat-gateway", "port-forward", "across-the-internet"] },
     { label: "Services (DHCP, DNS & HTTP)", ids: ["dhcp-service", "dns-service", "server-dhcp", "web-service"] },
     { label: "Wireless", ids: ["wifi-join", "wifi-dhcp"] },
     { label: "Security", ids: ["firewall-guard", "harden-gateway", "stateful-firewall", "port-auth-8021x", "macsec-link", "secure-access", "ids-monitor", "red-team-scan"] },
@@ -18047,6 +18696,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     "connect-lan": BASIC,
     "static-routes": BASIC,
     "rip-convergence": BASIC,
+    "ospf-single-area": BASIC,
     "dhcp-service": BASIC,
     "troubleshoot-gateway": BASIC,
     "troubleshoot-static-route": BASIC,
@@ -19403,6 +20053,13 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
             // RIP: only the configuration round-trips — learnedRoutes are derived
             // state, cleared and recomputed at each convergence (like STP's ports).
             ...config?.rip?.enabled ? { rip: { enabled: true, networks: config.rip.networks || [], passiveInterfaces: config.rip.passiveInterfaces || [] } } : {},
+            // OSPF: likewise only the configuration (ospf.ts recomputes the routes).
+            ...config?.ospf?.enabled ? { ospf: {
+              enabled: true,
+              ...config.ospf.routerId ? { routerId: config.ospf.routerId } : {},
+              networks: (config.ospf.networks || []).map((n) => ({ network: n.network, area: n.area })),
+              passiveInterfaces: config.ospf.passiveInterfaces || []
+            } } : {},
             ...config?.rules?.length ? { rules: normaliseFirewallRules(config.rules) } : {},
             ...config?.policy && Object.keys(config.policy).length ? { policy: config.policy } : {},
             ...config?.ruleLang === "nftables" ? { ruleLang: "nftables" } : {},
@@ -20566,6 +21223,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       for (const i of c.interfaces || []) lines.push(`  iface \u2192 ${getDevice(i.peerId)?.name || i.peerId}: ${i.ipv4Address ? `${i.ipv4Address}/${prefixOf(i)}` : "(unset)"}`);
       if (c.staticRoutes?.length) lines.push(`  routes: ${c.staticRoutes.map((r) => `${r.network}\u2192${r.nextHop}`).join(", ")}`);
       if (c.rip?.enabled) lines.push(`  rip: enabled`);
+      if (c.ospf?.enabled) lines.push(`  ospf: enabled`);
     }
     return ok(...lines);
   }
@@ -21048,25 +21706,37 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
           for (const p of c.rip.passiveInterfaces || []) cfg.push(`passive-interface ${p}`);
           cfg.push("exit");
         }
+        if (c.ospf?.enabled) {
+          cfg.push("router ospf");
+          if (c.ospf.routerId) cfg.push(`ospf router-id ${c.ospf.routerId}`);
+          for (const n of c.ospf.networks || []) cfg.push(`network ${n.network} area ${n.area}`);
+          for (const p of c.ospf.passiveInterfaces || []) cfg.push(`passive-interface ${p}`);
+          cfg.push("exit");
+        }
         const live = state.devices.find((x) => x.id === d.id);
         const named = live ? routerInterfacesWithNames(live) : [];
         for (const i of c.interfaces || []) {
           if (!i.peerId) continue;
-          if (i.natRole !== "inside" && i.natRole !== "outside") continue;
+          const nat = i.natRole === "inside" || i.natRole === "outside";
+          if (!nat && !i.ospfCost) continue;
           const entry = named.find((n) => n.peerId === i.peerId && (n.config?.vlanTag ?? null) === (i.vlanTag ?? null));
           if (!entry) continue;
-          cfg.push(`interface ${entry.name}`, `ip nat ${i.natRole}`, "exit");
+          cfg.push(`interface ${entry.name}`);
+          if (nat) cfg.push(`ip nat ${i.natRole}`);
+          if (i.ospfCost) cfg.push(`ip ospf cost ${i.ospfCost}`);
+          cfg.push("exit");
         }
         for (const i of c.interfaces || []) {
           if (i.peerId || !i.name) continue;
           if (i.vlanTag != null) {
             cfg.push(`interface ${i.name}.${i.vlanTag}`, `encapsulation dot1q ${i.vlanTag}`);
           } else {
-            if (!i.ipv4Address && !i.natRole) continue;
+            if (!i.ipv4Address && !i.natRole && !i.ospfCost) continue;
             cfg.push(`interface ${i.name}`);
           }
           if (i.ipv4Address) cfg.push(`ip address ${i.ipv4Address}/${prefixOf(i)}`);
           if (i.natRole === "inside" || i.natRole === "outside") cfg.push(`ip nat ${i.natRole}`);
+          if (i.ospfCost) cfg.push(`ip ospf cost ${i.ospfCost}`);
           cfg.push("exit");
         }
         for (const r of c.portForwards || []) cfg.push(`ip nat inside source static tcp ${r.insideIp} ${r.insidePort} ${r.outsideIp} ${r.outsidePort}`);

@@ -9,6 +9,7 @@ import { buildPingEvents, buildResolveEvents, buildDhcpEvents, findPingTarget } 
 import { processAttacker, buildAttackReport } from "./security/offensive/engine-logic";
 import type { PingSetup } from "./simulation";
 import { routingLookup, runRipConvergence, buildRoutingTable } from "./routing";
+import { runOspfConvergence } from "./ospf";
 import { runStpConvergence } from "./stp";
 import { isBootable, isHost } from "./device-registry";
 import type { CaptureEntry } from "./types";
@@ -35,6 +36,7 @@ export { processAtInternet, processAtRouter } from "./handlers/router";
 
 // Re-exported so existing imports (terminal, tests, benchmarks) keep working.
 export { buildRoutingTable, routingLookup, runRipConvergence } from "./routing";
+export { runOspfConvergence } from "./ospf";
 export { runStpConvergence } from "./stp";
 
 // ─── Run ownership ───────────────────────────────────────────────────────────
@@ -147,9 +149,10 @@ function beginRun(setup: PingSetup, originDeviceId: string, targetIp: string, mo
   // A run that isn't part of the boot chain ends it: finishSimulation would
   // otherwise resume booting after the user's run.
   if (!boot) bootQueue = [];
-  // Converge routing (RIP) and the spanning tree before the run, so frames route
-  // correctly and loops are already broken (blocked ports) before the first hop.
+  // Converge routing (RIP, OSPF) and the spanning tree before the run, so frames
+  // route correctly and loops are already broken (blocked ports) before the first hop.
   runRipConvergence();
+  runOspfConvergence();
   runStpConvergence();
   if (!headless) {
     // An animated run is an undo point (so the tables it learns can be undone) —

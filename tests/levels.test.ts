@@ -109,7 +109,7 @@ describe("levels — scenarios", () => {
   it("Basic lists the Basic scenarios only", () => {
     state.level = "basic"; state.options.securityTrack = false;
     expect(BUILT_IN.filter(s => scenarioAvailable(s.id)).map(s => s.id).sort())
-      .toEqual(["connect-lan", "dhcp-service", "rip-convergence", "static-routes", "troubleshoot-gateway", "troubleshoot-static-route"]);
+      .toEqual(["connect-lan", "dhcp-service", "ospf-single-area", "rip-convergence", "static-routes", "troubleshoot-gateway", "troubleshoot-static-route"]);
   });
 
   it("only Advanced lists the scenario that crosses the internet", () => {

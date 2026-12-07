@@ -1,8 +1,8 @@
 import type {
   PortMode, ArpEntry, DhcpLease, MacTableEntry, Vlan, RouterInterface,
-  RipConfig, StaticRoute, DeviceConfig, DeviceType, Device, Link, FirewallRule, DnsRecord
+  RipConfig, OspfConfig, StaticRoute, DeviceConfig, DeviceType, Device, Link, FirewallRule, DnsRecord
 } from "./types";
-import { normaliseMacAddress, isValidMac, isValidIpv4, clampPortCount, clampApPortCount, clampRouterPortCount, clampPrefixLength, normaliseVlanId, normaliseSsid, normaliseWifiPassword, normalisePortNumber, clampFirewallPortCount } from "./utils";
+import { parseCidr, cidrText, normaliseMacAddress, isValidMac, isValidIpv4, clampPortCount, clampApPortCount, clampRouterPortCount, clampPrefixLength, normaliseVlanId, normaliseSsid, normaliseWifiPassword, normalisePortNumber, clampFirewallPortCount } from "./utils";
 import { DEVICE_SPECS, DEVICE_TYPES, DEFAULT_SSID, defaultConfigFor, defaultPortCount } from "./device-registry";
 
 // Each element is coerced to an object before use: imported JSON may carry a
@@ -142,12 +142,45 @@ export function normaliseRouterInterfaces(entries: unknown, routerId?: string): 
       ipv4Address: String(entry.ipv4Address || entry.ip || "").trim(),
       ...(entry.prefixLength != null ? { prefixLength: clampPrefixLength(entry.prefixLength) } : {}),
       ...(entry.natRole === "inside" || entry.natRole === "outside" ? { natRole: entry.natRole } : {}),
+      ...(isOspfCost(entry.ospfCost) ? { ospfCost: entry.ospfCost } : {}),
       macAddress,
       arpTable: normaliseArpTable(entry.arpTable || []),
       dhcpLeases: normaliseDhcpLeases(entry.dhcpLeases || []),
       vlanTag: entry.vlanTag != null ? (normaliseVlanId(entry.vlanTag) || null) : null
     };
   }).filter(entry => entry.peerId || entry.name || entry.ipv4Address || entry.arpTable.length);
+}
+
+/** A valid `ip ospf cost`: a whole number, 1–65535. */
+export function isOspfCost(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 65535;
+}
+
+// OSPF: only the configuration is read — learned routes are derived state and
+// start empty whatever a file says. A network statement must be a valid CIDR
+// (stored masked) with a numeric area; anything else is dropped.
+export function normaliseOspfConfig(ospf: unknown): OspfConfig {
+  const empty: OspfConfig = { enabled: false, networks: [], passiveInterfaces: [], learnedRoutes: [] };
+  if (!ospf || typeof ospf !== "object") return empty;
+  const raw = ospf as { enabled?: unknown; routerId?: unknown; networks?: unknown; passiveInterfaces?: unknown };
+  const networks: OspfConfig["networks"] = [];
+  for (const entry of Array.isArray(raw.networks) ? raw.networks : []) {
+    if (!entry || typeof entry !== "object") continue;
+    const { network, area } = entry as { network?: unknown; area?: unknown };
+    const cidr = parseCidr(String(network ?? "").trim());
+    const areaId = Number(area);
+    if (!cidr || !Number.isInteger(areaId) || areaId < 0 || areaId > 0xffffffff) continue;
+    const text = cidrText(cidr);
+    if (!networks.some(n => n.network === text)) networks.push({ network: text, area: areaId });
+  }
+  const routerId = typeof raw.routerId === "string" && isValidIpv4(raw.routerId.trim()) ? raw.routerId.trim() : undefined;
+  return {
+    enabled: Boolean(raw.enabled),
+    ...(routerId ? { routerId } : {}),
+    networks,
+    passiveInterfaces: Array.isArray(raw.passiveInterfaces) ? raw.passiveInterfaces.map((n: unknown) => String(n).trim()).filter(Boolean) : [],
+    learnedRoutes: [],
+  };
 }
 
 export function normaliseRipConfig(rip: any): RipConfig {
@@ -399,6 +432,7 @@ export function normaliseDeviceConfig(device: any): DeviceConfig {
       throw new Error(`${device.name || device.id || "Router"} has an invalid interface IPv4 address.`);
     }
     const ripConfig = normaliseRipConfig(device.config?.rip);
+    const ospfConfig = normaliseOspfConfig(device.config?.ospf);
     const rules = normaliseFirewallRules(device.config?.rules || []);
     const rawPolicy = device.config?.policy || {};
     const policy: Record<string, "accept" | "drop"> = {};
@@ -412,6 +446,7 @@ export function normaliseDeviceConfig(device: any): DeviceConfig {
       interfaces,
       staticRoutes: normaliseStaticRoutes(device.config?.staticRoutes || []),
       ...(ripConfig.enabled ? { rip: ripConfig } : {}),
+      ...(ospfConfig.enabled ? { ospf: ospfConfig } : {}),
       ...(rules.length ? { rules } : {}),
       ...(Object.keys(policy).length ? { policy } : {}),
       ...(device.config?.ruleLang === "nftables" ? { ruleLang: "nftables" as const } : {}),

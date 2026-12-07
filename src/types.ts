@@ -142,6 +142,7 @@ export interface RouterInterface {
   dhcpLeases: DhcpLease[];
   vlanTag: number | null;
   natRole?: "inside" | "outside";  // Cisco-style `ip nat inside|outside` mark
+  ospfCost?: number;               // `ip ospf cost <n>` — overrides the cost derived from the link bandwidth
 }
 
 // The "named view" of a router interface that `routerInterfacesWithNames` builds:
@@ -199,7 +200,8 @@ export interface RouteEntry {
   // interface rather than the first raw one whose subnet contains the target.
   peerId?: string;
   vlanTag?: number | null;
-  type: "C" | "S" | "R"; // Connected, Static, RIP
+  type: "C" | "S" | "R" | "O"; // Connected, Static, RIP, OSPF
+  ospfKind?: OspfRouteKind;    // an OSPF route's kind: intra-area, inter-area (IA) or external (E2)
   metric: number;        // 0=connected, 1=static, 2+=RIP
   inactive?: boolean;    // a static whose next hop is unreachable: listed, but never used to forward (R18)
 }
@@ -221,6 +223,33 @@ export interface RipConfig {
   networks: string[];
   passiveInterfaces: string[];
   learnedRoutes: RipRoute[];
+}
+
+// OSPF (ospf.ts). A `network <cidr> area <n>` statement enables OSPF on the
+// interfaces it covers and places them in that area. `learnedRoutes` is derived
+// state, recomputed at each convergence and never serialised (like RIP's).
+export type OspfRouteKind = "intra" | "inter" | "external";
+
+export interface OspfNetwork {
+  network: string;   // "10.0.12.0/24"
+  area: number;      // the area id as a number (0 = the backbone)
+}
+
+export interface OspfRoute {
+  network: string;
+  nextHop: string;
+  interface?: string;
+  cost: number;          // the path cost SPF chose by
+  metric: number;        // what the routing table shows: the cost, or an external route's fixed metric
+  kind: OspfRouteKind;
+}
+
+export interface OspfConfig {
+  enabled: boolean;
+  routerId?: string;     // `ospf router-id` — otherwise the highest interface address
+  networks: OspfNetwork[];
+  passiveInterfaces: string[];
+  learnedRoutes: OspfRoute[];
 }
 
 // --- Per-device config shapes (see normalise.ts) ---
@@ -386,6 +415,7 @@ export interface RouterConfig {
   interfaces: RouterInterface[];
   staticRoutes?: StaticRoute[];
   rip?: RipConfig;
+  ospf?: OspfConfig;
   natTranslations?: NatEntry[];   // live PAT table (interfaces carry natRole marks)
   portForwards?: PortForward[];   // static destination-NAT (port-forwarding) rules
   rules?: FirewallRule[];         // netfilter INPUT/FORWARD rules (always available)

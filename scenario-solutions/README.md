@@ -34,3 +34,4 @@ from the curriculum. Editing a solution? Edit the script here — the test reads
 | 20 | 802.1X port authentication | [`port-auth-8021x.routesim.txt`](port-auth-8021x.routesim.txt) |
 | 21 | MACsec the inter-switch trunk | [`macsec-link.routesim.txt`](macsec-link.routesim.txt) |
 | 22 | Secure access (802.1X + MACsec) | [`secure-access.routesim.txt`](secure-access.routesim.txt) |
+| 23 | OSPF: link-state routing | [`ospf-single-area.routesim.txt`](ospf-single-area.routesim.txt) |

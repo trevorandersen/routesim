@@ -54,7 +54,7 @@ committed scope — it's a menu for "what next".
 > **Earlier:** [`v0.5.0-alpha`](https://github.com/trevorandersen/routesim/releases/tag/v0.5.0-alpha)
 > (2026-11) — the first tagged release, bundling everything shipped below (the
 > netfilter/NAT/STP/IDS model, the Kali offensive hosts, the
-> <!--param:SCENARIO_COUNT-->29<!--/param-->-scenario curriculum, and the five
+> <!--param:SCENARIO_COUNT-->30<!--/param-->-scenario curriculum, and the five
 > requested features #1&ndash;#5). The portable
 > `rs-web.html` is attached to the release, and `package.json`'s `version` now
 > drives the number shown in the About box.
@@ -81,7 +81,7 @@ committed scope — it's a menu for "what next".
 > for a red-vs-blue detection exercise, and a **stateful firewall**
 > (connection tracking — `-m state`/`--ctstate` ESTABLISHED,RELATED — plus a real
 > REJECT that sends a RST / ICMP unreachable) — with the curriculum now at
-> **<!--param:SCENARIO_COUNT-->29<!--/param--> scenarios** (including WiFi joins, 802.1X port authentication, MACsec link
+> **<!--param:SCENARIO_COUNT-->30<!--/param--> scenarios** (including WiFi joins, 802.1X port authentication, MACsec link
 > encryption, breaking an L2 loop with spanning tree, catching an intruder
 > with an IDS, writing a Snort rule to detect a Red Team port scan, and building
 > a stateful firewall that blocks inbound scans while hosts browse out), every
@@ -236,7 +236,7 @@ scope (2026-12):
 
 | Level | Topics | Status |
 |---|---|---|
-| **Basic** | Cabling, MAC learning and flooding (basic switch, hub), ARP; IP addressing, subnets, the default gateway, ping, traceroute; static routes; **internal routing protocols — RIP and OSPF**; DHCP and DNS as a client uses them | All shipped except **OSPF** (below) |
+| **Basic** | Cabling, MAC learning and flooding (basic switch, hub), ARP; IP addressing, subnets, the default gateway, ping, traceroute; static routes; **internal routing protocols — RIP and OSPF**; DHCP and DNS as a client uses them | All shipped |
 | **Intermediate** | VLANs and 802.1Q trunks (managed switch); inter-VLAN routing (router on a stick); spanning tree and broadcast storms; NAT/PAT and port-forwarding; running the services (DHCP pools, DNS records, a web server); WiFi (access points, SSIDs, WPA2); link latency and loss | All shipped |
 | **Advanced** | External routing — BGP between autonomous systems; multi-site over the internet cloud with border routers | Multi-site shipped; **BGP not started** (the cloud routes with no protocol on it) |
 | **Cybersecurity** (track) | Firewalls, 802.1X, MACsec, the IDS, the Kali PC and Red Team actor | All shipped; its own levels are not yet defined |
@@ -246,8 +246,9 @@ scope (2026-12):
 scenarios above the chosen level, a loaded network that contains a hidden
 device still works, and it defaults to everything shown.
 
-**To build:** (2) **OSPF**, which Basic needs for "internal routing protocols" to be
-more than RIP. (3) **BGP**, without which Advanced is one scenario. Effort: high for each.
+**OSPF** shipped too, so Basic's "internal routing protocols" is RIP and OSPF.
+
+**To build:** **BGP**, without which Advanced is one scenario. Effort: high.
 
 ### Simulation modes — frame/packet · physical · streams
 Three complementary lenses on the same topology, switchable per run, so a
@@ -402,11 +403,12 @@ already drop data on an unauthenticated link while letting control frames pass).
   handshake distributing the SAK, and the derived CAK/CKN shown in the inspector.
 Effort: moderate per phase; the unified gate is the keystone.
 
-### OSPF
-A second IGP to contrast with RIP (link-state vs distance-vector, areas, cost).
-Pairs with the existing `runRipConvergence` structure. Effort: high.
-Part of the **Basic** learner level (see *Learner levels* above), so it ranks
-ahead of the other deep-simulation items.
+### OSPF — later
+Shipped (`src/ospf.ts`, see `docs/src/ospf.md`): neighbours, cost-based
+shortest paths, areas through the backbone, the originated default, the FRR
+shell and a scenario. **Later:** animated hello / database exchange so the
+adjacency can be watched forming; equal-cost multipath; stub areas;
+`default-information originate` as an explicit command; an inspector section.
 
 ### Scenario authoring UI
 An in-app editor (define topology + goal checks from the UI, export as JSON).

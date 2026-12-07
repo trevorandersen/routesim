@@ -33,7 +33,8 @@ It is a single-page app with **no framework and no runtime dependencies** — it
 | `src/config.ts` | [config.md](src/config.md) | Topology serialise/apply + built-in topologies (no `config.json`/fetch) |
 | `src/engine.ts` | [engine.md](src/engine.md) | The simulation engine: the run loop, link admission, headless runs, traceroute |
 | `src/handlers/` | [engine.md](src/engine.md) | Per-device frame processing: host, switch, router, NAT, firewall, DHCP, 802.11/802.1X |
-| `src/routing.ts` | [engine.md](src/engine.md) | Routing table, longest-match lookup, RIP convergence |
+| `src/routing.ts` | [engine.md](src/engine.md) | Routing table (connected, static, OSPF, RIP), longest-match lookup, RIP convergence |
+| `src/ospf.ts` | [ospf.md](src/ospf.md) | OSPF: adjacencies, shortest paths by cost, areas and the backbone, the neighbour table |
 | `src/stp.ts` | [stp.md](src/stp.md) | Spanning Tree (802.1D): root election, port roles/states, loop-breaking |
 | `src/snort.ts` | [ids.md](src/ids.md) | Snort rule parsing/matching for the passive IDS sensor (+ SPAN port mirroring) |
 | `src/packet-filter.ts` | [packet-filter.md](src/packet-filter.md) | Sim-log packet-list display filter: protocol tokens + a Wireshark-style expression grammar |

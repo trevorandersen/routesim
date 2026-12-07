@@ -1,0 +1,29 @@
+# OSPF: link-state routing  ·  scenario id: ospf-single-area
+#
+# Three routers in a triangle, no routes between the end LANs. Enable OSPF on R1, R2 and R3 (router ospf, then a network statement in area 0 for each connected network) so PC-A and PC-C can reach each other.
+#
+# Loads the scenario, applies the solution, and checks the goal. Paste into
+# the command console (the >_ toolbar button) or run with routesim.run(...).
+#
+# Afterwards `cli R1 show ip route` shows 192.168.3.0/24 via 10.0.12.2 (through
+# R2, cost 12) rather than over the slow direct link (cost 60).
+
+scenario load ospf-single-area
+cli R1 enable
+cli R1 configure terminal
+cli R1 router ospf
+cli R1 network 192.168.1.0/24 area 0
+cli R1 network 10.0.12.0/24 area 0
+cli R1 network 10.0.13.0/24 area 0
+cli R2 enable
+cli R2 configure terminal
+cli R2 router ospf
+cli R2 network 10.0.12.0/24 area 0
+cli R2 network 10.0.23.0/24 area 0
+cli R3 enable
+cli R3 configure terminal
+cli R3 router ospf
+cli R3 network 10.0.23.0/24 area 0
+cli R3 network 10.0.13.0/24 area 0
+cli R3 network 192.168.3.0/24 area 0
+scenario check

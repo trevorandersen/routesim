@@ -229,7 +229,7 @@ export function terminalPromptText(device: Device): string {
   if (device.type === "router") {
     if (state.terminal.mode === "config") return `${device.name}(config)#`;
     if (state.terminal.mode === "interface") return `${device.name}(config-if)#`;
-    if (state.terminal.mode === "rip") return `${device.name}(config-router)#`;
+    if (state.terminal.mode === "rip" || state.terminal.mode === "ospf") return `${device.name}(config-router)#`;
     if (state.terminal.mode === "privileged") return `${device.name}#`;
     return `${device.name}>`;
   }

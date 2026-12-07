@@ -120,7 +120,8 @@ Every source file, grouped by layer. Line counts are approximate and indicate we
 | File | Lines | Role | Key exports | Doc |
 |---|---:|---|---|---|
 | `simulation.ts` | 540 | Builds the opening event queue for each run type (ping, DHCP, TCP, HTTP, DNS, WiFi, 802.1X, STP). Validates first, so errors return a string. L2 reachability through VLANs and gates. (The **attack** builders moved to `security/offensive/attacks.ts`; the shared `findFirstHop` / `findPingTarget` they use are exported from here.) | `buildPingEvents`, `buildDhcpEvents`, `l2Reachable`, `findFirstHop`, `findPingTarget` | [simulation.md](src/simulation.md) |
-| `routing.ts` | 310 | Router forwarding: the merged connected, static, internet-default and RIP table; longest-prefix lookup; RIP convergence with split horizon. | `buildRoutingTable`, `routingLookup`, `runRipConvergence` | [engine.md](src/engine.md) |
+| `routing.ts` | 310 | Router forwarding: the merged connected, static, internet-default, OSPF and RIP table; longest-prefix lookup; RIP convergence with split horizon. | `buildRoutingTable`, `routingLookup`, `runRipConvergence` | [engine.md](src/engine.md) |
+| `ospf.ts` | 400 | OSPF, the link-state routing protocol: adjacencies (same subnet and area), Dijkstra per area by interface cost, inter-area routes through the backbone, the originated default; the neighbour table and why an adjacency is missing. Learned routes are derived state. | `runOspfConvergence`, `buildOspfTopology`, `ospfNeighbours`, `ospfAdjacencyNotes`, `ospfInterfaceCost` | [ospf.md](src/ospf.md) |
 | `stp.ts` | 260 | 802.1D spanning tree: root election per component, port roles, blocking alternate links. Mutates config in place, like RIP. | `runStpConvergence`, `isRootBridge` | [stp.md](src/stp.md) |
 
 ### L3 Simulation engine and device CLIs
@@ -309,7 +310,7 @@ sequenceDiagram
   participant U as Trigger (shell, console, Play)
   participant S as simulation.ts
   participant E as engine.ts
-  participant R as routing.ts / stp.ts
+  participant R as routing.ts / ospf.ts / stp.ts
   participant P as processAt handlers
   participant C as canvas.ts
   participant T as terminal/core.ts
@@ -319,7 +320,7 @@ sequenceDiagram
   U->>E: animatedRunBlockReason() — refuse before building if a run owns the sim
   U->>E: startSimulation(setup, origin, target, mode)
   E->>E: beginRun(): refuse, or preempt a boot run (with a note)
-  E->>R: runRipConvergence(), runStpConvergence()
+  E->>R: runRipConvergence(), runOspfConvergence(), runStpConvergence()
   E->>E: pushUndo(), resetRunState(), seed first leg as a transit
   loop animationTick (requestAnimationFrame)
     E->>E: advance transit progress (speed × link latency)

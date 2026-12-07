@@ -14,7 +14,7 @@ import { l2Reachable, getVlanForDevice, buildPingEvents, type PingSetup } from "
 import { buildScanEvents } from "../src/security/offensive/attacks";
 import { runConsoleScript } from "../src/commands";
 import { isTrunkLink } from "../src/canvas";
-import { processAtSwitch, processAtRouter, processAtServer, processAtInternet, buildRoutingTable, routingLookup, runRipConvergence, runStpConvergence, evaluateFirewall, connectionState, runSimulationHeadless } from "../src/engine";
+import { processAtSwitch, processAtRouter, processAtServer, processAtInternet, buildRoutingTable, routingLookup, runRipConvergence, runOspfConvergence, runStpConvergence, evaluateFirewall, connectionState, runSimulationHeadless } from "../src/engine";
 import { createArpRequest, createArpReply, createIcmpEchoRequest, createIcmpEchoReply, createTcpSegment, createDnsResponse, createDhcpDiscover, packetColumns, BROADCAST_MAC } from "../src/frame";
 import { runIdsRules } from "../src/snort";
 import { deriveMac } from "../src/utils";
@@ -740,6 +740,38 @@ describe("bench: RIP convergence", () => {
       expect(viaCross?.nextHop).toBe("10.0.100.1");
     }
   });
+
+  // OSPF over the same ring-with-cross-links: every `network` becomes an area-0
+  // statement. Budgets sit beside RIP's — it runs at the same points (before
+  // every run, each show command).
+  const asOspf = (n: number) => {
+    const topo = ripStress(n);
+    for (const d of topo.devices as any[]) {
+      if (!d.config?.rip) continue;
+      d.config.ospf = { enabled: true, networks: d.config.rip.networks.map((network: string) => ({ network, area: 0 })), passiveInterfaces: [], learnedRoutes: [] };
+      delete d.config.rip;
+    }
+    state.devices = topo.devices as any;
+    state.links = topo.links as any;
+  };
+
+  it("OSPF converges the same fixture to a full table", () => {
+    for (const n of [5, 15]) {
+      resetState();
+      asOspf(n);
+      runOspfConvergence();
+      const crosses = Array.from({ length: n }, (_, i) => i).filter(i => i % 3 === 0 && i + 3 < n).length;
+      for (const r of state.devices.filter(d => d.type === "router")) expect(buildRoutingTable(r).length).toBe(n + crosses + 2 * n);
+    }
+  });
+
+  for (const [n, budget] of [[5, 250], [15, 2500]] as const) {
+    it(`runOspfConvergence — ${n} routers`, () => {
+      asOspf(n);
+      results.push(bench(`runOspfConvergence — ${n} routers`, () => { runOspfConvergence(); }, { budget, warmup: 20, minTime: 1000 }));
+      expect(results[results.length - 1].passed).toBe(true);
+    });
+  }
 
   it("runRipConvergence — 5 routers", () => {
     const topo = ripStress(5);

@@ -2,7 +2,7 @@
 
 A portable, single-file network topology simulator. Build a network of PCs, servers, switches, routers, and firewalls on an interactive canvas, then open device terminals to run CLI commands like `ping`, `arp -n`, `nslookup`, and `show ip interface brief`. The simulator models L2/L3 reachability with VLAN enforcement, ARP/MAC learning, subnet-aware routing, NAT, netfilter chains, and DNS/DHCP services.
 
-The app builds into a single self-contained **`rs-web.html`** — no server, no runtime dependencies, no network requests. Just open it in a browser. Default topologies and a <!--param:SCENARIO_COUNT-->29<!--/param-->-scenario teaching curriculum are built in; configs, scenarios, scripts, and logs import/export as JSON files.
+The app builds into a single self-contained **`rs-web.html`** — no server, no runtime dependencies, no network requests. Just open it in a browser. Default topologies and a <!--param:SCENARIO_COUNT-->30<!--/param-->-scenario teaching curriculum are built in; configs, scenarios, scripts, and logs import/export as JSON files.
 
 ## Quick start
 
@@ -47,6 +47,7 @@ routesim/
     ├── engine.ts       # Simulation engine: the run loop, link admission, capture
     ├── handlers/       # Per-device frame processing: host, switch, router, NAT, firewall, DHCP
     ├── routing.ts      # Routing table, longest-prefix match, RIP convergence
+    ├── ospf.ts         # OSPF: adjacencies, shortest paths by cost, areas
     ├── stp.ts          # Spanning Tree (802.1D): root election, port roles, loop-breaking
     ├── snort.ts        # Snort rule parse/match for the passive IDS sensor
     ├── simulation.ts   # Event builders (ping/TCP/DNS/DHCP, Red Team attacks), L2 reachability
@@ -95,6 +96,7 @@ Modules are organized to keep concerns separate while producing a flat IIFE bund
 | `state.ts` | The single `state` object, undo/redo stacks, and a **callback registry** for breaking circular deps |
 | `devices.ts` | Add/remove/move devices and links, LAN group logic |
 | `engine.ts` + `handlers/` + `routing.ts` | Frame-level simulation: the run loop, per-device processors (`handlers/`), headless runs, traceroute, routing/RIP |
+| `ospf.ts` | OSPF link-state routing: neighbours, cost-based shortest paths, areas through the backbone |
 | `stp.ts` | Spanning Tree (802.1D): root election, port roles/states, loop-breaking + broadcast-storm detection |
 | `simulation.ts` | Event builders (`buildPingEvents`/`buildConnectEvents`/`buildResolveEvents`/`buildDhcpEvents`), L2 BFS reachability |
 | `diagnostics.ts` + `stress.ts` | Runtime state invariants and deterministic command-mutation stress testing |
@@ -136,7 +138,7 @@ sync().render();
 - **PC terminal** — `ip addr`, `ip route`, `ping`, `traceroute`, `nslookup`, `nc -z`, `curl http://…`, `arp -n`, `ip neigh flush all` (a stale ARP entry — a cached MAC no cabled device presents — is named when a ping fails; routers take the same command in privileged mode), `/etc/resolv.conf`, `hostname` / `hostnamectl set-hostname`; Tab completes commands, file paths and device names as bash does (twice lists the choices; on an empty line Tab still moves focus on)
 - **Hostname = canvas name** — a CLI device's name on the canvas *is* its hostname (also its prompt and the name it resolves as). Set it the real way — `hostname <name>` / `hostnamectl set-hostname <name>` / `echo <name> > /etc/hostname` on a host, `hostname <name>` (config mode) on a router, `config hostname <name>` on a managed switch — or just edit the **Hostname** field in the inspector
 - **Server terminal** — Linux shell + dnsmasq (`/etc/dnsmasq.conf` directives, `systemctl`), with the same Tab completion
-- **Router terminal** — FRRouting (vtysh): `hostname`, interfaces, static routes, RIP, NAT/PAT (incl. `ip nat inside source static tcp …` port-forwarding), iptables INPUT/FORWARD
+- **Router terminal** — FRRouting (vtysh): `hostname`, interfaces, static routes, RIP, OSPF (`router ospf`, `network … area …`, `ip ospf cost`, `show ip ospf neighbor`), NAT/PAT (incl. `ip nat inside source static tcp …` port-forwarding), iptables INPUT/FORWARD
 - **Switch terminal** — SONiC: `config hostname`, VLANs, port membership, MAC tables, `show spanning_tree` / `config spanning_tree`, `config mirror_session span add` (SPAN)
 - **IDS terminal** — Snort 3 on Linux: `snort -V` / `snort -T`, edit `/etc/snort/rules/local.rules`, read `/var/log/snort/alert`
 - **Kali terminal** — Kali Linux (the Kali PC and the Red Team actor): `nmap -sS <target>` (SYN scan), `nmap -sn <subnet>` (ping sweep), `arpspoof [-t <victim>] <gateway>` (ARP poisoning); falls through to the standard Linux net tools (`ip`, `ping`, `traceroute`, `nc`)
@@ -160,7 +162,8 @@ sync().render();
 - **Silent protocols** — optionally resolve ARP/DHCP/DNS instantly with no animation or packet-list rows, to keep the higher-layer flow uncluttered
 - **In-app guide** — Help -> Guide opens a reference for every device you can place and every simulation setting, with each device's own icon and a plain-language description of what it does and how you drive it
 - **Tutorial mode** — Help -> Tutorial plays a hands-off demo: a faux cursor builds two LANs joined by a router, configures the addresses and gateways **in the inspector**, and pings across it **from a device terminal**, narrating each step. Step through it at your own pace with back / pause / forward / replay / exit controls (or the arrow keys); back and forward deterministically rebuild the topology so you can scrub. It drives the real UI underneath, so it shows exactly what you would do by hand
-- **Scenarios** — a <!--param:SCENARIO_COUNT-->29<!--/param-->-entry guided curriculum with goal checking, every entry solvable (tested) — including WiFi joins, 802.1X port authentication, MACsec link encryption, breaking an L2 loop with spanning tree, catching an intruder with an IDS, writing a Snort rule to detect a Red Team port scan, publishing a web page, and building a stateful firewall that blocks inbound scans while letting hosts browse out
+- **Scenarios** — a <!--param:SCENARIO_COUNT-->30<!--/param-->-entry guided curriculum with goal checking, every entry solvable (tested) — including WiFi joins, 802.1X port authentication, MACsec link encryption, breaking an L2 loop with spanning tree, catching an intruder with an IDS, writing a Snort rule to detect a Red Team port scan, publishing a web page, and building a stateful firewall that blocks inbound scans while letting hosts browse out
+- **OSPF** — a link-state routing protocol beside RIP: routers form neighbours, learn the map of their area and choose the lowest-cost path (cost follows the link bandwidth, or `ip ospf cost`), so a fast two-hop path beats a slow direct link. Areas meet at the backbone (area 0) through area border routers, and `show ip ospf neighbor` says why a neighbour is missing (an area or subnet mismatch, a passive interface, no network statement)
 - **Learner levels** — Settings → Learner level scopes the tool to what a class has reached: a networking level (Basic, Intermediate, Advanced) and a separate cybersecurity track decide which device tools and scenarios are offered. Everything is shown by default, and a link can pre-set it for a class (`?level=basic&security=0`). It only hides: a loaded network always runs, and the console can still add anything
 - **Undo/redo** — snapshot-based history for topology and config changes
 - **Persistence** — import/export configs, scenarios, scripts, and logs as JSON files

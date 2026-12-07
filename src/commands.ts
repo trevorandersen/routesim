@@ -1025,6 +1025,7 @@ function cmdShow(args: string[]): CommandResult {
     for (const i of (c.interfaces || [])) lines.push(`  iface → ${getDevice(i.peerId)?.name || i.peerId}: ${i.ipv4Address ? `${i.ipv4Address}/${prefixOf(i)}` : "(unset)"}`);
     if (c.staticRoutes?.length) lines.push(`  routes: ${c.staticRoutes.map((r) => `${r.network}→${r.nextHop}`).join(", ")}`);
     if (c.rip?.enabled) lines.push(`  rip: enabled`);
+    if (c.ospf?.enabled) lines.push(`  ospf: enabled`);
   }
   return ok(...lines);
 }
@@ -1512,14 +1513,25 @@ export function exportTopologyScript(): string {
         for (const p of (c.rip.passiveInterfaces || [])) cfg.push(`passive-interface ${p}`);
         cfg.push("exit");
       }
+      if (c.ospf?.enabled) {
+        cfg.push("router ospf");
+        if (c.ospf.routerId) cfg.push(`ospf router-id ${c.ospf.routerId}`);
+        for (const n of (c.ospf.networks || [])) cfg.push(`network ${n.network} area ${n.area}`);
+        for (const p of (c.ospf.passiveInterfaces || [])) cfg.push(`passive-interface ${p}`);
+        cfg.push("exit");
+      }
       const live = state.devices.find(x => x.id === d.id);
       const named = live ? routerInterfacesWithNames(live) : [];
       for (const i of (c.interfaces || [])) {
         if (!i.peerId) continue;   // an unplugged port's entry — written by name, below
-        if (i.natRole !== "inside" && i.natRole !== "outside") continue;
+        const nat = i.natRole === "inside" || i.natRole === "outside";
+        if (!nat && !i.ospfCost) continue;
         const entry = named.find((n) => n.peerId === i.peerId && (n.config?.vlanTag ?? null) === (i.vlanTag ?? null));
         if (!entry) continue;
-        cfg.push(`interface ${entry.name}`, `ip nat ${i.natRole}`, "exit");
+        cfg.push(`interface ${entry.name}`);
+        if (nat) cfg.push(`ip nat ${i.natRole}`);
+        if (i.ospfCost) cfg.push(`ip ospf cost ${i.ospfCost}`);
+        cfg.push("exit");
       }
       // A port with no cable keeps its configuration (set there before cabling,
       // or left when its cable was pulled). It has no peer to name, so it
@@ -1532,11 +1544,12 @@ export function exportTopologyScript(): string {
         if (i.vlanTag != null) {
           cfg.push(`interface ${i.name}.${i.vlanTag}`, `encapsulation dot1q ${i.vlanTag}`);
         } else {
-          if (!i.ipv4Address && !i.natRole) continue;
+          if (!i.ipv4Address && !i.natRole && !i.ospfCost) continue;
           cfg.push(`interface ${i.name}`);
         }
         if (i.ipv4Address) cfg.push(`ip address ${i.ipv4Address}/${prefixOf(i)}`);
         if (i.natRole === "inside" || i.natRole === "outside") cfg.push(`ip nat ${i.natRole}`);
+        if (i.ospfCost) cfg.push(`ip ospf cost ${i.ospfCost}`);
         cfg.push("exit");
       }
       for (const r of (c.portForwards || [])) cfg.push(`ip nat inside source static tcp ${r.insideIp} ${r.insidePort} ${r.outsideIp} ${r.outsidePort}`);

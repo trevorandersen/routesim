@@ -1,7 +1,7 @@
 /**
  * Routing — the router's forwarding decisions and RIP convergence, extracted
- * from engine.ts. buildRoutingTable merges connected/static/RIP routes by
- * metric; routingLookup resolves a destination to an egress interface;
+ * from engine.ts. buildRoutingTable merges connected/static/OSPF/RIP routes
+ * (OSPF is computed in ospf.ts); routingLookup resolves a destination to an egress interface;
  * runRipConvergence exchanges advertisements until stable (split horizon,
  * metric 16 = unreachable). Subnet decisions honour per-interface prefixes.
  *
@@ -64,7 +64,17 @@ export function buildRoutingTable(router: Device): RouteEntry[] {
     }
   }
 
-  // 4. RIP learned routes (may carry a default originated by an edge router)
+  // 4. OSPF learned routes — before RIP: where both protocols offer a prefix,
+  // OSPF's administrative distance (110) beats RIP's (120).
+  if (router.config?.ospf?.enabled && Array.isArray(router.config.ospf.learnedRoutes)) {
+    for (const or of router.config.ospf.learnedRoutes) {
+      if (seen.has(or.network)) continue;
+      seen.add(or.network);
+      table.push({ network: or.network, cidr: cachedCidr(or.network), nextHop: or.nextHop, interface: or.interface, type: "O", metric: or.metric, ospfKind: or.kind });
+    }
+  }
+
+  // 5. RIP learned routes (may carry a default originated by an edge router)
   if (router.config?.rip?.enabled && Array.isArray(router.config.rip.learnedRoutes)) {
     for (const rr of router.config.rip.learnedRoutes) {
       if (seen.has(rr.network)) continue;
@@ -73,7 +83,8 @@ export function buildRoutingTable(router: Device): RouteEntry[] {
     }
   }
 
-  // Sort: connected first, then static, then RIP (by metric)
+  // Sort for display: connected, static, then the learned routes by metric.
+  // (Networks are unique in the table, so the order never decides a lookup.)
   table.sort((a, b) => a.metric - b.metric);
   return table;
 }
@@ -84,7 +95,7 @@ export function buildRoutingTable(router: Device): RouteEntry[] {
 // Shared by buildRoutingTable (which installs the default) and
 // buildRipAdvertisements (which originates it into RIP, like Cisco's
 // `default-information originate`), so the two never disagree.
-function internetDefaultGateway(ifaces: NamedRouterIface[]): { gateway: string; ifaceName: string } | null {
+export function internetDefaultGateway(ifaces: NamedRouterIface[]): { gateway: string; ifaceName: string } | null {
   for (const iface of ifaces) {
     const ip = iface.config?.ipv4Address;
     if (!ip || iface.peer?.type !== "internet" || iface.link?.shutdown) continue;

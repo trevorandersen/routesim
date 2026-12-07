@@ -3,12 +3,13 @@
  * (exec/privileged/config/interface/rip), show commands, prefix abbreviation,
  * and context-sensitive `?` driven by the ROUTER_COMMANDS registry.
  */
-import type { Device, TerminalSession, MutationResult, RouterInterface } from "../types";
+import type { Device, TerminalSession, MutationResult, RouterInterface, RouteEntry } from "../types";
 import { state, sync, pushUndo } from "../state";
 import { isValidIpv4, parseIpv4Token, normaliseVlanId, prefixOf, clampPrefixLength, networkOf } from "../utils";
-import { normaliseArpTable, normaliseDhcpLeases, normaliseStaticRoutes, normaliseRipConfig } from "../normalise";
+import { normaliseArpTable, normaliseDhcpLeases, normaliseStaticRoutes, normaliseRipConfig, normaliseOspfConfig, isOspfCost } from "../normalise";
+import { buildOspfTopology, ospfNeighbours, ospfAdjacencyNotes, ospfAreaText, parseOspfArea, isOspfAbr, OSPF_REFERENCE_MBPS } from "../ospf";
 import { routerInterfacesWithNames, routerInterfaceFor, routerInterfaceForName, routerInterfaceByName, uncabledSubInterfaceFor, applyHostname, linkedPortsFor } from "../devices";
-import { buildRoutingTable, runRipConvergence } from "../engine";
+import { buildRoutingTable, runRipConvergence, runOspfConvergence } from "../engine";
 import { terminalLine, terminalLineFor, closeSession } from "./core";
 import { runIptablesCommand } from "./iptables";
 import { runNftCommand } from "./nftables";
@@ -46,14 +47,15 @@ export function showRouterInterfaceBrief(router: Device): string {
 // `show spanning-tree` does for STP.
 function currentRoutingTable(router: Device) {
   runRipConvergence();
+  runOspfConvergence();
   return buildRoutingTable(router);
 }
 
 export function showRouterRoute(router: Device): string {
   const table = currentRoutingTable(router);
-  if (!table.length) return "Codes: C - connected, S - static, R - RIP\n\nNo routes configured.";
+  if (!table.length) return `${ROUTE_CODES}\n\nNo routes configured.`;
   return [
-    "Codes: C - connected, S - static, R - RIP",
+    ROUTE_CODES,
     "",
     ...table.map((route) => {
       if (route.type === "C") {
@@ -66,9 +68,72 @@ export function showRouterRoute(router: Device): string {
           ? `S   ${route.network} [1/0] via ${route.nextHop} inactive`
           : `S>* ${route.network} via ${route.nextHop}`;
       }
+      if (route.type === "O") return ospfRouteLine(route);
       // RIP
       return `R>* ${route.network} via ${route.nextHop} [${route.metric}]`;
     })
+  ].join("\n");
+}
+
+const ROUTE_CODES = "Codes: C - connected, S - static, R - RIP, O - OSPF, IA - OSPF inter area, E2 - OSPF external";
+
+// FRR's form: `O>* 10.0.3.0/24 [110/20] via 10.0.12.2, Ethernet2` — the
+// administrative distance, then the cost SPF chose by.
+function ospfRouteLine(route: RouteEntry): string {
+  const lead = route.ospfKind === "inter" ? "O IA>*" : route.ospfKind === "external" ? "O E2>*" : "O>*";
+  return `${lead} ${route.network} [110/${route.metric}] via ${route.nextHop}${route.interface ? `, ${route.interface}` : ""}`;
+}
+
+// FRR `show ip route ospf` — the OSPF entries installed in the routing table.
+export function showRouterRouteOspf(router: Device): string {
+  const table = currentRoutingTable(router).filter(r => r.type === "O");
+  if (!table.length) return `${ROUTE_CODES}\n\nNo OSPF routes.`;
+  return [ROUTE_CODES, "", ...table.map(ospfRouteLine)].join("\n");
+}
+
+const OSPF_OFF = "OSPF is not enabled on this router.";
+
+// FRR `show ip ospf` — the process: router id, areas, whether it is an ABR.
+export function showRouterOspf(router: Device): string {
+  runOspfConvergence();
+  const ospf = router.config?.ospf;
+  if (!ospf?.enabled) return OSPF_OFF;
+  const view = buildOspfTopology().routers.find(r => r.device === router);
+  if (!view) return OSPF_OFF;
+  const lines = [
+    ` OSPF Routing Process, Router ID: ${view.routerIdText}${ospf.routerId ? "" : " (the highest interface address)"}`,
+    ` Reference bandwidth: ${OSPF_REFERENCE_MBPS} Mbit/s (cost = reference / link bandwidth; ${ospfInterfaceCostNote})`,
+    isOspfAbr(view) ? " This router is an ABR (area border router): it joins the backbone to another area" : "",
+    view.isEdge ? " This router originates a default route (it is cabled to the internet)" : "",
+    ` Number of areas attached to this router: ${view.areas.length}`,
+  ].filter(Boolean);
+  for (const area of view.areas) {
+    const inArea = view.ifaces.filter(i => i.area === area && i.up);
+    lines.push(` Area ID: ${ospfAreaText(area)}${area === 0 ? " (Backbone)" : ""}`);
+    for (const i of inArea) {
+      lines.push(`   ${i.name}  ${i.ip}/${i.network.split("/")[1]}  cost ${i.cost}${i.passive ? "  passive" : ""}`);
+    }
+  }
+  const uncovered = view.ifaces.filter(i => i.area === null);
+  if (uncovered.length) lines.push(` Not running OSPF (no network statement covers them): ${uncovered.map(i => i.name).join(", ")}`);
+  lines.push(` Learned routes: ${ospf.learnedRoutes.length}`);
+  return lines.join("\n");
+}
+const ospfInterfaceCostNote = "a link with no bandwidth set costs 10; ip ospf cost overrides";
+
+// FRR `show ip ospf neighbor`, plus — below the table — why a router on the
+// same segment is NOT a neighbour. Real OSPF is silent there.
+export function showRouterOspfNeighbors(router: Device): string {
+  if (!router.config?.ospf?.enabled) return OSPF_OFF;
+  const topology = buildOspfTopology();
+  const rows = ospfNeighbours(router, topology);
+  const notes = ospfAdjacencyNotes(router, topology).map(n => `% ${n}`);
+  const header = `${"Neighbor ID".padEnd(16)}${"State".padEnd(16)}${"Address".padEnd(16)}${"Interface".padEnd(14)}Area`;
+  if (!rows.length) return [header, "--- No neighbours ---", ...notes].join("\n");
+  return [
+    header,
+    ...rows.map(r => `${r.routerId.padEnd(16)}${r.state.padEnd(16)}${r.address.padEnd(16)}${r.iface.padEnd(14)}${ospfAreaText(r.area)}`),
+    ...notes,
   ].join("\n");
 }
 
@@ -141,7 +206,7 @@ export function showRouterRipRoutes(router: Device): string {
 // FRR `show ip route rip` — RIP entries as installed in the main routing table.
 export function showRouterRouteRip(router: Device): string {
   const table = currentRoutingTable(router).filter((r) => r.type === "R");
-  if (!table.length) return "Codes: C - connected, S - static, R - RIP\n\nNo RIP routes.";
+  if (!table.length) return `${ROUTE_CODES}\n\nNo RIP routes.`;
   return [
     "Codes: C - connected, S - static, R - RIP",
     "",
@@ -161,6 +226,7 @@ export function showRouterRunningConfig(router: Device): string {
       if (iface.config.vlanTag != null) lines.push(` encapsulation dot1q ${iface.config.vlanTag}`);
       lines.push(iface.config.ipv4Address ? ` ip address ${iface.config.ipv4Address}/${prefixOf(iface.config)}` : " no ip address");
       if (iface.config.natRole) lines.push(` ip nat ${iface.config.natRole}`);
+      if (iface.config.ospfCost) lines.push(` ip ospf cost ${iface.config.ospfCost}`);
       lines.push(" exit", "!");
       return lines;
     }),
@@ -174,6 +240,14 @@ export function showRouterRunningConfig(router: Device): string {
       "router rip",
       ...(router.config.rip.networks || []).map((n: string) => ` network ${n}`),
       ...(router.config.rip.passiveInterfaces || []).map((n: string) => ` passive-interface ${n}`),
+      " exit",
+      "!"
+    ] : []),
+    ...(router.config?.ospf?.enabled ? [
+      "router ospf",
+      ...(router.config.ospf.routerId ? [` ospf router-id ${router.config.ospf.routerId}`] : []),
+      ...(router.config.ospf.networks || []).map((n) => ` network ${n.network} area ${n.area}`),
+      ...(router.config.ospf.passiveInterfaces || []).map((n) => ` passive-interface ${n}`),
       " exit",
       "!"
     ] : []),
@@ -229,8 +303,8 @@ export function clearRouterInterfaceIp(router: Device, peerId: string, vlanTag?:
 // current mode. The registry below is the single source for both. Commands the
 // existing handlers accept but that are missing here simply aren't abbreviated —
 // they still work when typed in full (expansion returns null → pass through).
-type RouterMode = "exec" | "privileged" | "config" | "interface" | "rip";
-const ALL_ROUTER_MODES: RouterMode[] = ["exec", "privileged", "config", "interface", "rip"];
+type RouterMode = "exec" | "privileged" | "config" | "interface" | "rip" | "ospf";
+const ALL_ROUTER_MODES: RouterMode[] = ["exec", "privileged", "config", "interface", "rip", "ospf"];
 // `min`: the fewest characters of the FIRST keyword that may abbreviate it
 // (default 1). `iptables` is a program, not a vtysh keyword, and it shares its
 // first two letters with every `ip …` command: with no minimum, `ip add
@@ -252,7 +326,10 @@ const ROUTER_COMMANDS: RouterCmdSpec[] = [
   { tokens: ["show", "running-config"], modes: ALL_ROUTER_MODES },
   { tokens: ["write", "memory"], modes: ["privileged"] },
   { tokens: ["clear", "ip", "rip", "database"], modes: ["privileged", "config", "rip"] },
-  { tokens: ["do"], args: true, modes: ["config", "interface", "rip"] },
+  { tokens: ["show", "ip", "route", "ospf"], modes: ALL_ROUTER_MODES },
+  { tokens: ["show", "ip", "ospf"], modes: ALL_ROUTER_MODES },
+  { tokens: ["show", "ip", "ospf", "neighbor"], modes: ALL_ROUTER_MODES },
+  { tokens: ["do"], args: true, modes: ["config", "interface", "rip", "ospf"] },
   { tokens: ["hostname"], args: true, modes: ["config"] },
   { tokens: ["interface"], args: true, modes: ["config"] },
   { tokens: ["ip", "address"], args: true, modes: ["interface"] },
@@ -273,12 +350,18 @@ const ROUTER_COMMANDS: RouterCmdSpec[] = [
   { tokens: ["no", "ip", "route"], args: true, modes: ["config"] },
   { tokens: ["router", "rip"], modes: ["config"] },
   { tokens: ["no", "router", "rip"], modes: ["config"] },
-  { tokens: ["network"], args: true, modes: ["rip"] },
-  { tokens: ["no", "network"], args: true, modes: ["rip"] },
-  { tokens: ["passive-interface"], args: true, modes: ["rip"] },
-  { tokens: ["no", "passive-interface"], args: true, modes: ["rip"] },
+  { tokens: ["router", "ospf"], modes: ["config"] },
+  { tokens: ["no", "router", "ospf"], modes: ["config"] },
+  { tokens: ["network"], args: true, modes: ["rip", "ospf"] },
+  { tokens: ["no", "network"], args: true, modes: ["rip", "ospf"] },
+  { tokens: ["passive-interface"], args: true, modes: ["rip", "ospf"] },
+  { tokens: ["no", "passive-interface"], args: true, modes: ["rip", "ospf"] },
+  { tokens: ["ospf", "router-id"], args: true, modes: ["ospf"] },
+  { tokens: ["no", "ospf", "router-id"], modes: ["ospf"] },
+  { tokens: ["ip", "ospf", "cost"], args: true, modes: ["interface"] },
+  { tokens: ["no", "ip", "ospf", "cost"], modes: ["interface"] },
   { tokens: ["exit"], modes: ALL_ROUTER_MODES },
-  { tokens: ["end"], modes: ["privileged", "config", "interface", "rip"] },
+  { tokens: ["end"], modes: ["privileged", "config", "interface", "rip", "ospf"] },
   { tokens: ["clear"], modes: ALL_ROUTER_MODES },
 ];
 
@@ -296,6 +379,12 @@ export function reconcileRouterSession(session: TerminalSession, router: Device)
     if (router.config?.rip?.enabled) return;
     session.mode = "config";
     terminalLineFor(session, "muted", `% RIP is no longer enabled on ${router.name} — back in configuration mode (router rip to re-enter).`);
+    return;
+  }
+  if (session.mode === "ospf") {
+    if (router.config?.ospf?.enabled) return;
+    session.mode = "config";
+    terminalLineFor(session, "muted", `% OSPF is no longer enabled on ${router.name} — back in configuration mode (router ospf to re-enter).`);
     return;
   }
   if (session.mode !== "interface") return;
@@ -397,7 +486,7 @@ const notCabledNote = (name: string) => `% ${name} is not cabled — it stays do
 
 function routerMode(): RouterMode {
   const m = state.terminal.mode;
-  return (m === "privileged" || m === "config" || m === "interface" || m === "rip") ? m : "exec";
+  return (m === "privileged" || m === "config" || m === "interface" || m === "rip" || m === "ospf") ? m : "exec";
 }
 
 function routerCmdMatches(tokens: string[], spec: RouterCmdSpec): boolean {
@@ -597,6 +686,7 @@ export function runRouterTerminalCommand(router: Device, rawCommand: string): vo
   if (routerSessionCommand(lower)) return;
   if (routerShowCommand(router, lower)) return;
   if (routerInterfaceCommand(router, command, lower)) return;
+  if (routerOspfCommand(router, command, lower)) return;
   if (routerRipCommand(router, command, lower)) return;
   if (routerStaticRouteCommand(router, command)) return;
   terminalLine("error", `% Unknown command: ${command}`);
@@ -613,7 +703,7 @@ function routerSessionCommand(lower: string): boolean {
     if (state.terminal.mode === "interface") {
       state.terminal.mode = "config";
       clearInterfaceTarget(state.terminal);
-    } else if (state.terminal.mode === "rip") {
+    } else if (state.terminal.mode === "rip" || state.terminal.mode === "ospf") {
       state.terminal.mode = "config";
     } else if (state.terminal.mode === "config") {
       state.terminal.mode = "privileged";
@@ -702,6 +792,18 @@ function routerShowCommand(router: Device, lower: string): boolean {
   }
   if (lower === "show ip route rip") {
     terminalLine("", showRouterRouteRip(router));
+    return true;
+  }
+  if (lower === "show ip route ospf") {
+    terminalLine("", showRouterRouteOspf(router));
+    return true;
+  }
+  if (lower === "show ip ospf neighbor" || lower === "show ip ospf neighbour") {
+    terminalLine("", showRouterOspfNeighbors(router));
+    return true;
+  }
+  if (lower === "show ip ospf") {
+    terminalLine("", showRouterOspf(router));
     return true;
   }
   if (lower === "show ip rip status") {
@@ -934,6 +1036,139 @@ function routerInterfaceCommand(router: Device, command: string, lower: string):
     sync().syncPanel();
     sync().render();
     terminalLine("", "Encapsulation removed.");
+    return true;
+  }
+  return false;
+}
+
+// Handles `router ospf` / `no router ospf`, the OSPF sub-mode commands
+// (network … area …, passive-interface, ospf router-id) and the interface-mode
+// `ip ospf cost`. Runs before routerRipCommand: `network` and
+// `passive-interface` are spelt the same in both protocols, and the mode says
+// which is meant. Returns true if the command matched.
+function routerOspfCommand(router: Device, command: string, lower: string): boolean {
+  const mode = state.terminal.mode;
+  if (lower === "router ospf") {
+    if (mode !== "config") { terminalLine("error", "% Configuration mode required."); return true; }
+    if (!router.config?.ospf?.enabled) {
+      pushUndo();
+      router.config = router.config || {};
+      router.config.ospf = { ...normaliseOspfConfig(router.config.ospf), enabled: true };
+      sync().syncPanel();
+    }
+    state.terminal.mode = "ospf";
+    return true;
+  }
+  if (lower === "no router ospf") {
+    if (mode !== "config") { terminalLine("error", "% Configuration mode required."); return true; }
+    if (!router.config?.ospf?.enabled) { terminalLine("", "OSPF is not enabled on this router."); return true; }
+    pushUndo();
+    delete router.config.ospf;
+    sync().syncPanel();
+    terminalLine("", "OSPF routing disabled. Learned routes cleared.");
+    return true;
+  }
+  const costMatch = lower.match(/^(no\s+)?ip\s+ospf\s+cost(?:\s+(\S+))?$/);
+  if (costMatch) {
+    if (!inInterfaceMode()) { terminalLine("error", "% Interface mode required."); return true; }
+    const iface = sessionInterfaceEntry(router);
+    if (costMatch[1]) {
+      if (iface.ospfCost === undefined) { terminalLine("", "No OSPF cost is set on this interface — it already follows the link bandwidth."); return true; }
+      pushUndo();
+      delete iface.ospfCost;
+      terminalLine("", "OSPF cost cleared — the interface follows the link bandwidth again.");
+    } else {
+      const cost = Number(costMatch[2]);
+      if (!isOspfCost(cost)) { terminalLine("error", "% Usage: ip ospf cost <1-65535>"); return true; }
+      if (iface.ospfCost === cost) { terminalLine("", `The OSPF cost is already ${cost}.`); return true; }
+      pushUndo();
+      iface.ospfCost = cost;
+      terminalLine("", `OSPF cost set to ${cost}.`);
+    }
+    sync().syncPanel();
+    return true;
+  }
+  if (mode !== "ospf") {
+    if (/^(no\s+)?ospf\s+router-id\b/.test(lower) || /^(no\s+)?network\s+\S+\s+area\b/.test(lower)) {
+      terminalLine("error", "% Enter router ospf mode first.");
+      return true;
+    }
+    return false;
+  }
+  const ospf = router.config.ospf!;   // reconcileRouterSession guarantees it in ospf mode
+  const ridMatch = lower.match(/^(no\s+)?ospf\s+router-id(?:\s+(\S+))?$/);
+  if (ridMatch) {
+    if (ridMatch[1]) {
+      if (!ospf.routerId) { terminalLine("", "No router id is set — it already follows the highest interface address."); return true; }
+      pushUndo();
+      delete ospf.routerId;
+      terminalLine("", "Router id cleared — it follows the highest interface address again.");
+    } else {
+      const id = ridMatch[2] ?? "";
+      if (!isValidIpv4(id)) { terminalLine("error", "% Usage: ospf router-id A.B.C.D"); return true; }
+      if (ospf.routerId === id) { terminalLine("", `The router id is already ${id}.`); return true; }
+      pushUndo();
+      ospf.routerId = id;
+      terminalLine("", `Router id set to ${id}.`);
+    }
+    sync().syncPanel();
+    return true;
+  }
+  const netMatch = command.match(/^(no\s+)?network\s+(.*)$/i);
+  if (netMatch) {
+    const parts = netMatch[2].trim().split(/\s+/);
+    const parsed = parseIpv4Token(parts[0] ?? "");
+    const area = parts.length === 3 && parts[1].toLowerCase() === "area" ? parseOspfArea(parts[2]) : null;
+    if (!parsed || parsed.prefixLength === null || area === null) {
+      terminalLine("error", "% Usage: network A.B.C.D/M area <id>   (for example: network 10.0.12.0/24 area 0)");
+      return true;
+    }
+    const network = networkOf(parsed.address, parsed.prefixLength);
+    const existing = ospf.networks.find(n => n.network === network);
+    if (netMatch[1]) {
+      if (!existing || existing.area !== area) {
+        terminalLine("error", `% ${network} area ${area} is not an OSPF network on this router.`);
+        return true;
+      }
+      pushUndo();
+      ospf.networks = ospf.networks.filter(n => n !== existing);
+      terminalLine("", `Removed network ${network} from OSPF.`);
+    } else {
+      if (existing?.area === area) { terminalLine("", `${network} is already in area ${area}.`); return true; }
+      pushUndo();
+      if (existing) {
+        const was = existing.area;
+        existing.area = area;
+        terminalLine("", `Moved network ${network} from area ${was} to area ${area}.`);
+      } else {
+        ospf.networks.push({ network, area });
+        terminalLine("", `Added network ${network} to OSPF area ${area}.`);
+      }
+    }
+    sync().syncPanel();
+    return true;
+  }
+  const passiveMatch = command.match(/^(no\s+)?passive-interface\s+(\S+)$/i);
+  if (passiveMatch) {
+    const typed = passiveMatch[2];
+    const name = routerInterfaceByName(router, typed)?.name
+      ?? ospf.passiveInterfaces.find(n => n.toLowerCase() === typed.toLowerCase());
+    if (passiveMatch[1]) {
+      if (!name || !ospf.passiveInterfaces.includes(name)) {
+        terminalLine("error", `% ${name ?? typed} is not a passive interface on this router.`);
+        return true;
+      }
+      pushUndo();
+      ospf.passiveInterfaces = ospf.passiveInterfaces.filter(n => n !== name);
+      terminalLine("", `Removed ${name} from passive interfaces.`);
+    } else {
+      if (!name || !routerInterfaceByName(router, typed)) { terminalLine("error", `% Unknown interface ${typed}`); return true; }
+      if (ospf.passiveInterfaces.includes(name)) { terminalLine("", `${name} is already passive.`); return true; }
+      pushUndo();
+      ospf.passiveInterfaces.push(name);
+      terminalLine("", `Set ${name} as passive (its network is still advertised, but no OSPF neighbour forms on it).`);
+    }
+    sync().syncPanel();
     return true;
   }
   return false;

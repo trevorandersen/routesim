@@ -178,6 +178,47 @@ const ripConvergence: Scenario = {
   ],
 };
 
+// A triangle whose direct R1—R3 link is slow (2 Mbit/s): once OSPF runs, the
+// traffic between the LANs goes the long way round, through R2, because OSPF
+// adds up cost where RIP would count hops.
+const ospfSingleArea: Scenario = {
+  id: "ospf-single-area",
+  name: "OSPF: link-state routing",
+  objective: "Three routers in a triangle, no routes between the end LANs. Enable OSPF on R1, R2 and R3 (router ospf, then a network statement in area 0 for each connected network) so PC-A and PC-C can reach each other. The direct R1-R3 link is slow (2 Mbit/s): afterwards, show ip route on R1 shows which way OSPF sends the traffic, and show ip ospf neighbor who it learned the map from.",
+  topology: {
+    version: 1,
+    devices: [
+      { id: "os-r1", type: "router", name: "R1", x: -300, y: 120, config: { ethernetPorts: 2, serialPorts: 2, interfaces: [
+        { peerId: "os-a", type: "ethernet", ipv4Address: "192.168.1.1" },
+        { peerId: "os-r2", type: "serial", ipv4Address: "10.0.12.1" },
+        { peerId: "os-r3", type: "serial", ipv4Address: "10.0.13.1" },
+      ] } },
+      { id: "os-r2", type: "router", name: "R2", x: 0, y: -160, config: { ethernetPorts: 2, serialPorts: 2, interfaces: [
+        { peerId: "os-r1", type: "serial", ipv4Address: "10.0.12.2" },
+        { peerId: "os-r3", type: "serial", ipv4Address: "10.0.23.2" },
+      ] } },
+      { id: "os-r3", type: "router", name: "R3", x: 300, y: 120, config: { ethernetPorts: 2, serialPorts: 2, interfaces: [
+        { peerId: "os-r2", type: "serial", ipv4Address: "10.0.23.3" },
+        { peerId: "os-r1", type: "serial", ipv4Address: "10.0.13.3" },
+        { peerId: "os-c", type: "ethernet", ipv4Address: "192.168.3.1" },
+      ] } },
+      { id: "os-a", type: "computer", name: "PC-A", x: -560, y: 120, config: { ipv4Address: "192.168.1.10", gatewayIpv4Address: "192.168.1.1", macAddress: "02:00:00:00:1E:0A", arpTable: [] } },
+      { id: "os-c", type: "computer", name: "PC-C", x: 560, y: 120, config: { ipv4Address: "192.168.3.10", gatewayIpv4Address: "192.168.3.1", macAddress: "02:00:00:00:1E:0C", arpTable: [] } },
+    ],
+    links: [
+      { from: "os-a", to: "os-r1" },
+      { from: "os-r1", to: "os-r2", bandwidth: 100 },
+      { from: "os-r2", to: "os-r3", bandwidth: 100 },
+      { from: "os-r1", to: "os-r3", bandwidth: 2 },
+      { from: "os-r3", to: "os-c" },
+    ],
+  },
+  checks: [
+    { kind: "ping", from: "PC-A", to: "PC-C", label: "PC-A can reach PC-C" },
+    { kind: "ping", from: "PC-C", to: "PC-A", label: "PC-C can reach PC-A" },
+  ],
+};
+
 const firewallGuard: Scenario = {
   id: "firewall-guard",
   name: "Firewall: allow SSH, block Telnet",
@@ -777,6 +818,7 @@ export const CURRICULUM: Scenario[] = [
   staticRoutes,
   dhcpService,
   ripConvergence,
+  ospfSingleArea,
   firewallGuard,
   troubleshootGateway,
   troubleshootVlan,
@@ -809,7 +851,7 @@ export const CURRICULUM: Scenario[] = [
 export const SCENARIO_GROUPS: { label: string; ids: string[] }[] = [
   { label: "Getting started", ids: ["connect-lan"] },
   { label: "Switching & VLANs", ids: ["vlan-segmentation", "router-on-a-stick", "spanning-tree"] },
-  { label: "Routing", ids: ["static-routes", "rip-convergence", "nat-gateway", "port-forward", "across-the-internet"] },
+  { label: "Routing", ids: ["static-routes", "rip-convergence", "ospf-single-area", "nat-gateway", "port-forward", "across-the-internet"] },
   { label: "Services (DHCP, DNS & HTTP)", ids: ["dhcp-service", "dns-service", "server-dhcp", "web-service"] },
   { label: "Wireless", ids: ["wifi-join", "wifi-dhcp"] },
   { label: "Security", ids: ["firewall-guard", "harden-gateway", "stateful-firewall", "port-auth-8021x", "macsec-link", "secure-access", "ids-monitor", "red-team-scan"] },

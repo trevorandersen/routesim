@@ -95,6 +95,13 @@ export function buildConfigPayload(): SerialisedTopology {
           // RIP: only the configuration round-trips — learnedRoutes are derived
           // state, cleared and recomputed at each convergence (like STP's ports).
           ...(config?.rip?.enabled ? { rip: { enabled: true, networks: config.rip.networks || [], passiveInterfaces: config.rip.passiveInterfaces || [] } } : {}),
+          // OSPF: likewise only the configuration (ospf.ts recomputes the routes).
+          ...(config?.ospf?.enabled ? { ospf: {
+            enabled: true,
+            ...(config.ospf.routerId ? { routerId: config.ospf.routerId } : {}),
+            networks: (config.ospf.networks || []).map(n => ({ network: n.network, area: n.area })),
+            passiveInterfaces: config.ospf.passiveInterfaces || [],
+          } } : {}),
           ...(config?.rules?.length ? { rules: normaliseFirewallRules(config.rules) } : {}),
           ...(config?.policy && Object.keys(config.policy).length ? { policy: config.policy } : {}),
           ...(config?.ruleLang === "nftables" ? { ruleLang: "nftables" } : {}),

@@ -65,6 +65,7 @@ export const SCENARIO_NEEDS: Record<string, Need> = {
   "connect-lan": BASIC,
   "static-routes": BASIC,
   "rip-convergence": BASIC,
+  "ospf-single-area": BASIC,
   "dhcp-service": BASIC,
   "troubleshoot-gateway": BASIC,
   "troubleshoot-static-route": BASIC,

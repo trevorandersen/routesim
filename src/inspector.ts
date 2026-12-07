@@ -40,6 +40,8 @@ export function syncOptionControls(): void {
   dom.optSilentStp.checked = state.options.silentStp;
   dom.optInstantDns.checked = state.options.instantDns;
   dom.optAutosave.checked = state.options.autosave;
+  dom.optLevel.value = state.level;
+  dom.optSecurity.checked = state.options.securityTrack;
 }
 
 // The address-source pill shown beside a host's IP field: how the current

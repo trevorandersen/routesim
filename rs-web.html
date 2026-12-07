@@ -2450,7 +2450,11 @@
       cursor: pointer;
     }
     .settings-row:hover { background: var(--panel-soft); }
+    /* A tool the learner level does not offer (ui.ts applyLevel): these classes set
+       their own display, which would otherwise beat the hidden attribute. */
+    [data-tool][hidden], .tool-split[hidden], .tool-caret[hidden] { display: none !important; }
     .settings-row input[type="checkbox"] { flex: none; }
+    .settings-row select { flex: none; font: inherit; font-size: 13px; color: var(--fg); background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 3px 6px; }
     .settings-row-text { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
     .settings-row-title { font-size: 13px; color: var(--fg); }
 
@@ -2879,6 +2883,27 @@
       </button>
     </div>
     <div class="settings-pane-body">
+      <section class="settings-section">
+        <h3 class="settings-section-title">Learner level<button type="button" class="settings-info" aria-label="Scopes the tool to what a class has reached: which device tools the ribbon offers and which scenarios are listed. It never stops a network working — a loaded network with a device above the level still runs.">i</button></h3>
+        <label class="settings-row settings-row-select">
+          <span class="settings-row-text">
+            <span class="settings-row-title">Networking</span>
+          </span>
+          <select id="optLevel" aria-label="Networking level">
+            <option value="basic">Basic</option>
+            <option value="intermediate">Intermediate</option>
+            <option value="advanced">Advanced</option>
+          </select>
+          <button type="button" class="settings-info" aria-label="Basic: switching, addressing, static routes and internal routing protocols. Intermediate adds VLANs, spanning tree, NAT, WiFi and running the services. Advanced adds external routing across the internet. Each level includes the ones before it.">i</button>
+        </label>
+        <label class="settings-row">
+          <input id="optSecurity" type="checkbox">
+          <span class="settings-row-text">
+            <span class="settings-row-title">Cybersecurity track</span>
+          </span>
+          <button type="button" class="settings-info" aria-label="Offer the security tools and scenarios — firewall, 802.1X, MACsec, the IDS, the Kali PC and the Red Team actor — alongside the networking level. Off hides them.">i</button>
+        </label>
+      </section>
       <section class="settings-section">
         <h3 class="settings-section-title">Network boot<button type="button" class="settings-info" aria-label="How unconfigured hosts behave when the simulation starts. Both are off by default, so addressing stays explicit until you opt in.">i</button></h3>
         <label class="settings-row">
@@ -4087,6 +4112,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       networkPanelOpen: false,
       autoDhcp: false,
       apipaFallback: false,
+      securityTrack: true,
       silentArp: false,
       silentDhcp: false,
       silentDns: false,
@@ -4174,6 +4200,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     pan: { x: 0, y: 0 },
     scale: 1,
     theme: DEFAULT_THEME,
+    level: "advanced",
     inspectorWidth: 320,
     inspectorResize: null,
     terminal: {
@@ -4775,6 +4802,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     optSilentStp: document.getElementById("optSilentStp"),
     optInstantDns: document.getElementById("optInstantDns"),
     optAutosave: document.getElementById("optAutosave"),
+    optLevel: document.getElementById("optLevel"),
+    optSecurity: document.getElementById("optSecurity"),
     detailsPanel: document.getElementById("detailsPanel"),
     deviceList: document.getElementById("deviceList"),
     zoomLevel: document.getElementById("zoomLevel"),
@@ -15017,6 +15046,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     dom.optSilentStp.checked = state.options.silentStp;
     dom.optInstantDns.checked = state.options.instantDns;
     dom.optAutosave.checked = state.options.autosave;
+    dom.optLevel.value = state.level;
+    dom.optSecurity.checked = state.options.securityTrack;
   }
   function ipSourceInfo(config) {
     if (!config?.ipv4Address) return { cls: "none", text: "unassigned" };
@@ -16698,6 +16729,14 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   ];
   var SETTING_GROUPS = [
     {
+      title: "Learner level",
+      blurb: "Scopes the tool to what a class has reached: which device tools the ribbon offers and which scenarios are listed. It never stops a network working \u2014 a loaded network with a device above the level still runs, and the console can still add anything.",
+      items: [
+        { id: "optLevel", title: "Networking level", body: "Basic covers switching, addressing, static routes and internal routing protocols. Intermediate adds VLANs and trunks, spanning tree, NAT, WiFi and running the DNS, DHCP and web services. Advanced adds external routing across the internet cloud. Each level includes the ones before it; Advanced, the default, offers everything." },
+        { id: "optSecurity", title: "Cybersecurity track", body: "Offers the security tools and scenarios \u2014 the firewall, 802.1X, MACsec, the IDS, the Kali PC and the Red Team actor \u2014 alongside whichever networking level is chosen. On by default; turn it off for a class that has not reached them." }
+      ]
+    },
+    {
       title: "Network boot",
       blurb: "How unconfigured hosts behave when the simulation starts. Both are off by default, so addressing stays explicit until you opt in.",
       items: [
@@ -17970,6 +18009,97 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     return null;
   }
 
+  // src/levels.ts
+  var LEVELS = [
+    { id: "basic", label: "Basic", covers: "switching, addressing, static routes and internal routing protocols" },
+    { id: "intermediate", label: "Intermediate", covers: "adds VLANs, spanning tree, NAT, WiFi and running the services" },
+    { id: "advanced", label: "Advanced", covers: "adds external routing across the internet" }
+  ];
+  var DEFAULT_LEVEL = "advanced";
+  var RANK = { basic: 0, intermediate: 1, advanced: 2 };
+  function isNetworkLevel(value) {
+    return value in RANK;
+  }
+  var BASIC = { level: "basic" };
+  var TOOL_NEEDS = {
+    laptop: { level: "intermediate" },
+    // WiFi
+    "access-point": { level: "intermediate" },
+    "managed-switch": { level: "intermediate" },
+    // VLANs, spanning tree, SPAN
+    "dns-server": { level: "intermediate" },
+    // running the services
+    "dhcp-server": { level: "intermediate" },
+    "web-server": { level: "intermediate" },
+    "border-router": { level: "intermediate" },
+    // the natural home for NAT
+    internet: { level: "advanced" },
+    // multi-site, external routing
+    firewall: { level: "basic", security: true },
+    kali: { level: "basic", security: true },
+    attacker: { level: "basic", security: true },
+    "radius-server": { level: "intermediate", security: true },
+    // 802.1X needs a managed switch
+    ids: { level: "intermediate", security: true }
+    // fed by a managed switch's SPAN port
+  };
+  var SCENARIO_NEEDS = {
+    "connect-lan": BASIC,
+    "static-routes": BASIC,
+    "rip-convergence": BASIC,
+    "dhcp-service": BASIC,
+    "troubleshoot-gateway": BASIC,
+    "troubleshoot-static-route": BASIC,
+    "vlan-segmentation": { level: "intermediate" },
+    "router-on-a-stick": { level: "intermediate" },
+    "spanning-tree": { level: "intermediate" },
+    "troubleshoot-vlan": { level: "intermediate" },
+    "nat-gateway": { level: "intermediate" },
+    "port-forward": { level: "intermediate" },
+    "dns-service": { level: "intermediate" },
+    "troubleshoot-dns": { level: "intermediate" },
+    "server-dhcp": { level: "intermediate" },
+    "web-service": { level: "intermediate" },
+    "wifi-join": { level: "intermediate" },
+    "troubleshoot-wifi": { level: "intermediate" },
+    "wifi-dhcp": { level: "intermediate" },
+    "across-the-internet": { level: "advanced" },
+    "firewall-guard": { level: "basic", security: true },
+    "troubleshoot-firewall": { level: "basic", security: true },
+    "harden-gateway": { level: "basic", security: true },
+    "stateful-firewall": { level: "basic", security: true },
+    "port-auth-8021x": { level: "intermediate", security: true },
+    "macsec-link": { level: "intermediate", security: true },
+    "secure-access": { level: "intermediate", security: true },
+    "ids-monitor": { level: "intermediate", security: true },
+    "red-team-scan": { level: "intermediate", security: true }
+  };
+  function needMet(need, level, securityTrack) {
+    return RANK[level] >= RANK[need.level] && (!need.security || securityTrack);
+  }
+  function toolNeed(tool) {
+    return TOOL_NEEDS[tool] ?? BASIC;
+  }
+  function toolAvailable(tool) {
+    return needMet(toolNeed(tool), state.level, state.options.securityTrack);
+  }
+  function scenarioAvailable(id) {
+    const need = SCENARIO_NEEDS[id];
+    return !need || needMet(need, state.level, state.options.securityTrack);
+  }
+  var labelOf = (level) => LEVELS.find((l) => l.id === level).label;
+  function toolBlockReason(tool, toolLabel) {
+    if (toolAvailable(tool)) return null;
+    const need = toolNeed(tool);
+    const missing2 = [];
+    if (RANK[state.level] < RANK[need.level]) missing2.push(`the ${labelOf(need.level)} networking level`);
+    if (need.security && !state.options.securityTrack) missing2.push("the cybersecurity track");
+    return `${toolLabel} needs ${missing2.join(" and ")} \u2014 change the learner level in Settings.`;
+  }
+  function describeLevel() {
+    return `Learner level: ${labelOf(state.level)} networking, cybersecurity track ${state.options.securityTrack ? "on" : "off"}.`;
+  }
+
   // src/ribbon.ts
   function setupRibbon() {
     const tabs = Array.from(document.querySelectorAll(".ribbon-tab"));
@@ -17983,7 +18113,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   }
   var RIGHT_CHEVRON = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6l-6 6"></path></svg>`;
   function renderScenarioOptions() {
-    const byId = new Map(SCENARIOS.map((s) => [s.id, s]));
+    const offered = SCENARIOS.filter((s) => scenarioAvailable(s.id));
+    const byId = new Map(offered.map((s) => [s.id, s]));
     const placed = /* @__PURE__ */ new Set();
     const groupBlock = (label, scenarios) => scenarios.length ? `<button class="scenario-group" type="button" aria-haspopup="true" aria-expanded="false"><span>${escapeHtml(label)}</span>${RIGHT_CHEVRON}</button><div class="scenario-submenu" hidden>${scenarios.map(
       (s) => `<button class="scenario-item" type="button" data-id="${escapeHtml(s.id)}">${escapeHtml(s.name)}</button>`
@@ -17993,7 +18124,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       scenarios.forEach((s) => placed.add(s.id));
       return groupBlock(g.label, scenarios);
     }).join("");
-    const leftovers = SCENARIOS.filter((s) => !placed.has(s.id));
+    const leftovers = offered.filter((s) => !placed.has(s.id));
     const extraGroups = /* @__PURE__ */ new Map();
     for (const s of leftovers) {
       const label = s.group || "Other";
@@ -18103,6 +18234,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     { param: "macs", key: "showMacAddresses", def: true },
     { param: "autodhcp", key: "autoDhcp", def: false },
     { param: "apipa", key: "apipaFallback", def: false },
+    { param: "security", key: "securityTrack", def: true },
     { param: "silentarp", key: "silentArp", def: false },
     { param: "silentdhcp", key: "silentDhcp", def: false },
     { param: "silentdns", key: "silentDns", def: false },
@@ -18155,6 +18287,14 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
         }
         out.theme = id;
         out.applied.push(key);
+      } else if (key === "level") {
+        const v = value.trim().toLowerCase();
+        if (!isNetworkLevel(v)) {
+          out.ignored.push(rawKey);
+          continue;
+        }
+        out.level = v;
+        out.applied.push(key);
       } else if (key === "speed") {
         const n = Number(value);
         if (!Number.isFinite(n)) {
@@ -18174,6 +18314,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     for (const { param, key, def, parseOnly } of BOOL_PARAMS) {
       if (!parseOnly && state.options[key] !== def) params.set(param, state.options[key] ? "1" : "0");
     }
+    if (state.level !== DEFAULT_LEVEL) params.set("level", state.level);
     if (state.theme !== DEFAULT_THEME) params.set("theme", state.theme);
     if (state.simulation.speed !== SPEED_DEFAULT) params.set("speed", String(state.simulation.speed));
     return params.toString();
@@ -18433,6 +18574,40 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       face.dataset.tool = tool;
     }
   }
+  function applyLevel() {
+    document.querySelectorAll(".tool-split").forEach((split) => {
+      const items = [...split.querySelectorAll(".tool-menu-item")];
+      const offered = items.filter((i) => toolAvailable(i.dataset.tool ?? ""));
+      items.forEach((i) => {
+        i.hidden = !offered.includes(i);
+      });
+      split.hidden = offered.length === 0;
+      const caret = split.querySelector(".tool-caret");
+      if (caret) caret.hidden = offered.length < 2;
+      const face = split.querySelector(".tool-face");
+      if (face && offered.length && !toolAvailable(face.dataset.tool ?? "")) syncToolGroups(offered[0].dataset.tool);
+    });
+    document.querySelectorAll("[data-tool]").forEach((button) => {
+      if (!button.closest?.(".tool-split")) button.hidden = !toolAvailable(button.dataset.tool ?? "");
+    });
+    renderScenarioOptions();
+    if (!toolAvailable(state.tool)) setTool("select");
+  }
+  function setLearnerLevel(change) {
+    if (change.level) state.level = change.level;
+    if (change.securityTrack !== void 0) state.options.securityTrack = change.securityTrack;
+    applyLevel();
+    sync().syncOptionControls();
+    dom.modeLabel.textContent = describeLevel();
+  }
+  function armTool(tool) {
+    const reason = toolBlockReason(tool, toolCopy[tool]?.[0].replace(/^Add /, "The ") ?? tool);
+    if (reason) {
+      dom.modeLabel.textContent = reason;
+      return;
+    }
+    setTool(tool);
+  }
   function closeToolMenus() {
     document.querySelectorAll(".tool-menu").forEach((m) => {
       m.hidden = true;
@@ -18679,15 +18854,15 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     }
     if (event.key === "Delete" || event.key === "Backspace") deleteSelection();
     if (event.key.toLowerCase() === "v") setTool("select");
-    if (event.key.toLowerCase() === "c") setTool("computer");
-    if (event.key.toLowerCase() === "e") setTool("server");
-    if (event.key.toLowerCase() === "s") setTool("switch");
-    if (event.key.toLowerCase() === "r") setTool("router");
-    if (event.key.toLowerCase() === "f") setTool("firewall");
-    if (event.key.toLowerCase() === "i") setTool("ids");
-    if (event.key.toLowerCase() === "a") setTool("attacker");
-    if (event.key.toLowerCase() === "k") setTool("kali");
-    if (event.key.toLowerCase() === "h") setTool("hub");
+    if (event.key.toLowerCase() === "c") armTool("computer");
+    if (event.key.toLowerCase() === "e") armTool("server");
+    if (event.key.toLowerCase() === "s") armTool("switch");
+    if (event.key.toLowerCase() === "r") armTool("router");
+    if (event.key.toLowerCase() === "f") armTool("firewall");
+    if (event.key.toLowerCase() === "i") armTool("ids");
+    if (event.key.toLowerCase() === "a") armTool("attacker");
+    if (event.key.toLowerCase() === "k") armTool("kali");
+    if (event.key.toLowerCase() === "h") armTool("hub");
     if (event.key.toLowerCase() === "l") setTool("connect");
     if (event.key.toLowerCase() === "w") setTool("configure");
   }
@@ -19121,6 +19296,10 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     bindOptionToggle(dom.optSilentWifi, "silentWifi");
     bindOptionToggle(dom.optSilentStp, "silentStp");
     bindOptionToggle(dom.optInstantDns, "instantDns");
+    dom.optLevel.addEventListener("change", () => {
+      if (isNetworkLevel(dom.optLevel.value)) setLearnerLevel({ level: dom.optLevel.value });
+    });
+    dom.optSecurity.addEventListener("change", () => setLearnerLevel({ securityTrack: dom.optSecurity.checked }));
     window.addEventListener("resize", resizeCanvas);
     dom.simPlayPause.addEventListener("click", handleSimPlayPause);
     dom.simStep.addEventListener("click", stepOnce);
@@ -20421,6 +20600,20 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     setTool(tool);
     return ok(`Tool: ${tool}.`);
   }
+  function cmdLevel(args) {
+    const words = args.map((a) => a.toLowerCase());
+    if (!words.length) return ok(describeLevel());
+    const usage = `level: expected ${LEVELS.map((l) => l.id).join("|")} and/or security on|off.`;
+    const change = {};
+    for (let i = 0; i < words.length; i++) {
+      const word = words[i];
+      if (isNetworkLevel(word)) change.level = word;
+      else if (word === "security" && (words[i + 1] === "on" || words[i + 1] === "off")) change.securityTrack = words[++i] === "on";
+      else return err(usage);
+    }
+    setLearnerLevel(change);
+    return ok(describeLevel());
+  }
   function cmdTheme(args) {
     const raw = (args[0] || "").toLowerCase();
     const theme = raw === "light" ? "warm-light" : raw;
@@ -20626,6 +20819,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     select: cmdSelect,
     tool: cmdTool,
     theme: cmdTheme,
+    level: cmdLevel,
     zoom: cmdZoom,
     fit: cmdFit,
     scenario: cmdScenario,
@@ -20699,6 +20893,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     select: "select <device>",
     tool: "tool <name>",
     theme: "theme warm-light|dark|blueprint",
+    level: "level [basic|intermediate|advanced] [security on|off] (learner level: which tools and scenarios are offered; no argument shows it)",
     zoom: "zoom <scale>",
     fit: "fit to view",
     scenario: "scenario list | load <id> | goal | check",
@@ -21492,6 +21687,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     const urlSettings = parseSettingsFromUrl(window.location.search);
     Object.assign(state.options, urlSettings.options);
     if (urlSettings.speed != null) state.simulation.speed = urlSettings.speed;
+    if (urlSettings.level) state.level = urlSettings.level;
     resizeCanvas();
     setInspectorWidth(state.inspectorWidth);
     state.pan = { x: dom.canvas.getBoundingClientRect().width / 2, y: dom.canvas.getBoundingClientRect().height / 2 };
@@ -21508,6 +21704,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     const restored = restoreAutosave({ keepInstantDns: urlSettings.options.instantDns !== void 0 });
     syncOptionControls();
     startAutosave();
+    applyLevel();
     syncPanel();
     render();
     if (urlSettings.ignored.length) {

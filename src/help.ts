@@ -57,6 +57,14 @@ export const DEVICE_DOCS: DeviceDoc[] = [
 // pane.
 export const SETTING_GROUPS: SettingGroup[] = [
   {
+    title: "Learner level",
+    blurb: "Scopes the tool to what a class has reached: which device tools the ribbon offers and which scenarios are listed. It never stops a network working — a loaded network with a device above the level still runs, and the console can still add anything.",
+    items: [
+      { id: "optLevel", title: "Networking level", body: "Basic covers switching, addressing, static routes and internal routing protocols. Intermediate adds VLANs and trunks, spanning tree, NAT, WiFi and running the DNS, DHCP and web services. Advanced adds external routing across the internet cloud. Each level includes the ones before it; Advanced, the default, offers everything." },
+      { id: "optSecurity", title: "Cybersecurity track", body: "Offers the security tools and scenarios — the firewall, 802.1X, MACsec, the IDS, the Kali PC and the Red Team actor — alongside whichever networking level is chosen. On by default; turn it off for a class that has not reached them." },
+    ],
+  },
+  {
     title: "Network boot",
     blurb: "How unconfigured hosts behave when the simulation starts. Both are off by default, so addressing stays explicit until you opt in.",
     items: [

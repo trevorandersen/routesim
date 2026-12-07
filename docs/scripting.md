@@ -46,6 +46,8 @@ rs-web.html?names=0&ips=1&macs=0&autodhcp=on&apipa=1&theme=dark&speed=400
 | `silentwifi` | Silent WiFi association (instant join) | (boolean) |
 | `instantdns` | Instant DNS (resolve device names to IPs without a DNS query; default on) | (boolean) |
 | `autosave` | Autosave for **this visit only**: `0` neither restores nor saves and leaves the stored session alone. Read from a URL, never written into one. | (boolean) |
+| `level` | Learner level (networking): which device tools and scenarios are offered | `basic`, `intermediate`, `advanced` (default) |
+| `security` | Cybersecurity track (the security tools and scenarios; default on) | (boolean) |
 | `theme` | Colour theme | `warm-light` (or `light`), `dark`, `blueprint` |
 | `speed` | Animation ms/hop | a number, clamped to 200–3000 |
 
@@ -169,6 +171,8 @@ Each scenario's worked answer is a runnable script in [`scenario-solutions/`](..
 
 ### View
 `select <ref>` · `tool <name>` · `theme <warm-light\|dark\|blueprint>` · `zoom <scale>` · `fit` · `help [command]`
+
+`level` prints the learner level; `level <basic\|intermediate\|advanced> [security <on\|off>]` sets the networking level (and optionally the cybersecurity track); `level security <on\|off>` sets the track alone. The level only decides what the ribbon and the scenario chooser offer — every command here works at every level.
 
 ## Examples
 

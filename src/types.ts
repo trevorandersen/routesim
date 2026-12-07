@@ -75,6 +75,9 @@ export interface LogFilter {
   expr: string;
 }
 
+// The networking learner level (see levels.ts): cumulative.
+export type NetworkLevel = "basic" | "intermediate" | "advanced";
+
 export interface DisplayOptions {
   showDeviceNames: boolean;
   showIpAddresses: boolean;
@@ -85,6 +88,9 @@ export interface DisplayOptions {
   // DHCP, and whether a failed DHCP falls back to link-local APIPA.
   autoDhcp: boolean;
   apipaFallback: boolean;
+  // Learner level: whether the cybersecurity track's tools and scenarios are
+  // offered (on by default). The networking level itself is `state.level`.
+  securityTrack: boolean;
   // "Silent" toggles: resolve these instantly with no animated frames or packet
   // rows — the engine still runs the exchange, it just isn't shown. Handy once a
   // learner understands the mechanism and wants the higher-layer flow uncluttered.
@@ -901,6 +907,7 @@ export interface AppState {
   pan: Point;
   scale: number;
   theme: string;
+  level: NetworkLevel;                   // learner level — which tools and scenarios are offered (levels.ts)
   inspectorWidth: number;
   inspectorResize: InspectorResizeState | null;
   terminal: TerminalSession;            // the active session (see TerminalSession)

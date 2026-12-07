@@ -31,7 +31,8 @@ import {
 } from "./terminal";
 import { buildConfigPayload, applyConfig, loadTopology } from "./config";
 import { normaliseConfig, ensureConfig } from "./normalise";
-import { setTool, setTheme } from "./ui";
+import { setTool, setTheme, setLearnerLevel } from "./ui";
+import { LEVELS, isNetworkLevel, describeLevel } from "./levels";
 import { setZoom, fitNetwork } from "./canvas";
 import { isValidMac, normaliseMacAddress, prefixOf, networkOf, normaliseSsid, normaliseWifiPassword, clampPortCount, clampRouterPortCount, clampApPortCount, mutationText, clampFirewallPortCount, defaultBridgeMac } from "./utils";
 import { SCENARIOS, getScenario, loadScenario, checkScenario } from "./scenarios";
@@ -1064,6 +1065,24 @@ function cmdTool(args: string[]): CommandResult {
   return ok(`Tool: ${tool}.`);
 }
 
+// level                      → say the current learner level
+// level basic|intermediate|advanced [security on|off]
+// level security on|off
+function cmdLevel(args: string[]): CommandResult {
+  const words = args.map(a => a.toLowerCase());
+  if (!words.length) return ok(describeLevel());
+  const usage = `level: expected ${LEVELS.map(l => l.id).join("|")} and/or security on|off.`;
+  const change: Parameters<typeof setLearnerLevel>[0] = {};
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
+    if (isNetworkLevel(word)) change.level = word;
+    else if (word === "security" && (words[i + 1] === "on" || words[i + 1] === "off")) change.securityTrack = words[++i] === "on";
+    else return err(usage);
+  }
+  setLearnerLevel(change);
+  return ok(describeLevel());
+}
+
 function cmdTheme(args: string[]): CommandResult {
   const raw = (args[0] || "").toLowerCase();
   const theme = raw === "light" ? "warm-light" : raw; // back-compat alias
@@ -1220,7 +1239,7 @@ const COMMANDS: Record<string, Handler> = {
   stop: cmdStop, speed: cmdSpeed, seed: cmdSeed, why: cmdWhy,
   topology: cmdTopology, save: cmdSave, load: cmdLoad, undo: cmdUndo, redo: cmdRedo, export: cmdExport,
   list: cmdList, show: cmdShow, status: cmdStatus, log: cmdLog,
-  select: cmdSelect, tool: cmdTool, theme: cmdTheme, zoom: cmdZoom, fit: cmdFit,
+  select: cmdSelect, tool: cmdTool, theme: cmdTheme, level: cmdLevel, zoom: cmdZoom, fit: cmdFit,
   scenario: cmdScenario,
   power: cmdPower, portcount: cmdPortCount,
   stress: cmdStress,
@@ -1265,7 +1284,8 @@ const HELP: Record<string, string> = {
   topology: "topology basic|vlan-roas|router-mesh|wifi-vlan", save: "save <name>", load: "load <name>",
   undo: "undo", redo: "redo", export: "export topology as a reproducible script",
   list: "list [links]", show: "show <device>", status: "simulation status + last result", log: "hop-by-hop log",
-  select: "select <device>", tool: "tool <name>", theme: "theme warm-light|dark|blueprint", zoom: "zoom <scale>", fit: "fit to view",
+  select: "select <device>", tool: "tool <name>", theme: "theme warm-light|dark|blueprint",
+  level: "level [basic|intermediate|advanced] [security on|off] (learner level: which tools and scenarios are offered; no argument shows it)", zoom: "zoom <scale>", fit: "fit to view",
   scenario: "scenario list | load <id> | goal | check",
   power: "power <device> on|off", portcount: "portcount <device> [serial] <n> (physical port capacity)",
   stress: `stress [seed] [steps] — REPLACES your topology and mutates it randomly (dev tool; max ${MAX_STRESS_STEPS} steps, not undoable)`,

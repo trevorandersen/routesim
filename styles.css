@@ -2441,7 +2441,11 @@
       cursor: pointer;
     }
     .settings-row:hover { background: var(--panel-soft); }
+    /* A tool the learner level does not offer (ui.ts applyLevel): these classes set
+       their own display, which would otherwise beat the hidden attribute. */
+    [data-tool][hidden], .tool-split[hidden], .tool-caret[hidden] { display: none !important; }
     .settings-row input[type="checkbox"] { flex: none; }
+    .settings-row select { flex: none; font: inherit; font-size: 13px; color: var(--fg); background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 3px 6px; }
     .settings-row-text { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
     .settings-row-title { font-size: 13px; color: var(--fg); }
 

@@ -284,6 +284,27 @@
     </div>
     <div class="settings-pane-body">
       <section class="settings-section">
+        <h3 class="settings-section-title">Learner level<button type="button" class="settings-info" aria-label="Scopes the tool to what a class has reached: which device tools the ribbon offers and which scenarios are listed. It never stops a network working — a loaded network with a device above the level still runs.">i</button></h3>
+        <label class="settings-row settings-row-select">
+          <span class="settings-row-text">
+            <span class="settings-row-title">Networking</span>
+          </span>
+          <select id="optLevel" aria-label="Networking level">
+            <option value="basic">Basic</option>
+            <option value="intermediate">Intermediate</option>
+            <option value="advanced">Advanced</option>
+          </select>
+          <button type="button" class="settings-info" aria-label="Basic: switching, addressing, static routes and internal routing protocols. Intermediate adds VLANs, spanning tree, NAT, WiFi and running the services. Advanced adds external routing across the internet. Each level includes the ones before it.">i</button>
+        </label>
+        <label class="settings-row">
+          <input id="optSecurity" type="checkbox">
+          <span class="settings-row-text">
+            <span class="settings-row-title">Cybersecurity track</span>
+          </span>
+          <button type="button" class="settings-info" aria-label="Offer the security tools and scenarios — firewall, 802.1X, MACsec, the IDS, the Kali PC and the Red Team actor — alongside the networking level. Off hides them.">i</button>
+        </label>
+      </section>
+      <section class="settings-section">
         <h3 class="settings-section-title">Network boot<button type="button" class="settings-info" aria-label="How unconfigured hosts behave when the simulation starts. Both are off by default, so addressing stays explicit until you opt in.">i</button></h3>
         <label class="settings-row">
           <input id="optAutoDhcp" type="checkbox">

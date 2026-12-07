@@ -2,6 +2,7 @@
  * Ribbon tab switching + the scenario chooser options. Per-button click wiring
  * lives in ui.ts (setupUI) via data-action / data-tool / data-theme-id.
  */
+import { scenarioAvailable } from "./levels";
 import { dom } from "./dom";
 import { escapeHtml } from "./utils";
 import { SCENARIOS } from "./scenarios";
@@ -27,7 +28,9 @@ export function setupRibbon(): void {
 const RIGHT_CHEVRON = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6l-6 6"></path></svg>`;
 
 export function renderScenarioOptions(): void {
-  const byId = new Map(SCENARIOS.map(s => [s.id, s]));
+  // Only the scenarios the learner level offers (levels.ts); an imported one always is.
+  const offered = SCENARIOS.filter(s => scenarioAvailable(s.id));
+  const byId = new Map(offered.map(s => [s.id, s]));
   const placed = new Set<string>();
   const groupBlock = (label: string, scenarios: { id: string; name: string }[]) => scenarios.length ? (
     `<button class="scenario-group" type="button" aria-haspopup="true" aria-expanded="false"><span>${escapeHtml(label)}</span>${RIGHT_CHEVRON}</button>` +
@@ -45,7 +48,7 @@ export function renderScenarioOptions(): void {
 
   // Anything not in a curated group (imported scenarios, or a new one not yet
   // grouped): bucket by its own `group` field, else "Other".
-  const leftovers = SCENARIOS.filter(s => !placed.has(s.id));
+  const leftovers = offered.filter(s => !placed.has(s.id));
   const extraGroups = new Map<string, { id: string; name: string }[]>();
   for (const s of leftovers) {
     const label = (s).group || "Other";

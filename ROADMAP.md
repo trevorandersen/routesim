@@ -241,13 +241,13 @@ scope (2026-12):
 | **Advanced** | External routing — BGP between autonomous systems; multi-site over the internet cloud with border routers | Multi-site shipped; **BGP not started** (the cloud routes with no protocol on it) |
 | **Cybersecurity** (track) | Firewalls, 802.1X, MACsec, the IDS, the Kali PC and Red Team actor | All shipped; its own levels are not yet defined |
 
-**To build:** (1) the level setting itself — hides tools and scenario groups
-above the chosen level (a loaded network that contains a hidden device still
-works), travels in the URL so a class can be handed a pre-set link, and
-defaults to everything shown so nothing changes for existing users; no engine
-work. (2) **OSPF**, which Basic needs for "internal routing protocols" to be
-more than RIP. (3) **BGP**, without which Advanced is one scenario. Effort:
-low–moderate for (1); high for each of (2) and (3).
+**Shipped:** the level setting itself (Settings → Learner level, the console
+`level` command, `?level=…&security=…`; `src/levels.ts`) — it hides tools and
+scenarios above the chosen level, a loaded network that contains a hidden
+device still works, and it defaults to everything shown.
+
+**To build:** (2) **OSPF**, which Basic needs for "internal routing protocols" to be
+more than RIP. (3) **BGP**, without which Advanced is one scenario. Effort: high for each.
 
 ### Simulation modes — frame/packet · physical · streams
 Three complementary lenses on the same topology, switchable per run, so a

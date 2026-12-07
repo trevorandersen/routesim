@@ -8,7 +8,8 @@
 // happen in the caller.
 
 import { state, THEMES, DEFAULT_THEME } from "./state";
-import type { DisplayOptions } from "./types";
+import type { DisplayOptions, NetworkLevel } from "./types";
+import { isNetworkLevel, DEFAULT_LEVEL } from "./levels";
 
 export const SPEED_MIN = 200;
 export const SPEED_MAX = 3000;
@@ -23,6 +24,7 @@ const BOOL_PARAMS: { param: string; key: keyof DisplayOptions; def: boolean; par
   { param: "macs", key: "showMacAddresses", def: true },
   { param: "autodhcp", key: "autoDhcp", def: false },
   { param: "apipa", key: "apipaFallback", def: false },
+  { param: "security", key: "securityTrack", def: true },
   { param: "silentarp", key: "silentArp", def: false },
   { param: "silentdhcp", key: "silentDhcp", def: false },
   { param: "silentdns", key: "silentDns", def: false },
@@ -39,6 +41,7 @@ export interface ParsedSettings {
   options: Partial<DisplayOptions>; // recognised boolean toggles
   theme?: string; // validated theme id
   speed?: number; // clamped ms/hop
+  level?: NetworkLevel; // networking learner level
   applied: string[]; // param names recognised and parsed
   ignored: string[]; // params present but unknown or unparseable
 }
@@ -86,6 +89,11 @@ export function parseSettingsFromUrl(search: string): ParsedSettings {
       if (!id) { out.ignored.push(rawKey); continue; }
       out.theme = id;
       out.applied.push(key);
+    } else if (key === "level") {
+      const v = value.trim().toLowerCase();
+      if (!isNetworkLevel(v)) { out.ignored.push(rawKey); continue; }
+      out.level = v;
+      out.applied.push(key);
     } else if (key === "speed") {
       const n = Number(value);
       if (!Number.isFinite(n)) { out.ignored.push(rawKey); continue; }
@@ -106,6 +114,7 @@ export function buildSettingsQuery(): string {
   for (const { param, key, def, parseOnly } of BOOL_PARAMS) {
     if (!parseOnly && state.options[key] !== def) params.set(param, state.options[key] ? "1" : "0");
   }
+  if (state.level !== DEFAULT_LEVEL) params.set("level", state.level);
   if (state.theme !== DEFAULT_THEME) params.set("theme", state.theme);
   if (state.simulation.speed !== SPEED_DEFAULT) params.set("speed", String(state.simulation.speed));
   return params.toString();

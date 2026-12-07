@@ -6,7 +6,7 @@ import { syncPanel, syncOptionControls, syncNetworkPanel, setNetworkPanel, setIn
 import { syncTerminal, syncDock, openTerminalFor, canOpenTerminal } from "./terminal";
 import { syncConsole } from "./console";
 import { syncScenarioPanel } from "./scenario-ui";
-import { setupUI, setTool, setTheme, syncCoordReadout } from "./ui";
+import { setupUI, setTool, setTheme, syncCoordReadout, applyLevel } from "./ui";
 import { loadDefaultConfig } from "./config";
 import { runStpConvergence } from "./stp";
 import { setupTutorial } from "./tutorial";
@@ -81,6 +81,7 @@ function initialiseApp(): void {
   const urlSettings = parseSettingsFromUrl(window.location.search);
   Object.assign(state.options, urlSettings.options);
   if (urlSettings.speed != null) state.simulation.speed = urlSettings.speed;
+  if (urlSettings.level) state.level = urlSettings.level;
 
   resizeCanvas();
   setInspectorWidth(state.inspectorWidth);
@@ -100,6 +101,7 @@ function initialiseApp(): void {
   const restored = restoreAutosave({ keepInstantDns: urlSettings.options.instantDns !== undefined });
   syncOptionControls();
   startAutosave();
+  applyLevel();   // the ribbon and scenario chooser offer what the learner level allows
   syncPanel();
   render();
 

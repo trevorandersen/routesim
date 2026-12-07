@@ -62,6 +62,7 @@ routesim/
     ├── ribbon.ts       # Tabbed ribbon UI
     ├── io.ts           # JSON import/export (config/scenario/script/log), share links
     ├── share-link.ts   # A network in a link (#net=…): the codec
+    ├── levels.ts       # Learner levels: which tools and scenarios are offered
     ├── autosave.ts     # Keeps the network in localStorage between visits (opt-out)
     ├── config.ts       # Topology serialise/apply + built-in topologies
     ├── tutorial.ts     # Tutorial mode: auto-playing faux-cursor demo
@@ -102,6 +103,7 @@ Modules are organized to keep concerns separate while producing a flat IIFE bund
 | `inspector.ts` | Right panel DOM — device details, service config, MAC/ARP table views |
 | `config.ts` + `io.ts` | Topology serialise/apply, built-in topologies, JSON import/export |
 | `share-link.ts` | A whole network in a link (`rs-web.html#net=…`) — File → Copy link |
+| `levels.ts` | Learner levels — which device tools and scenarios are offered at the chosen networking level and cybersecurity track |
 | `autosave.ts` | The network survives a refresh: kept in the browser's `localStorage`, restored on the next visit (Settings → Autosave to opt out) |
 | `ui.ts` | Mouse/keyboard event wiring, tool switching, drag, zoom, undo shortcuts |
 | `app.ts` | Boots everything — registers cross-module callbacks, loads config, starts render loop |
@@ -159,6 +161,7 @@ sync().render();
 - **In-app guide** — Help -> Guide opens a reference for every device you can place and every simulation setting, with each device's own icon and a plain-language description of what it does and how you drive it
 - **Tutorial mode** — Help -> Tutorial plays a hands-off demo: a faux cursor builds two LANs joined by a router, configures the addresses and gateways **in the inspector**, and pings across it **from a device terminal**, narrating each step. Step through it at your own pace with back / pause / forward / replay / exit controls (or the arrow keys); back and forward deterministically rebuild the topology so you can scrub. It drives the real UI underneath, so it shows exactly what you would do by hand
 - **Scenarios** — a <!--param:SCENARIO_COUNT-->29<!--/param-->-entry guided curriculum with goal checking, every entry solvable (tested) — including WiFi joins, 802.1X port authentication, MACsec link encryption, breaking an L2 loop with spanning tree, catching an intruder with an IDS, writing a Snort rule to detect a Red Team port scan, publishing a web page, and building a stateful firewall that blocks inbound scans while letting hosts browse out
+- **Learner levels** — Settings → Learner level scopes the tool to what a class has reached: a networking level (Basic, Intermediate, Advanced) and a separate cybersecurity track decide which device tools and scenarios are offered. Everything is shown by default, and a link can pre-set it for a class (`?level=basic&security=0`). It only hides: a loaded network always runs, and the console can still add anything
 - **Undo/redo** — snapshot-based history for topology and config changes
 - **Persistence** — import/export configs, scenarios, scripts, and logs as JSON files
 - **Autosave** — the network on the canvas is kept in your browser and comes back after a refresh or a closed tab, a scenario in progress included. Nothing is sent anywhere; switch it off in Settings (or open the page with `?autosave=0` for a visit that keeps nothing)

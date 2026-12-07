@@ -153,7 +153,7 @@ bun test-server.ts       # optional: serve on http://localhost:8767</code></pre>
   <div class="card"><h4>Inspector</h4><p>The right-hand panel. It shows whatever is selected: a device&rsquo;s settings, a link&rsquo;s name, latency and loss, or the full field breakdown of a frame you clicked.</p></div>
   <div class="card"><h4>Bottom dock</h4><p>One resizable panel with a tab per open device terminal, the <strong>command console</strong>, and the <strong>Sim Log</strong>. Drag its top edge to resize it.</p></div>
   <div class="card"><h4>Transport pill</h4><p>While a run is active, a play/pause/step/stop pill floats over the canvas, whichever ribbon tab you are on. <kbd>Space</kbd> pauses and resumes.</p></div>
-  <div class="card"><h4>Settings pane</h4><p>The cog on the Main tab opens a right-docked pane with the boot, name-resolution, autosave and silent-protocol switches (section 11).</p></div>
+  <div class="card"><h4>Settings pane</h4><p>The cog on the Main tab opens a right-docked pane with the learner-level, boot, name-resolution, autosave and silent-protocol switches (section 11).</p></div>
 </div>
 
 <h3 id="build">3. Building a network</h3>
@@ -283,6 +283,8 @@ help           # every command; "help ping" for one</code></pre>
 <table>
   <thead><tr><th>Setting</th><th>Effect</th><th>Default</th></tr></thead>
   <tbody>
+  <tr><td>Learner level</td><td>Basic, Intermediate or Advanced networking: which device tools and scenarios are offered. Basic keeps to computers, servers, switches, routers and hubs; Intermediate adds VLANs, WiFi, NAT and the service presets; Advanced adds the internet cloud.</td><td>Advanced</td></tr>
+  <tr><td>Cybersecurity track</td><td>Offers the firewall, Kali PC, Red Team actor, RADIUS server and IDS, and the security scenarios, alongside any level.</td><td>On</td></tr>
   <tr><td>Auto-DHCP on boot</td><td>Play runs an animated Discover/Offer/Request/Ack for each unconfigured host.</td><td>Off</td></tr>
   <tr><td>APIPA fallback</td><td>A host with no lease self-assigns <code>169.254.x.y/16</code>. Works with or without Auto-DHCP.</td><td>Off</td></tr>
   <tr><td>Instant DNS</td><td>A device name resolves straight to its IP, like a hosts file. Off requires a real DNS query.</td><td>On in topologies, off in scenarios</td></tr>
@@ -290,6 +292,7 @@ help           # every command; "help ping" for one</code></pre>
   <tr><td>Silent ARP / DHCP / DNS / WiFi / STP</td><td>The exchange still happens, but is delivered instantly and kept off the canvas and out of the packet list.</td><td>Off</td></tr>
   </tbody>
 </table>
+<p>The learner level only hides. A network you load still runs whatever it contains, and the console can add any device at any level. A teacher can hand a class a pre-set link, for example <code>?level=basic&amp;security=0</code>; the console equivalent is <code>level basic security off</code>.</p>
 <p>Use the silent switches for progressive disclosure: leave everything animated while you are learning ARP, then silence it so the higher-layer flow you care about is not buried in plumbing.</p>
 
 <h3 id="access">12. Keyboard and accessibility</h3>

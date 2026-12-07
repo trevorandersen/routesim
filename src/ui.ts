@@ -1,4 +1,4 @@
-import { state, toolCopy, networkSnapshot, pushUndoSnapshot, pushUndo, undo, redo, undoBlockReason, THEMES, DEFAULT_THEME } from "./state";
+import { state, sync, toolCopy, networkSnapshot, pushUndoSnapshot, pushUndo, undo, redo, undoBlockReason, THEMES, DEFAULT_THEME } from "./state";
 import type { DisplayOptions, Device } from "./types";
 import { dom } from "./dom";
 import { addLink, deleteSelection, clearNetwork, findDeviceAt, findLinkAt, getDevice, configureDevice, placeToolDevice, PLACEMENT_TOOLS, toggleLinkShutdown, setDevicePower, linkName } from "./devices";
@@ -21,6 +21,8 @@ import { pauseSimulation, resumeSimulation, stepOnce, stopSimulation, startNetwo
 import { launchRedTeam } from "./security/offensive/red-team";
 import { syncSimLog } from "./simlog-view";
 import { setupRibbon, renderScenarioOptions } from "./ribbon";
+import { toolAvailable, toolBlockReason, describeLevel, isNetworkLevel } from "./levels";
+import type { NetworkLevel } from "./types";
 import * as io from "./io";
 
 // Appended to the status line while a placement tool is armed, so the way out of
@@ -71,6 +73,48 @@ function syncToolGroups(tool: string): void {
     faceSvg.replaceWith(itemSvg.cloneNode(true));
     face.dataset.tool = tool;
   }
+}
+
+// ── Learner level ────────────────────────────────────────────────────────────
+// The level (levels.ts) decides which tools the ribbon offers and which
+// scenarios the chooser lists. applyLevel is the one place that shows it: each
+// tool button is hidden or shown, a split group whose face names a hidden tool
+// falls back to its first offered variant (a group with none is hidden, and
+// its caret goes when there is nothing to choose between), the scenario menu is
+// rebuilt, and an armed tool that is no longer offered is put down.
+export function applyLevel(): void {
+  document.querySelectorAll<HTMLElement>(".tool-split").forEach(split => {
+    const items = [...split.querySelectorAll<HTMLElement>(".tool-menu-item")];
+    const offered = items.filter(i => toolAvailable(i.dataset.tool ?? ""));
+    items.forEach(i => { i.hidden = !offered.includes(i); });
+    split.hidden = offered.length === 0;
+    const caret = split.querySelector<HTMLElement>(".tool-caret");
+    if (caret) caret.hidden = offered.length < 2;
+    const face = split.querySelector<HTMLElement>(".tool-face");
+    if (face && offered.length && !toolAvailable(face.dataset.tool ?? "")) syncToolGroups(offered[0].dataset.tool!);
+  });
+  // Standalone tool buttons (outside any split group).
+  document.querySelectorAll<HTMLElement>("[data-tool]").forEach(button => {
+    if (!button.closest?.(".tool-split")) button.hidden = !toolAvailable(button.dataset.tool ?? "");
+  });
+  renderScenarioOptions();
+  if (!toolAvailable(state.tool)) setTool("select");
+}
+
+/** Set the networking level and/or the cybersecurity track, and show it. */
+export function setLearnerLevel(change: { level?: NetworkLevel; securityTrack?: boolean }): void {
+  if (change.level) state.level = change.level;
+  if (change.securityTrack !== undefined) state.options.securityTrack = change.securityTrack;
+  applyLevel();
+  sync().syncOptionControls();
+  dom.modeLabel.textContent = describeLevel();
+}
+
+// Arm a tool from the keyboard — or say why the learner level does not offer it.
+function armTool(tool: string): void {
+  const reason = toolBlockReason(tool, toolCopy[tool]?.[0].replace(/^Add /, "The ") ?? tool);
+  if (reason) { dom.modeLabel.textContent = reason; return; }
+  setTool(tool);
 }
 
 function closeToolMenus(): void {
@@ -384,15 +428,15 @@ export function handleGlobalKeydown(event: KeyboardEvent): void {
   }
   if (event.key === "Delete" || event.key === "Backspace") deleteSelection();
   if (event.key.toLowerCase() === "v") setTool("select");
-  if (event.key.toLowerCase() === "c") setTool("computer");
-  if (event.key.toLowerCase() === "e") setTool("server");
-  if (event.key.toLowerCase() === "s") setTool("switch");
-  if (event.key.toLowerCase() === "r") setTool("router");
-  if (event.key.toLowerCase() === "f") setTool("firewall");
-  if (event.key.toLowerCase() === "i") setTool("ids");
-  if (event.key.toLowerCase() === "a") setTool("attacker");
-  if (event.key.toLowerCase() === "k") setTool("kali");
-  if (event.key.toLowerCase() === "h") setTool("hub");
+  if (event.key.toLowerCase() === "c") armTool("computer");
+  if (event.key.toLowerCase() === "e") armTool("server");
+  if (event.key.toLowerCase() === "s") armTool("switch");
+  if (event.key.toLowerCase() === "r") armTool("router");
+  if (event.key.toLowerCase() === "f") armTool("firewall");
+  if (event.key.toLowerCase() === "i") armTool("ids");
+  if (event.key.toLowerCase() === "a") armTool("attacker");
+  if (event.key.toLowerCase() === "k") armTool("kali");
+  if (event.key.toLowerCase() === "h") armTool("hub");
   if (event.key.toLowerCase() === "l") setTool("connect");
   if (event.key.toLowerCase() === "w") setTool("configure");
 }
@@ -866,6 +910,8 @@ export function setupUI(): void {
   bindOptionToggle(dom.optSilentWifi, "silentWifi");
   bindOptionToggle(dom.optSilentStp, "silentStp");
   bindOptionToggle(dom.optInstantDns, "instantDns");
+  dom.optLevel.addEventListener("change", () => { if (isNetworkLevel(dom.optLevel.value)) setLearnerLevel({ level: dom.optLevel.value }); });
+  dom.optSecurity.addEventListener("change", () => setLearnerLevel({ securityTrack: dom.optSecurity.checked }));
   window.addEventListener("resize", resizeCanvas);
 
   // Simulation controls — wired on the Main-tab ribbon and the floating

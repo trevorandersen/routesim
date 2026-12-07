@@ -18,6 +18,8 @@ export const dom = {
   optSilentStp: document.getElementById("optSilentStp") as HTMLInputElement,
   optInstantDns: document.getElementById("optInstantDns") as HTMLInputElement,
   optAutosave: document.getElementById("optAutosave") as HTMLInputElement,
+  optLevel: document.getElementById("optLevel") as HTMLSelectElement,
+  optSecurity: document.getElementById("optSecurity") as HTMLInputElement,
   detailsPanel: document.getElementById("detailsPanel")!,
   deviceList: document.getElementById("deviceList")!,
   zoomLevel: document.getElementById("zoomLevel")!,

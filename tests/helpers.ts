@@ -66,5 +66,6 @@ export function resetState(): void {
   state.nameCounters = freshNameCounters();
   state.configStore = { version: 1, configs: {} };
   state.theme = DEFAULT_THEME;
+  state.level = "advanced";
   setSeedOverride(null);
 }

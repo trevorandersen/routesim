@@ -1,6 +1,6 @@
 # `src/ribbon.ts` — Tabbed ribbon
 
-The MS-Office-style ribbon: a row of tabs (**Main · File · View · Help**) that swap a strip of grouped buttons below them. Replaces the old top bar + left tool rail. **Main** is the default tab and the whole build-and-run workflow: the drawing tools, the edit actions (undo/redo/delete/Clear), the simulation transport (play/step/stop/speed), and a Settings cog (global sim toggles). Scenarios load from a **dropdown** in the File tab, not a tab of their own; goal check/dismiss live on the floating goal banner.
+The MS-Office-style ribbon: a row of tabs (**Main · File · View · Help**) that swap a strip of grouped buttons below them. Replaces the old top bar + left tool rail. **Main** is the default tab and the whole build-and-run workflow: the drawing tools, the edit actions (undo/redo/delete/Clear), the simulation transport (play/step/stop/speed), and a Settings cog (global sim toggles). Scenarios load from a **dropdown** in the File tab, not a tab of their own (it lists only the scenarios the learner level offers — `levels.scenarioAvailable`); goal check/dismiss live on the floating goal banner.
 
 ## Key exports
 

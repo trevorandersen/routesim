@@ -62,6 +62,7 @@ export function freshOptions(): AppState["options"] {
     networkPanelOpen: false,
     autoDhcp: false,
     apipaFallback: false,
+    securityTrack: true,
     silentArp: false,
     silentDhcp: false,
     silentDns: false,
@@ -152,6 +153,7 @@ export const state: AppState = {
   pan: { x: 0, y: 0 },
   scale: 1,
   theme: DEFAULT_THEME,
+  level: "advanced",
   inspectorWidth: 320,
   inspectorResize: null,
   terminal: {

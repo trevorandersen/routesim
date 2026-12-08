@@ -9,7 +9,7 @@
 
 import { state, THEMES, DEFAULT_THEME } from "./state";
 import type { DisplayOptions, NetworkLevel } from "./types";
-import { isNetworkLevel, DEFAULT_LEVEL } from "./levels";
+import { isNetworkLevel, routingPacketsSilentAt, DEFAULT_LEVEL } from "./levels";
 
 export const SPEED_MIN = 200;
 export const SPEED_MAX = 3000;
@@ -18,7 +18,10 @@ export const SPEED_DEFAULT = 1000;
 // The boolean DisplayOptions that a query param maps to, plus the default each
 // holds in a fresh state.options (so buildSettingsQuery only emits differences).
 // Param keys are lowercase; matching is case-insensitive.
-const BOOL_PARAMS: { param: string; key: keyof DisplayOptions; def: boolean; parseOnly?: boolean }[] = [
+// `byLevel` marks a toggle whose default follows the learner level (the routing
+// protocols' packets are hidden at Basic): it is emitted when it differs from
+// what the link's own `level` implies, so `level=basic&silentospf=0` round-trips.
+const BOOL_PARAMS: { param: string; key: keyof DisplayOptions; def: boolean; parseOnly?: boolean; byLevel?: boolean }[] = [
   { param: "names", key: "showDeviceNames", def: true },
   { param: "ips", key: "showIpAddresses", def: true },
   { param: "macs", key: "showMacAddresses", def: true },
@@ -30,6 +33,7 @@ const BOOL_PARAMS: { param: string; key: keyof DisplayOptions; def: boolean; par
   { param: "silentdns", key: "silentDns", def: false },
   { param: "silentwifi", key: "silentWifi", def: false },
   { param: "silentstp", key: "silentStp", def: false },
+  { param: "silentospf", key: "silentOspf", def: false, byLevel: true },
   { param: "instantdns", key: "instantDns", def: true },
   // Parsed, never emitted: `?autosave=0` makes a page that neither restores
   // nor saves (a lab bookmark), but a shared link must not carry the sender's
@@ -111,8 +115,9 @@ export function parseSettingsFromUrl(search: string): ParsedSettings {
 // at its default.
 export function buildSettingsQuery(): string {
   const params = new URLSearchParams();
-  for (const { param, key, def, parseOnly } of BOOL_PARAMS) {
-    if (!parseOnly && state.options[key] !== def) params.set(param, state.options[key] ? "1" : "0");
+  for (const { param, key, def, parseOnly, byLevel } of BOOL_PARAMS) {
+    const expected = byLevel ? routingPacketsSilentAt(state.level) : def;
+    if (!parseOnly && state.options[key] !== expected) params.set(param, state.options[key] ? "1" : "0");
   }
   if (state.level !== DEFAULT_LEVEL) params.set("level", state.level);
   if (state.theme !== DEFAULT_THEME) params.set("theme", state.theme);

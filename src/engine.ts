@@ -23,6 +23,7 @@ import { generateApipaAddress, assignApipa } from "./handlers/dhcp";
 import { attackCtx, processAtComputer, processAtServer } from "./handlers/host";
 import { processAtSwitch, processAtHub, processAtIds } from "./handlers/switch";
 import { processAtInternet, processAtRouter } from "./handlers/router";
+import { ospfExchangeOutcome, ospfOutcomeLines } from "./handlers/ospf";
 
 // The per-device handlers live in handlers/; re-exported so existing imports
 // (terminal, scenarios, tests, benchmarks) keep working.
@@ -33,6 +34,7 @@ export { allocateDhcpIp } from "./handlers/dhcp";
 export { processAtComputer, processAtServer } from "./handlers/host";
 export { processAtSwitch, processAtHub, processAtIds } from "./handlers/switch";
 export { processAtInternet, processAtRouter } from "./handlers/router";
+export { buildOspfEvents, ospfExchangeOutcome, ospfOutcomeLines } from "./handlers/ospf";
 
 // Re-exported so existing imports (terminal, tests, benchmarks) keep working.
 export { buildRoutingTable, routingLookup, runRipConvergence } from "./routing";
@@ -96,6 +98,7 @@ function runNoun(mode: SimMode): string {
     case "associate": return "a WiFi association";
     case "dot1x": return "an 802.1X login";
     case "stp": return "a spanning-tree run";
+    case "ospf": return "an OSPF exchange";
     case "attack": return "an attack run";
   }
 }
@@ -209,6 +212,7 @@ function resetRunState(setup: PingSetup, originDeviceId: string, targetIp: strin
   sim.dot1xAuthorized = false;
   sim.dot1xFailure = null;
   sim.wifiFailure = null;
+  sim.ospfRun = setup.ospfRun ?? null;
   sim.stormDetected = false;
   sim.diagnosis = [];
   sim.arpDrops = {};
@@ -242,6 +246,9 @@ function runLabel(mode: SimMode, target: string): string {
     case "associate": return `Associating to ${target || "WiFi"}...`;
     case "dot1x": return `802.1X authenticating ${target || "supplicant"}...`;
     case "stp": return "Spanning tree: advertising BPDUs from the root bridge...";
+    case "ospf": return sim.ospfRun?.restart
+      ? `OSPF: ${getDevice(sim.ospfRun.restart)?.name ?? "the router"} restarts and multicasts a Hello on each OSPF interface...`
+      : "OSPF: every router multicasts a Hello on each OSPF interface to find its neighbours...";
     case "attack": return "Red Team: launching attacks...";
     case "ping": return `Simulating ping to ${target}...`;
   }
@@ -258,6 +265,7 @@ function runSucceeded(mode: SimMode): boolean {
     case "associate": return sim.wifiAssociated;
     case "dot1x": return sim.dot1xAuthorized;
     case "stp": return !sim.stormDetected;
+    case "ospf": return !sim.stormDetected && (ospfExchangeOutcome()?.ok ?? false);
     case "attack": return sim.scanOpen.length > 0 || sim.sweepLive.length > 0 || sim.arpPoisoned.length > 0;
     case "ping": return sim.pingSuccess;
   }
@@ -692,6 +700,7 @@ export function isSilentFrame(frame: EthernetFrame): boolean {
     const inner = (payload as Ipv4Payload).payload;
     if (inner.type === "dhcp") return opt.silentDhcp;
     if (inner.type === "dns") return opt.silentDns;
+    if (inner.type === "ospf") return opt.silentOspf;
   }
   return false;
 }
@@ -973,12 +982,22 @@ function loopedBack(device: Device, link: Link, out: OutgoingFrame): boolean {
   return true;
 }
 
+// A routing-protocol exchange runs in ROUNDS: every frame that arrived together
+// is handled before the next batch of frames leaves, so routers on different
+// links talk at the same time — as real ones do — rather than queueing behind
+// one another. (A ping is one conversation and stays strictly one event at a
+// time.) Both paths go through settleStep, so animated and headless runs take
+// the same rounds in the same order.
+function runsInRounds(mode: SimMode): boolean {
+  return mode === "ospf";
+}
+
 // After a step: with no transits but events left, process the next event now
 // (a device ignored a frame with no outgoing); with nothing at all left, the
 // run is done. Shared by the normal path and the deleted-device drop above.
 function settleStep(): void {
   const sim = state.simulation;
-  if (sim.transits.length === 0 && sim.events.length > 0 && sim.status === "running") {
+  if (sim.events.length > 0 && sim.status === "running" && (sim.transits.length === 0 || runsInRounds(sim.mode))) {
     processNextStep();
     return;
   }
@@ -1074,6 +1093,7 @@ function captureLabel(): string {
     case "associate": verb = "wifi"; mark = sim.wifiAssociated ? " ✓" : " ✗"; break;
     case "dot1x": verb = "802.1x"; mark = sim.dot1xAuthorized ? " ✓" : " ✗"; break;
     case "stp": verb = "stp"; break;
+    case "ospf": verb = "ospf"; mark = ospfExchangeOutcome()?.ok ? " ✓" : " ✗"; break;
     case "attack": verb = "scan"; break;
     default: verb = "ping"; mark = sim.pingSuccess ? " ✓" : " ✗"; break;
   }
@@ -1300,6 +1320,19 @@ function finishSimulation(): void {
       const roots = state.devices.filter(d => d.type === "switch" && d.config?.stp?.bridgeId && d.config.stp.bridgeId === d.config.stp.rootId);
       const rootNames = roots.map(r => r.name).join(", ") || "(none)";
       out("", `Spanning tree converged.\n  Root bridge: ${rootNames}\n  Blocking ports: ${blocked} (${blocked === 1 ? "1 redundant link cut" : blocked === 0 ? "no loop to break" : blocked + " redundant links cut"})`);
+    }
+  } else if (sim.mode === "ospf") {
+    // Where the exchange got to, against what the configuration converges to.
+    // A shortfall is the diagnosis: the routes are computed, so nothing else
+    // would say that the packets never made it.
+    const outcome = ospfExchangeOutcome();
+    if (outcome) {
+      if (!outcome.ok) sim.diagnosis.push(...outcome.problems);
+      if (!sim.headless) {
+        const lines = ospfOutcomeLines(outcome);
+        out(outcome.ok ? "" : "error", lines.join("\n"));
+        dom.modeLabel.textContent = lines[0];
+      }
     }
   } else if (sim.mode === "attack") {
     // The nmap-style report of what the Red Team run found (built in

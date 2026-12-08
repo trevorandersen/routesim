@@ -68,6 +68,7 @@ export function freshOptions(): AppState["options"] {
     silentDns: false,
     silentWifi: false,
     silentStp: false,
+    silentOspf: false,
     instantDns: true,
     autosave: true
   };
@@ -124,6 +125,7 @@ export function freshSimulationState(): AppState["simulation"] {
     wifiAssociated: false,
     dot1xAuthorized: false,
     dot1xFailure: null,
+    ospfRun: null,
     wifiFailure: null,
     stormDetected: false,
     diagnosis: [],

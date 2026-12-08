@@ -24,6 +24,17 @@ above the level still runs and can still be inspected and configured; the
 console and scripts can add any device (`add firewall …` works at Basic); an
 imported scenario is always listed. The engine never reads the level.
 
+## One default it sets
+
+The level also chooses the starting position of one switch: **Silent OSPF**
+(Settings → Silent protocols). A Basic class meets OSPF as "the routers work out
+the cheapest path", so the Hello and database packets start hidden; from
+Intermediate up they start shown. `routingPacketsSilentAt(level)` is the rule;
+`ui.setLearnerLevel` applies it when the level actually changes (choosing the
+same level again leaves a hand-set switch alone), and `app.ts` applies it at
+boot unless the URL says otherwise. It is a default, not a lock — the switch can
+be flipped at any level, and the engine reads the switch, never the level.
+
 ## The model
 
 - `state.level: NetworkLevel` and `state.options.securityTrack: boolean` hold the choice. Neither is part of a topology, a share link's network or the undo history — it is a setting of the visit, like the theme. It is not remembered between visits; a class link carries it in the query string.

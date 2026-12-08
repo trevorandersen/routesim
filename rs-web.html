@@ -2029,6 +2029,7 @@
     .terminal-line.sim-nat   { color: #2dd4bf; }
     .terminal-line.sim-dns   { color: #22d3ee; }
     .terminal-line.sim-stp   { color: #a5b4fc; }
+    .terminal-line.sim-ospf  { color: #f9a8d4; }
     .terminal-line.sim-ids   { color: #fb7185; }
     .terminal-line.sim-attack { color: #f43f5e; }
 
@@ -2058,6 +2059,7 @@
     .sim-log-line.sim-drop    { color: #f87171; }
     .sim-log-line.sim-dhcp    { color: #a78bfa; }
     .sim-log-line.sim-stp     { color: #a5b4fc; }
+    .sim-log-line.sim-ospf    { color: #f9a8d4; }
     .sim-log-line.sim-ids     { color: #fb7185; }
     .sim-log-line.sim-attack  { color: #f43f5e; }
 
@@ -2140,6 +2142,7 @@
     .pkt-dot11      td { color: #2dd4bf; }
     .pkt-dot1x      td { color: #e879f9; }
     .pkt-stp        td { color: #a5b4fc; }
+    .pkt-ospf       td { color: #f9a8d4; }
     .pkt-macsec     td { color: #5eead4; font-style: italic; }
     .pkt-bad        td { color: #f87171; }
     .pkt-row td.pkt-num,
@@ -2977,6 +2980,13 @@
             <span class="settings-row-title">Silent spanning tree</span>
           </span>
           <button type="button" class="settings-info" aria-label="Skip the BPDU frames when the spanning tree advertises. The tree still converges and blocks loops — only the control-plane animation is hidden.">i</button>
+        </label>
+        <label class="settings-row">
+          <input id="optSilentOspf" type="checkbox">
+          <span class="settings-row-text">
+            <span class="settings-row-title">Silent OSPF</span>
+          </span>
+          <button type="button" class="settings-info" aria-label="Skip the OSPF packets (Hello, database exchange, link-state updates) when routers form their adjacencies. The routes are the same either way. On by default at the Basic learner level, off from Intermediate up.">i</button>
         </label>
       </section>
     </div>
@@ -4147,6 +4157,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       silentDns: false,
       silentWifi: false,
       silentStp: false,
+      silentOspf: false,
       instantDns: true,
       autosave: true
     };
@@ -4201,6 +4212,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       wifiAssociated: false,
       dot1xAuthorized: false,
       dot1xFailure: null,
+      ospfRun: null,
       wifiFailure: null,
       stormDetected: false,
       diagnosis: [],
@@ -4830,6 +4842,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     optSilentDns: document.getElementById("optSilentDns"),
     optSilentWifi: document.getElementById("optSilentWifi"),
     optSilentStp: document.getElementById("optSilentStp"),
+    optSilentOspf: document.getElementById("optSilentOspf"),
     optInstantDns: document.getElementById("optInstantDns"),
     optAutosave: document.getElementById("optAutosave"),
     optLevel: document.getElementById("optLevel"),
@@ -6375,6 +6388,68 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const payload = { type: "bpdu", flavour, rootId, bridgeId, rootCost, portId };
     return { id: nextFrameId(), srcMac, dstMac: BPDU_GROUP_MAC, etherType: 2050, vlanTag: null, payload };
   }
+  var OSPF_ALL_ROUTERS_IP = "224.0.0.5";
+  var OSPF_ALL_ROUTERS_MAC = "01:00:5E:00:00:05";
+  var OSPF_DESIGNATED_IP = "224.0.0.6";
+  var OSPF_DESIGNATED_MAC = "01:00:5E:00:00:06";
+  function createOspfFrame(srcMac, dstMac, srcIp, dstIp, ospf, vlanTag = null) {
+    const ipv4 = { type: "ipv4", srcIp, dstIp, ttl: 1, protocol: 89, payload: ospf };
+    return { id: nextFrameId(), srcMac, dstMac, etherType: 2048, vlanTag, payload: ipv4 };
+  }
+  var OSPF_PACKET_NAMES = {
+    hello: "Hello",
+    dbd: "DB Description",
+    lsr: "LS Request",
+    lsu: "LS Update",
+    lsack: "LS Acknowledge"
+  };
+  var OSPF_SHORT_NAMES = {
+    hello: "OSPF Hello",
+    dbd: "OSPF DBD",
+    lsr: "OSPF LSR",
+    lsu: "OSPF LSU",
+    lsack: "OSPF LSAck"
+  };
+  var OSPF_LSA_NAMES = { router: "Router", summary: "Summary", external: "External" };
+  function ospfLsaText(lsa) {
+    return lsa.kind === "router" ? `Router ${lsa.id}` : `${OSPF_LSA_NAMES[lsa.kind]} ${lsa.id} (from ${lsa.advRouter})`;
+  }
+  function ospfSeqText(seq) {
+    return `0x${(2147483648 + seq).toString(16)}`;
+  }
+  function ospfLsaDetail(lsa) {
+    const head = `${ospfLsaText(lsa)}, seq ${ospfSeqText(lsa.seq)}, ${lsa.area === null ? "floods the whole OSPF domain" : `area ${intToIpv4(lsa.area)}`}`;
+    if (lsa.kind === "router") {
+      const links = (lsa.links ?? []).map((l) => `${l.network} cost ${l.cost}${l.neighbours.length ? ` (neighbours ${l.neighbours.join(", ")})` : " (no other router)"}`);
+      return `${head} \u2014 links: ${links.join("; ") || "none"}`;
+    }
+    return `${head} \u2014 ${lsa.kind === "external" ? "external route (E2)" : "a network in another area"}, metric ${lsa.metric ?? "?"}`;
+  }
+  function ospfDbdFlags(p) {
+    const flags = [p.init ? "I" : "", p.more ? "M" : "", p.master ? "MS" : ""].filter(Boolean);
+    return flags.length ? flags.join(", ") : "none";
+  }
+  function ospfInfo(p) {
+    const lsas = (list) => {
+      const all = list ?? [];
+      if (all.length === 0) return "no LSAs";
+      const shown = all.slice(0, 3).map(ospfLsaText).join(", ");
+      return `${all.length} LSA${all.length === 1 ? "" : "s"}: ${shown}${all.length > 3 ? ", \u2026" : ""}`;
+    };
+    const head = `${OSPF_PACKET_NAMES[p.packet]}  Router ${p.routerId}, Area ${intToIpv4(p.area)}`;
+    switch (p.packet) {
+      case "hello":
+        return `${head}, neighbours: ${p.neighbours?.length ? p.neighbours.join(", ") : "none yet"}`;
+      case "dbd":
+        return `${head}, seq ${p.seq} [${ospfDbdFlags(p)}], ${lsas(p.headers)}`;
+      case "lsr":
+        return `${head}, wants ${lsas(p.headers)}`;
+      case "lsu":
+        return `${head}, ${lsas(p.lsas)}`;
+      case "lsack":
+        return `${head}, acknowledges ${lsas(p.headers)}`;
+    }
+  }
   function dot11Info(subtype, ssid) {
     switch (subtype) {
       case "probe-req":
@@ -6503,6 +6578,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       const names = { discover: "DHCP Discover", offer: "DHCP Offer", request: "DHCP Request", ack: "DHCP ACK" };
       return { src, dst, protocol: "DHCP", info: `${names[p.messageType] || "DHCP"} - Transaction ID ${dhcpXidText(p.transactionId)}`, tone: "dhcp" };
     }
+    if (p.type === "ospf") return { src, dst, protocol: "OSPF", info: ospfInfo(p), tone: "ospf" };
     return { src, dst, protocol: "IPv4", info: "", tone: "" };
   }
   function frameLabel(frame) {
@@ -6530,6 +6606,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         }
       } else if (ipv4.payload.type === "dns") {
         label = ipv4.payload.op === "query" ? "DNS Query" : ipv4.payload.address ? "DNS Answer" : "DNS NXDOMAIN";
+      } else if (ipv4.payload.type === "ospf") {
+        label = OSPF_SHORT_NAMES[ipv4.payload.packet];
       } else if (ipv4.payload.type === "icmp") {
         label = ipv4.payload.icmpType === 8 ? "ICMP Echo" : ipv4.payload.icmpType === 11 ? "ICMP TTL Exceeded" : ipv4.payload.icmpType === 3 ? "ICMP Unreachable" : "ICMP Reply";
       } else {
@@ -6551,6 +6629,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     dot11: "W",
     dot1x: "X",
     macsec: "K",
+    ospf: "O",
     bad: "\u2715"
   };
   function toneGlyph(tone) {
@@ -6569,6 +6648,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     if (frame.payload.type === "bpdu") return "#818cf8";
     const ipv4 = frame.payload;
     if (ipv4.payload.type === "dhcp") return "#a78bfa";
+    if (ipv4.payload.type === "ospf") return "#f472b6";
     if (ipv4.payload.type === "dns") return ipv4.payload.op === "response" && !ipv4.payload.address ? "#ef4444" : "#22d3ee";
     if (ipv4.payload.type === "tcp") {
       if (ipv4.payload.http) {
@@ -6633,6 +6713,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         lines.push(line);
       } else if (inner?.type === "dhcp") {
         lines.push([{ t: `dhcp ${inner.messageType}` }]);
+      } else if (inner?.type === "ospf") {
+        lines.push([{ t: `ospf ${inner.packet}` }]);
       }
     } else if (p.type === "bpdu") {
       lines.push([{ t: "BPDU" }]);
@@ -7868,6 +7950,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       const inner = p.payload;
       if (inner.type === "dhcp") return "No address yet \u2014 broadcasting a DHCP Discover to find a server";
       if (inner.type === "dns") return `Must resolve ${inner.name} before it can reach it \u2014 asking its nameserver ${p.dstIp}`;
+      if (inner.type === "ospf") return `OSPF starts on this interface (a network statement puts it in area ${inner.area}) \u2014 multicasting a Hello to ${p.dstIp} to find the other OSPF routers on the segment`;
       return `Already knows the next hop's MAC address \u2014 sending straight to ${p.dstIp}`;
     }
     if (p.type === "dot11") return `Starting to join the wireless network${p.ssid ? ` "${p.ssid}"` : ""}`;
@@ -8504,7 +8587,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         area,
         cost: ospfInterfaceCost(iface),
         passive: passive.includes(iface.name),
-        up: !iface.link?.shutdown
+        up: !iface.link?.shutdown,
+        pointToPoint: iface.peer.type === "router"
       });
     }
     const explicit = parseIpv4(ospf.routerId ?? "");
@@ -8528,7 +8612,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     }
     return routerIfacesShareSegment(a, b);
   }
-  function adjacencyBlock(a, ai, b, bi) {
+  function ospfAdjacencyBlock(a, ai, b, bi) {
     if (ai.area === null) return `no network statement on ${a.device.name} covers ${ai.name} (${ai.ip})`;
     if (bi.area === null) return `no network statement on ${b.device.name} covers its ${bi.name} (${bi.ip})`;
     if (ai.network !== bi.network) return `subnet mismatch (${ai.network} here, ${bi.network} on ${b.device.name})`;
@@ -8596,11 +8680,15 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   }
   var kindOf = (network, base) => network === DEFAULT_NET ? "external" : base;
   function runOspfConvergence() {
+    const { routers, adjacencies, routes } = converge(null);
+    return { routers: routers.length, adjacencies, routes };
+  }
+  function converge(summaries) {
     for (const d of state.devices) {
       if (d.type === "router" && d.config?.ospf?.learnedRoutes?.length) d.config.ospf.learnedRoutes = [];
     }
     const { routers } = buildOspfTopology();
-    if (routers.length === 0) return { routers: 0, adjacencies: 0, routes: 0 };
+    if (routers.length === 0) return { routers, adjacencies: 0, routes: 0 };
     const n = routers.length;
     const stubs = (router, area) => {
       const out = router.ifaces.filter((i) => i.area === area && i.up).map((i) => ({ network: i.network, cost: i.cost }));
@@ -8646,6 +8734,9 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
           }
         }
         intoBackbone.set(abr.index, summary);
+        if (summaries) {
+          for (const [network, cost] of summary) if (network !== DEFAULT_NET) summaries.push({ abr, area: BACKBONE, network, cost });
+        }
       }
       const viaBackbone = routers.map(() => /* @__PURE__ */ new Map());
       for (const router of routers) {
@@ -8672,6 +8763,9 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
           if (area === BACKBONE) continue;
           const inArea = areaCosts.get(area)[abr.index];
           const perRouter = paths.get(area);
+          if (summaries) {
+            for (const [network, cost] of outside) if (network !== DEFAULT_NET && !inArea.has(network)) summaries.push({ abr, area, network, cost });
+          }
           for (const router of routers) {
             if (router === abr || abrs.includes(router)) continue;
             const sp = perRouter[router.index];
@@ -8706,7 +8800,96 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       router.device.config.ospf.learnedRoutes = learned;
       routes += learned.length;
     }
-    return { routers: n, adjacencies: adjacencies / 2, routes };
+    return { routers, adjacencies: adjacencies / 2, routes };
+  }
+  function ospfSegmentRoles(me, iface) {
+    if (iface.pointToPoint) return null;
+    let dr = me.routerId, drIp = iface.ip;
+    let bdr = null, bdrIp = null;
+    let heard = false;
+    for (const nb of me.neighbours) {
+      if (nb.via !== iface) continue;
+      heard = true;
+      const id = nb.router.routerId;
+      if (id > dr) {
+        bdr = dr;
+        bdrIp = drIp;
+        dr = id;
+        drIp = nb.facing.ip;
+      } else if (bdr === null || id > bdr) {
+        bdr = id;
+        bdrIp = nb.facing.ip;
+      }
+    }
+    if (!heard) return null;
+    return { dr, drIp, bdr, bdrIp, mine: ospfRoleOf({ dr, bdr }, me.routerId) };
+  }
+  function ospfRoleOf(roles, routerId) {
+    return routerId === roles.dr ? "DR" : routerId === roles.bdr ? "Backup" : "DROther";
+  }
+  function ospfAdjacencyIsFull(me, nb) {
+    const roles = ospfSegmentRoles(me, nb.via);
+    return !roles || roles.mine !== "DROther" || ospfRoleOf(roles, nb.router.routerId) !== "DROther";
+  }
+  function ospfLsaKey(lsa) {
+    return `${lsa.area ?? "as"}|${lsa.kind}|${lsa.id}|${lsa.advRouter}`;
+  }
+  function ospfDatabase() {
+    const summaries = [];
+    const { routers } = converge(summaries);
+    const lsas = [];
+    const originated = /* @__PURE__ */ new Map();
+    const origins = [];
+    const add = (router, lsa) => {
+      lsas.push(lsa);
+      origins.push(router);
+      let mine = originated.get(router.device.id);
+      if (!mine) originated.set(router.device.id, mine = []);
+      mine.push(lsa);
+    };
+    for (const router of routers) {
+      for (const area of router.areas) {
+        add(router, {
+          kind: "router",
+          id: router.routerIdText,
+          advRouter: router.routerIdText,
+          area,
+          seq: 1,
+          links: router.ifaces.filter((i) => i.area === area && i.up).map((i) => ({
+            network: i.network,
+            cost: i.cost,
+            neighbours: router.neighbours.filter((nb) => nb.via === i).map((nb) => nb.router.routerIdText)
+          }))
+        });
+      }
+      if (router.isEdge && router.areas.length) {
+        add(router, { kind: "external", id: DEFAULT_NET, advRouter: router.routerIdText, area: null, seq: 1, metric: OSPF_DEFAULT_ROUTE_METRIC });
+      }
+    }
+    for (const s of summaries) {
+      add(s.abr, { kind: "summary", id: s.network, advRouter: s.abr.routerIdText, area: s.area, seq: 1, metric: s.cost });
+    }
+    const holders = new Map(routers.map((r) => [r.device.id, /* @__PURE__ */ new Set()]));
+    const seen = new Array(routers.length);
+    for (let i = 0; i < lsas.length; i++) {
+      const lsa = lsas[i];
+      const key = ospfLsaKey(lsa);
+      seen.fill(false);
+      const queue = [origins[i]];
+      seen[origins[i].index] = true;
+      while (queue.length) {
+        const router = queue.pop();
+        holders.get(router.device.id).add(key);
+        for (const nb of router.neighbours) {
+          if (seen[nb.router.index]) continue;
+          if (lsa.area !== null && nb.via.area !== lsa.area) continue;
+          if (!ospfAdjacencyIsFull(router, nb)) continue;
+          seen[nb.router.index] = true;
+          queue.push(nb.router);
+        }
+      }
+    }
+    return { topology: { routers }, lsas, originated, holders };
   }
   function ospfNeighbours(router, topology = buildOspfTopology()) {
     const me = topology.routers.find((r) => r.device === router);
@@ -8715,13 +8898,10 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     for (const iface of me.ifaces) {
       const onSegment = me.neighbours.filter((nb) => nb.via === iface);
       if (!onSegment.length) continue;
-      const ids = [me.routerId, ...onSegment.map((nb) => nb.router.routerId)].sort((a, b) => b - a);
-      const [dr, bdr] = ids;
-      const role = (id) => id === dr ? "DR" : id === bdr ? "Backup" : "DROther";
-      const mine = role(me.routerId);
+      const roles = ospfSegmentRoles(me, iface);
       for (const nb of onSegment) {
-        const theirs = role(nb.router.routerId);
-        const full = mine !== "DROther" || theirs !== "DROther";
+        const theirs = roles ? ospfRoleOf(roles, nb.router.routerId) : "-";
+        const full = !roles || roles.mine !== "DROther" || theirs !== "DROther";
         rows.push({
           routerId: nb.router.routerIdText,
           name: nb.router.device.name,
@@ -8751,7 +8931,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         for (const theirs of view.ifaces) {
           if (!theirs.up || !onOneSegment(mine.iface, theirs.iface)) continue;
           if (me.neighbours.some((nb) => nb.via === mine && nb.facing === theirs)) continue;
-          const why = adjacencyBlock(me, mine, view, theirs);
+          const why = ospfAdjacencyBlock(me, mine, view, theirs);
           if (why) notes.push(`No adjacency with ${other.name} on ${mine.name}: ${why}.`);
         }
       }
@@ -9489,6 +9669,10 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       }
     } else if (frame.payload.type === "ipv4") {
       const ipv4 = frame.payload;
+      if (ipv4.payload.type === "ospf") {
+        logStep(device, "sim-learn", `${frameLabel(frame)} is OSPF, for the routers on this segment (${ipv4.dstIp}) \u2014 a host does not listen for it, ignored`);
+        return outgoing;
+      }
       if (config.ipForward && ipv4.dstIp !== config.ipv4Address && frame.dstMac === normaliseMacAddress(config.macAddress || "") && frame.dstMac !== BROADCAST_MAC) {
         forwardIntercepted(device, config, frame, ipv4, fromDeviceId, outgoing, attackCtx);
         return outgoing;
@@ -9886,7 +10070,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       } else {
         forwardPorts = floodPorts();
         const portNames = forwardPorts.map((i) => `Ethernet${i + 1}`).join(", ");
-        logStep(device, "sim-forward", `Flood ${frameLabel(frame)} \u2192 ${portNames} (unknown unicast)`);
+        logStep(device, "sim-forward", `Flood ${frameLabel(frame)} \u2192 ${portNames || "(none)"} (${isGroupMac(frame.dstMac) ? "multicast" : "unknown unicast"})`);
       }
     }
     const mirror = managed ? config.mirror : void 0;
@@ -10063,6 +10247,442 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     return { ...ipv4, srcIp: session.outsideIp, payload: { ...tcp, srcPort: session.outsidePort } };
   }
 
+  // src/handlers/ospf.ts
+  var RESTART_SEQ = 2;
+  var MODELS = /* @__PURE__ */ new WeakMap();
+  function modelOf(run2) {
+    let model = MODELS.get(run2);
+    if (!model) MODELS.set(run2, model = ospfDatabase());
+    return model;
+  }
+  var STATE_RANK = { init: 1, "2-way": 2, exstart: 3, exchange: 4, loading: 5, full: 6 };
+  var STATE_TEXT = { init: "Init", "2-way": "2-Way", exstart: "ExStart", exchange: "Exchange", loading: "Loading", full: "Full" };
+  var synchronising = (n) => STATE_RANK[n.state] >= STATE_RANK.exchange;
+  var plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
+  var headerOf = (lsa) => ({ kind: lsa.kind, id: lsa.id, advRouter: lsa.advRouter, area: lsa.area, seq: lsa.seq });
+  var neighbourKey = (ifaceName2, routerId) => `${ifaceName2}|${routerId}`;
+  function speaks(iface) {
+    return iface.area !== null && iface.up && !iface.passive && !!iface.iface.peer && !!iface.iface.link;
+  }
+  function namesOf(lsas) {
+    const shown = lsas.slice(0, 4).map(ospfLsaText).join(", ");
+    return lsas.length > 4 ? `${shown}, \u2026` : shown;
+  }
+  function withSeq(lsas, seq) {
+    const lsdb = {};
+    for (const lsa of lsas ?? []) lsdb[ospfLsaKey(lsa)] = { ...lsa, seq };
+    return lsdb;
+  }
+  function coldRouter(model, router, seq) {
+    return { lsdb: withSeq(model.originated.get(router.device.id), seq), neighbours: {} };
+  }
+  function convergedRouter(model, router) {
+    const held = model.holders.get(router.device.id) ?? /* @__PURE__ */ new Set();
+    const me = { lsdb: withSeq(model.lsas.filter((lsa) => held.has(ospfLsaKey(lsa))), 1), neighbours: {} };
+    for (const nb of router.neighbours) {
+      me.neighbours[neighbourKey(nb.via.name, nb.router.routerIdText)] = {
+        routerId: nb.router.routerIdText,
+        name: nb.router.device.name,
+        iface: nb.via.name,
+        ip: nb.facing.ip,
+        mac: macOf(nb.facing),
+        state: ospfAdjacencyIsFull(router, nb) ? "full" : "2-way",
+        master: router.routerId > nb.router.routerId,
+        seq: 0,
+        wanted: []
+      };
+    }
+    return me;
+  }
+  function buildOspfEvents(restart) {
+    const model = ospfDatabase();
+    const routers = model.topology.routers;
+    if (routers.length === 0) {
+      return "No router is running OSPF. In a router's terminal: configure terminal, router ospf, network <subnet> area 0.";
+    }
+    const starter = restart ? routers.find((r) => r.device === restart) : void 0;
+    if (restart && !starter) {
+      return restart.type === "router" ? `${restart.name} is not running OSPF (or is powered off).` : `${restart.name} is not a router.`;
+    }
+    const run2 = { restart: starter ? starter.device.id : null, routers: {} };
+    for (const router of routers) {
+      run2.routers[router.device.id] = !starter ? coldRouter(model, router, 1) : router === starter ? coldRouter(model, router, RESTART_SEQ) : convergedRouter(model, router);
+    }
+    MODELS.set(run2, model);
+    const events = [];
+    for (const router of starter ? [starter] : routers) {
+      const me = run2.routers[router.device.id];
+      for (const iface of router.ifaces) {
+        if (!speaks(iface) || linkDataBlockReason(iface.iface.link)) continue;
+        events.push({
+          type: "frame_arrive",
+          frame: helloFrame(router, iface, me),
+          deviceId: iface.iface.peer.id,
+          fromDeviceId: router.device.id,
+          linkId: iface.iface.link.id
+        });
+      }
+    }
+    if (events.length === 0) {
+      const who = starter ? `${starter.device.name} has no` : "No OSPF router has an";
+      return `${who} interface to send a Hello from: each is passive, shut, on a cable that carries no data, or not covered by a network statement.`;
+    }
+    return { events, pendingArp: {}, ospfRun: run2 };
+  }
+  function macOf(iface) {
+    return normaliseMacAddress(iface.iface.config.macAddress || "");
+  }
+  function send(router, iface, dstMac, dstIp, body) {
+    const payload = { type: "ospf", routerId: router.routerIdText, area: iface.area, ...body };
+    return {
+      frame: createOspfFrame(macOf(iface), dstMac, iface.ip, dstIp, payload, iface.iface.config.vlanTag ?? null),
+      toDeviceId: iface.iface.peerId
+    };
+  }
+  var unicast = (router, iface, n, body) => send(router, iface, n.mac, n.ip, body);
+  function heardOn(me, iface) {
+    return Object.values(me.neighbours).filter((n) => n.iface === iface.name);
+  }
+  function helloFrame(router, iface, me) {
+    const heard = heardOn(me, iface);
+    const roles = heard.length ? ospfSegmentRoles(router, iface) : null;
+    return send(router, iface, OSPF_ALL_ROUTERS_MAC, OSPF_ALL_ROUTERS_IP, {
+      packet: "hello",
+      network: iface.network,
+      neighbours: heard.map((n) => n.routerId),
+      dr: roles?.drIp ?? "0.0.0.0",
+      bdr: roles?.bdrIp ?? "0.0.0.0"
+    }).frame;
+  }
+  function describe(me, iface) {
+    return Object.values(me.lsdb).filter((lsa) => lsa.area === null || lsa.area === iface.area).map(headerOf);
+  }
+  function handleOspfPacket(device, frame, ipv4, ingress) {
+    const p = ipv4.payload;
+    const run2 = state.simulation.ospfRun;
+    if (!run2) return [];
+    const label = frameLabel(frame);
+    const model = modelOf(run2);
+    const routers = model.topology.routers;
+    const router = routers.find((r) => r.device === device);
+    const me = run2.routers[device.id];
+    if (!router || !me) {
+      logStep(device, "sim-learn", `${label} from router ${p.routerId}: ${device.name} is not running OSPF, so it does not listen for it \u2014 ignored`);
+      return [];
+    }
+    const iface = router.ifaces.find((i) => i.iface.peerId === ingress.peerId && (i.iface.config.vlanTag ?? null) === (ingress.vlanTag ?? null));
+    if (!iface) {
+      logStep(device, "sim-learn", `${label} from router ${p.routerId} arrived on an interface with no address \u2014 ignored`);
+      return [];
+    }
+    const roles = ospfSegmentRoles(router, iface);
+    if (ipv4.dstIp === OSPF_DESIGNATED_IP && (!roles || roles.mine === "DROther")) {
+      logStep(device, "sim-learn", `${label} is addressed to the designated routers (${OSPF_DESIGNATED_IP}); on ${iface.name} this router is neither the DR nor the backup \u2014 ignored`);
+      return [];
+    }
+    let sender, facing;
+    for (const other of routers) {
+      if (other === router) continue;
+      const match = other.ifaces.find((i) => i.ip === ipv4.srcIp);
+      if (match) {
+        sender = other;
+        facing = match;
+        break;
+      }
+    }
+    if (!sender || !facing) {
+      logStep(device, "sim-drop", `${label} from ${ipv4.srcIp} (router id ${p.routerId}): no OSPF router has that address \u2014 ignored`);
+      return [];
+    }
+    const link = router.neighbours.find((nb) => nb.via === iface && nb.router === sender && nb.facing === facing);
+    if (!link) {
+      const why = ospfAdjacencyBlock(router, iface, sender, facing) ?? "the two interfaces are not on one layer-2 segment";
+      logStep(device, "sim-drop", `${label} from ${sender.device.name} (router id ${p.routerId}) on ${iface.name} ignored \u2014 ${why}. No adjacency forms here`);
+      return [];
+    }
+    const ctx2 = { device, router, iface, me, sender, link, frame, ipv4, p };
+    switch (p.packet) {
+      case "hello":
+        return onHello(ctx2);
+      case "dbd":
+        return onDbd(ctx2);
+      case "lsr":
+        return onLsr(ctx2);
+      case "lsu":
+        return onLsu(ctx2);
+      case "lsack":
+        return onLsAck(ctx2);
+    }
+  }
+  function neighbourOf(ctx2) {
+    return ctx2.me.neighbours[neighbourKey(ctx2.iface.name, ctx2.sender.routerIdText)];
+  }
+  function onHello(ctx2) {
+    const { device, router, iface, me, sender, p } = ctx2;
+    const who = `${sender.device.name} (router id ${sender.routerIdText})`;
+    const listsMe = (p.neighbours ?? []).includes(router.routerIdText);
+    const out = [];
+    let news = false;
+    let n = neighbourOf(ctx2);
+    if (!n) {
+      n = me.neighbours[neighbourKey(iface.name, sender.routerIdText)] = {
+        routerId: sender.routerIdText,
+        name: sender.device.name,
+        iface: iface.name,
+        ip: ctx2.ipv4.srcIp,
+        mac: ctx2.frame.srcMac,
+        state: "init",
+        master: false,
+        seq: 0,
+        wanted: []
+      };
+      news = true;
+      logStep(device, "sim-ospf", `Hello from ${who} on ${iface.name}: a new neighbour in the same subnet (${iface.network}) and area (${ospfAreaText(iface.area)}) \u2014 state Init`);
+    } else {
+      n.ip = ctx2.ipv4.srcIp;
+      n.mac = ctx2.frame.srcMac;
+      if (!listsMe && n.state !== "init") {
+        logStep(device, "sim-ospf", `Hello from ${who} no longer lists this router (${router.routerIdText}): it has restarted, so the adjacency drops from ${STATE_TEXT[n.state]} back to Init`);
+        n.state = "init";
+        n.wanted = [];
+        news = true;
+      }
+    }
+    if (news) {
+      out.push({ frame: helloFrame(router, iface, me), toDeviceId: iface.iface.peerId });
+      logStep(device, "sim-ospf", `Answering with a Hello that lists ${sender.routerIdText}, so ${sender.device.name} knows its Hello was heard`);
+    }
+    if (listsMe && n.state === "init") {
+      n.state = "2-way";
+      if (ospfAdjacencyIsFull(router, ctx2.link)) {
+        n.state = "exstart";
+        n.master = true;
+        n.seq = (router.index + 1) * 1e3;
+        logStep(device, "sim-ospf", `${who} lists this router in its Hello: each has heard the other (2-Way). ${whySynchronise(ctx2)} \u2014 starting the database exchange (ExStart) with an empty Database Description`);
+        out.push(unicast(router, iface, n, { packet: "dbd", init: true, more: true, master: true, seq: n.seq, headers: [] }));
+      } else {
+        const roles = ospfSegmentRoles(router, iface);
+        logStep(device, "sim-ospf", `${who} lists this router in its Hello: each has heard the other (2-Way). Neither is the designated router (${roles.drIp}) or the backup on this segment, so they stay 2-Way \u2014 each synchronises with those two instead`);
+      }
+    } else if (!news) {
+      logStep(device, "sim-learn", `Hello from ${who}: nothing new \u2014 the neighbour stays ${STATE_TEXT[n.state]}`);
+    }
+    return out;
+  }
+  function whySynchronise(ctx2) {
+    const roles = ospfSegmentRoles(ctx2.router, ctx2.iface);
+    if (!roles) return `${ctx2.iface.name} is a point-to-point link (no designated router is elected), so the two always synchronise their databases`;
+    const theirs = ospfRoleOf(roles, ctx2.sender.routerId);
+    const name = (role) => role === "DR" ? "the designated router" : role === "Backup" ? "the backup designated router" : "a DROther";
+    return `On ${ctx2.iface.name} this router is ${name(roles.mine)} and ${ctx2.sender.device.name} is ${name(theirs)}, so the two synchronise their databases`;
+  }
+  function noteWanted(me, n, headers) {
+    let count = 0;
+    for (const h of headers ?? []) {
+      const have = me.lsdb[ospfLsaKey(h)];
+      if (have && have.seq >= h.seq) continue;
+      n.wanted.push(headerOf(h));
+      count++;
+    }
+    return count;
+  }
+  function stillWanted(me, n) {
+    n.wanted = n.wanted.filter((h) => {
+      const have = me.lsdb[ospfLsaKey(h)];
+      return !have || have.seq < h.seq;
+    });
+  }
+  function finishExchange(ctx2, n, out) {
+    stillWanted(ctx2.me, n);
+    if (n.wanted.length) {
+      n.state = "loading";
+      logStep(ctx2.device, "sim-ospf", `Database descriptions exchanged with ${n.name}: it holds ${plural(n.wanted.length, "LSA")} this router lacks (${namesOf(n.wanted)}) \u2014 requesting ${n.wanted.length === 1 ? "it" : "them"} (Loading)`);
+      out.push(unicast(ctx2.router, ctx2.iface, n, { packet: "lsr", headers: n.wanted.map(headerOf) }));
+    } else {
+      n.state = "full";
+      logStep(ctx2.device, "sim-ospf", `Database descriptions exchanged with ${n.name}: it holds nothing this router lacks \u2014 adjacency Full`);
+    }
+  }
+  function onDbd(ctx2) {
+    const { device, router, iface, me, sender, p } = ctx2;
+    const n = neighbourOf(ctx2);
+    const out = [];
+    if (!n || STATE_RANK[n.state] < STATE_RANK.exstart) {
+      logStep(device, "sim-drop", `Database Description from ${sender.device.name} ignored \u2014 the neighbour is ${n ? STATE_TEXT[n.state] : "unknown here"}; the exchange starts only once each has seen itself in the other's Hello`);
+      return out;
+    }
+    const higher = router.routerId > sender.routerId;
+    if (n.state === "exstart") {
+      if (p.init && p.master) {
+        if (higher) {
+          logStep(device, "sim-learn", `${sender.device.name} also opens as master, but this router has the higher router id (${router.routerIdText} > ${sender.routerIdText}) \u2014 it stays master and waits for ${sender.device.name} to follow`);
+          return out;
+        }
+        n.master = false;
+        n.seq = p.seq ?? 0;
+        n.state = "exchange";
+        const headers = describe(me, iface);
+        logStep(device, "sim-ospf", `${sender.device.name} has the higher router id (${sender.routerIdText} > ${router.routerIdText}), so it is master: adopting its sequence number ${n.seq} and describing this router's database \u2014 ${plural(headers.length, "LSA header")} (Exchange)`);
+        out.push(unicast(router, iface, n, { packet: "dbd", init: false, more: false, master: false, seq: n.seq, headers }));
+        return out;
+      }
+      if (!p.master && higher && p.seq === n.seq) {
+        n.master = true;
+        n.state = "exchange";
+        const fresh = noteWanted(me, n, p.headers);
+        n.seq++;
+        const headers = describe(me, iface);
+        logStep(device, "sim-ospf", `${sender.device.name} follows as slave and describes its database: ${plural(p.headers?.length ?? 0, "LSA header")}, ${fresh} new here. Describing this router's in return \u2014 ${plural(headers.length, "LSA header")}, sequence ${n.seq} (Exchange)`);
+        out.push(unicast(router, iface, n, { packet: "dbd", init: false, more: false, master: true, seq: n.seq, headers }));
+        return out;
+      }
+    } else if (n.state === "exchange") {
+      if (!n.master && p.master && p.seq === n.seq + 1) {
+        n.seq = p.seq;
+        const fresh = noteWanted(me, n, p.headers);
+        logStep(device, "sim-ospf", `The master ${sender.device.name} describes its database: ${plural(p.headers?.length ?? 0, "LSA header")}, ${fresh} new here. Echoing sequence ${n.seq} to acknowledge it`);
+        out.push(unicast(router, iface, n, { packet: "dbd", init: false, more: false, master: false, seq: n.seq, headers: [] }));
+        finishExchange(ctx2, n, out);
+        return out;
+      }
+      if (n.master && !p.master && p.seq === n.seq) {
+        logStep(device, "sim-learn", `${sender.device.name} echoes sequence ${n.seq}: it has this router's description`);
+        finishExchange(ctx2, n, out);
+        return out;
+      }
+    }
+    logStep(device, "sim-learn", `Database Description from ${sender.device.name} (sequence ${p.seq}) is not the next one expected while ${STATE_TEXT[n.state]} \u2014 ignored`);
+    return out;
+  }
+  function onLsr(ctx2) {
+    const { device, router, iface, me, sender, p } = ctx2;
+    const n = neighbourOf(ctx2);
+    if (!n || !synchronising(n)) {
+      logStep(device, "sim-drop", `Link State Request from ${sender.device.name} ignored \u2014 no database exchange with it is under way (the neighbour is ${n ? STATE_TEXT[n.state] : "unknown here"})`);
+      return [];
+    }
+    const lsas = [];
+    for (const h of p.headers ?? []) {
+      const have = me.lsdb[ospfLsaKey(h)];
+      if (have) lsas.push(have);
+    }
+    if (lsas.length === 0) {
+      logStep(device, "sim-drop", `Link State Request from ${sender.device.name} names LSAs this router does not hold \u2014 nothing to send`);
+      return [];
+    }
+    logStep(device, "sim-ospf", `${sender.device.name} requests ${plural(lsas.length, "LSA")} (${namesOf(lsas)}) \u2014 sending ${lsas.length === 1 ? "it" : "them"} whole in a Link State Update`);
+    return [unicast(router, iface, n, { packet: "lsu", lsas })];
+  }
+  function onLsu(ctx2) {
+    const { device, router, iface, me, sender, p } = ctx2;
+    const n = neighbourOf(ctx2);
+    if (!n || !synchronising(n)) {
+      logStep(device, "sim-drop", `Link State Update from ${sender.device.name} ignored \u2014 no database exchange with it is under way (the neighbour is ${n ? STATE_TEXT[n.state] : "unknown here"}); it will describe these LSAs when the exchange starts`);
+      return [];
+    }
+    const out = [];
+    const fresh = [];
+    let held = 0;
+    for (const lsa of p.lsas ?? []) {
+      const key = ospfLsaKey(lsa);
+      const have = me.lsdb[key];
+      if (have && have.seq >= lsa.seq) {
+        held++;
+        continue;
+      }
+      me.lsdb[key] = lsa;
+      fresh.push(lsa);
+    }
+    const already = held ? `${fresh.length ? "; " : ""}${plural(held, "LSA")} already held, so not flooded again` : "";
+    logStep(device, fresh.length ? "sim-ospf" : "sim-learn", `Link State Update from ${sender.device.name}: ${fresh.length ? `installed ${plural(fresh.length, "new LSA")} (${namesOf(fresh)})` : ""}${already} \u2014 acknowledging`);
+    out.push(unicast(router, iface, n, { packet: "lsack", headers: (p.lsas ?? []).map(headerOf) }));
+    if (fresh.length) {
+      for (const other of Object.values(me.neighbours)) {
+        if (other.state !== "loading") continue;
+        stillWanted(me, other);
+        if (other.wanted.length === 0) {
+          other.state = "full";
+          logStep(device, "sim-ospf", `Every LSA requested from ${other.name} is now held: the two databases match \u2014 adjacency Full`);
+        }
+      }
+      flood(ctx2, fresh, out);
+    }
+    return out;
+  }
+  function flood(ctx2, fresh, out) {
+    const { device, router, me, sender } = ctx2;
+    for (const iface of router.ifaces) {
+      if (!speaks(iface)) continue;
+      const scoped = fresh.filter((lsa) => lsa.area === null || lsa.area === iface.area);
+      if (scoped.length === 0) continue;
+      const roles = ospfSegmentRoles(router, iface);
+      const arrival = iface === ctx2.iface;
+      if (arrival && !(roles && roles.mine === "DR" && ospfRoleOf(roles, sender.routerId) === "DROther")) continue;
+      const to = heardOn(me, iface).filter((n) => synchronising(n) && !(arrival && n.routerId === sender.routerIdText));
+      if (to.length === 0) continue;
+      const designated = !!roles && roles.mine === "DROther";
+      const why = arrival ? `back out ${iface.name} as the designated router, so the rest of the segment gets ${scoped.length === 1 ? "it" : "them"}` : `out ${iface.name}`;
+      logStep(device, "sim-forward", `Flooding ${plural(scoped.length, "new LSA")} ${why} to ${to.map((n) => n.name).join(", ")}${designated ? ` (to the designated routers, ${OSPF_DESIGNATED_IP})` : ""}`);
+      out.push(send(router, iface, designated ? OSPF_DESIGNATED_MAC : OSPF_ALL_ROUTERS_MAC, designated ? OSPF_DESIGNATED_IP : OSPF_ALL_ROUTERS_IP, { packet: "lsu", lsas: scoped }));
+    }
+  }
+  function onLsAck(ctx2) {
+    const count = ctx2.p.headers?.length ?? 0;
+    logStep(ctx2.device, "sim-learn", `${ctx2.sender.device.name} acknowledges ${plural(count, "LSA")} \u2014 no need to send ${count === 1 ? "it" : "them"} again`);
+    return [];
+  }
+  function ospfExchangeOutcome() {
+    const run2 = state.simulation.ospfRun;
+    if (!run2) return null;
+    const model = modelOf(run2);
+    const routers = model.topology.routers;
+    const restarted = new Set((model.originated.get(run2.restart ?? "") ?? []).map(ospfLsaKey));
+    const problems = [];
+    const notes = [];
+    let full = 0, expected = 0;
+    for (const router of routers) {
+      const me = run2.routers[router.device.id];
+      for (const nb of router.neighbours) {
+        const want = ospfAdjacencyIsFull(router, nb) ? "full" : "2-way";
+        const got = me?.neighbours[neighbourKey(nb.via.name, nb.router.routerIdText)]?.state;
+        if (want === "full") expected++;
+        if (got === want) {
+          if (want === "full") full++;
+          continue;
+        }
+        const cable = nb.via.iface.link ? linkDataBlockReason(nb.via.iface.link) : null;
+        problems.push(`${router.device.name}: the adjacency with ${nb.router.device.name} on ${nb.via.name} ${got ? `stopped at ${STATE_TEXT[got]}` : "never started (no Hello arrived)"} \u2014 it should reach ${STATE_TEXT[want]}${cable ? `. ${cable}` : ""}`);
+      }
+      const missing2 = [];
+      for (const key of model.holders.get(router.device.id) ?? []) {
+        const have = me?.lsdb[key];
+        if (!have || have.seq < (restarted.has(key) ? RESTART_SEQ : 1)) missing2.push(key);
+      }
+      if (missing2.length) {
+        const named = model.lsas.filter((lsa) => missing2.includes(ospfLsaKey(lsa)));
+        problems.push(`${router.device.name}: its link-state database lacks ${plural(missing2.length, "LSA")} it should hold (${namesOf(named)})`);
+      }
+      for (const note of ospfAdjacencyNotes(router.device, model.topology)) {
+        if (notes.length < 8 && !notes.includes(`${router.device.name}: ${note}`)) notes.push(`${router.device.name}: ${note}`);
+      }
+    }
+    return { ok: problems.length === 0, routers: routers.length, full: full / 2, expected: expected / 2, lsas: model.lsas.length, problems, notes };
+  }
+  function ospfOutcomeLines(outcome) {
+    const adjacencies = `${outcome.full} of ${outcome.expected} ${outcome.expected === 1 ? "adjacency" : "adjacencies"} Full`;
+    const lines = [];
+    if (outcome.ok) {
+      lines.push(outcome.expected === 0 ? `OSPF: ${plural(outcome.routers, "router")} sent Hellos, but no two are neighbours \u2014 no adjacency to form.` : `OSPF converged: ${plural(outcome.routers, "router")}, ${adjacencies}, every link-state database synchronised (${plural(outcome.lsas, "LSA")}).`);
+    } else {
+      lines.push(`OSPF exchange incomplete: ${plural(outcome.routers, "router")}, ${adjacencies}.`);
+      for (const problem of outcome.problems.slice(0, 8)) lines.push(`  ${problem}`);
+      if (outcome.problems.length > 8) lines.push(`  \u2026 and ${outcome.problems.length - 8} more`);
+      lines.push("  The routing table is computed from the configuration, not from these packets, so `show ip route` still lists the OSPF routes: find what stopped the packets (the Sim Log names each drop).");
+    }
+    for (const note of outcome.notes) lines.push(`  ${note}`);
+    return lines;
+  }
+
   // src/handlers/router.ts
   function internetFacingIface(router, internetId) {
     const ifaces = router.config?.interfaces || [];
@@ -10184,6 +10804,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         logStep(device, "sim-learn", `${frameLabel(frame)} ${ipv4.srcIp}\u2192${ipv4.dstIp} is for ${frame.dstMac}, not this interface's MAC ${ifaceMac} \u2014 not ours to route, ignoring`);
         return outgoing;
       }
+      if (ipv4.payload.type === "ospf") return handleOspfPacket(device, frame, ipv4, ingressIface);
       if (ipv4.dstIp === "255.255.255.255" && ipv4.payload.type === "dhcp") {
         return handleRouterDhcp(device, ingressIface, fromDeviceId, ipv4.payload, ipv4);
       }
@@ -10456,6 +11077,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         return "an 802.1X login";
       case "stp":
         return "a spanning-tree run";
+      case "ospf":
+        return "an OSPF exchange";
       case "attack":
         return "an attack run";
     }
@@ -10544,6 +11167,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     sim.dot1xAuthorized = false;
     sim.dot1xFailure = null;
     sim.wifiFailure = null;
+    sim.ospfRun = setup.ospfRun ?? null;
     sim.stormDetected = false;
     sim.diagnosis = [];
     sim.arpDrops = {};
@@ -10579,6 +11203,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         return `802.1X authenticating ${target || "supplicant"}...`;
       case "stp":
         return "Spanning tree: advertising BPDUs from the root bridge...";
+      case "ospf":
+        return sim.ospfRun?.restart ? `OSPF: ${getDevice(sim.ospfRun.restart)?.name ?? "the router"} restarts and multicasts a Hello on each OSPF interface...` : "OSPF: every router multicasts a Hello on each OSPF interface to find its neighbours...";
       case "attack":
         return "Red Team: launching attacks...";
       case "ping":
@@ -10602,6 +11228,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         return sim.dot1xAuthorized;
       case "stp":
         return !sim.stormDetected;
+      case "ospf":
+        return !sim.stormDetected && (ospfExchangeOutcome()?.ok ?? false);
       case "attack":
         return sim.scanOpen.length > 0 || sim.sweepLive.length > 0 || sim.arpPoisoned.length > 0;
       case "ping":
@@ -10874,6 +11502,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       const inner = payload.payload;
       if (inner.type === "dhcp") return opt.silentDhcp;
       if (inner.type === "dns") return opt.silentDns;
+      if (inner.type === "ospf") return opt.silentOspf;
     }
     return false;
   }
@@ -11065,9 +11694,12 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     logStep(device, "sim-drop", `${frameLabel(frame)} came back round to cross ${linkName(link)} (${device.name} \u2192 ${peer?.name ?? "?"}) again \u2014 a switching loop: nothing blocks the redundant link, so its copies will circulate forever`);
     return true;
   }
+  function runsInRounds(mode) {
+    return mode === "ospf";
+  }
   function settleStep() {
     const sim = state.simulation;
-    if (sim.transits.length === 0 && sim.events.length > 0 && sim.status === "running") {
+    if (sim.events.length > 0 && sim.status === "running" && (sim.transits.length === 0 || runsInRounds(sim.mode))) {
       processNextStep();
       return;
     }
@@ -11158,6 +11790,10 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         break;
       case "stp":
         verb = "stp";
+        break;
+      case "ospf":
+        verb = "ospf";
+        mark = ospfExchangeOutcome()?.ok ? " \u2713" : " \u2717";
         break;
       case "attack":
         verb = "scan";
@@ -11330,6 +11966,16 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         out("", `Spanning tree converged.
   Root bridge: ${rootNames}
   Blocking ports: ${blocked} (${blocked === 1 ? "1 redundant link cut" : blocked === 0 ? "no loop to break" : blocked + " redundant links cut"})`);
+      }
+    } else if (sim.mode === "ospf") {
+      const outcome = ospfExchangeOutcome();
+      if (outcome) {
+        if (!outcome.ok) sim.diagnosis.push(...outcome.problems);
+        if (!sim.headless) {
+          const lines = ospfOutcomeLines(outcome);
+          out(outcome.ok ? "" : "error", lines.join("\n"));
+          dom.modeLabel.textContent = lines[0];
+        }
       }
     } else if (sim.mode === "attack") {
       const lines = buildAttackReport(sim);
@@ -12578,6 +13224,34 @@ No OSPF routes.`;
     lines.push(` Learned routes: ${ospf.learnedRoutes.length}`);
     return lines.join("\n");
   }
+  function showRouterOspfDatabase(router) {
+    if (!router.config?.ospf?.enabled) return OSPF_OFF;
+    const db = ospfDatabase();
+    const view = db.topology.routers.find((r) => r.device === router);
+    if (!view) return OSPF_OFF;
+    const held = db.holders.get(router.id) ?? /* @__PURE__ */ new Set();
+    const mine = db.lsas.filter((lsa) => held.has(ospfLsaKey(lsa)));
+    const seq = (n) => `0x${(2147483648 + n).toString(16)}`;
+    const row = (id, adv, seqText, last) => `${id.padEnd(19)}${adv.padEnd(16)}${seqText.padEnd(12)}${last}`;
+    const lines = ["", `       OSPF Router with ID (${view.routerIdText})`];
+    for (const area of view.areas) {
+      const routers = mine.filter((lsa) => lsa.kind === "router" && lsa.area === area);
+      const summaries = mine.filter((lsa) => lsa.kind === "summary" && lsa.area === area);
+      lines.push("", `                Router Link States (Area ${ospfAreaText(area)})`, "", row("Link ID", "ADV Router", "Seq#", "Links"));
+      for (const lsa of routers) lines.push(row(lsa.id, lsa.advRouter, seq(lsa.seq), String(lsa.links?.length ?? 0)));
+      if (summaries.length) {
+        lines.push("", `                Summary Link States (Area ${ospfAreaText(area)})`, "", row("Link ID", "ADV Router", "Seq#", "Cost"));
+        for (const lsa of summaries) lines.push(row(lsa.id, lsa.advRouter, seq(lsa.seq), String(lsa.metric ?? "")));
+      }
+    }
+    const externals = mine.filter((lsa) => lsa.kind === "external");
+    if (externals.length) {
+      lines.push("", "                AS External Link States", "", row("Link ID", "ADV Router", "Seq#", "Metric"));
+      for (const lsa of externals) lines.push(row(lsa.id, lsa.advRouter, seq(lsa.seq), `E2 ${lsa.metric ?? ""}`));
+    }
+    lines.push("", ` ${mine.length} LSA${mine.length === 1 ? "" : "s"} held. Every router in an area holds the same ones \u2014 watch them being exchanged with: clear ip ospf process`);
+    return lines.join("\n");
+  }
   var ospfInterfaceCostNote = "a link with no bandwidth set costs 10; ip ospf cost overrides";
   function showRouterOspfNeighbors(router) {
     if (!router.config?.ospf?.enabled) return OSPF_OFF;
@@ -12752,6 +13426,8 @@ No RIP routes.`;
     { tokens: ["show", "ip", "route", "ospf"], modes: ALL_ROUTER_MODES },
     { tokens: ["show", "ip", "ospf"], modes: ALL_ROUTER_MODES },
     { tokens: ["show", "ip", "ospf", "neighbor"], modes: ALL_ROUTER_MODES },
+    { tokens: ["show", "ip", "ospf", "database"], modes: ALL_ROUTER_MODES },
+    { tokens: ["clear", "ip", "ospf", "process"], modes: ["privileged", "config"] },
     { tokens: ["do"], args: true, modes: ["config", "interface", "rip", "ospf"] },
     { tokens: ["hostname"], args: true, modes: ["config"] },
     { tokens: ["interface"], args: true, modes: ["config"] },
@@ -13144,8 +13820,32 @@ No RIP routes.`;
       terminalLine("", showRouterOspfNeighbors(router));
       return true;
     }
+    if (lower === "show ip ospf database") {
+      terminalLine("", showRouterOspfDatabase(router));
+      return true;
+    }
     if (lower === "show ip ospf") {
       terminalLine("", showRouterOspf(router));
+      return true;
+    }
+    if (lower === "clear ip ospf process") {
+      if (clearCommandRefused(["privileged", "config"])) return true;
+      if (!router.config?.ospf?.enabled) {
+        terminalLine("error", "% OSPF is not enabled on this router.");
+        return true;
+      }
+      const busy = animatedRunBlockReason();
+      if (busy) {
+        terminalLine("error", busy);
+        return true;
+      }
+      const setup = buildOspfEvents(router);
+      if (typeof setup === "string") {
+        terminalLine("error", `% ${setup}`);
+        return true;
+      }
+      startSimulation(setup, router.id, "", "ospf");
+      if (state.options.silentOspf) terminalLine("muted", "Silent OSPF is on (Settings): the exchange runs, but its packets are not shown.");
       return true;
     }
     if (lower === "show ip rip status") {
@@ -14954,6 +15654,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     "udp",
     "dns",
     "dhcp",
+    "ospf",
     "stp",
     "bpdu",
     "wlan",
@@ -14972,6 +15673,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     { label: "HTTP", token: "http" },
     { label: "DNS", token: "dns" },
     { label: "DHCP", token: "dhcp" },
+    { label: "OSPF", token: "ospf" },
     { label: "STP", token: "stp" },
     { label: "802.1X", token: "dot1x" },
     { label: "802.11", token: "wlan" },
@@ -15015,6 +15717,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
         return p.type === "ipv4" && p.payload.type === "dns";
       case "dhcp":
         return p.type === "ipv4" && p.payload.type === "dhcp";
+      case "ospf":
+        return p.type === "ipv4" && p.payload.type === "ospf";
       case "udp":
         return p.type === "ipv4" && (p.payload.type === "dns" || p.payload.type === "dhcp");
       default:
@@ -15655,6 +16359,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     dom.optSilentDns.checked = state.options.silentDns;
     dom.optSilentWifi.checked = state.options.silentWifi;
     dom.optSilentStp.checked = state.options.silentStp;
+    dom.optSilentOspf.checked = state.options.silentOspf;
     dom.optInstantDns.checked = state.options.instantDns;
     dom.optAutosave.checked = state.options.autosave;
     dom.optLevel.value = state.level;
@@ -16604,7 +17309,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
         ["Src IP", p.srcIp],
         ["Dst IP", p.dstIp],
         ["TTL", String(p.ttl)],
-        ["Protocol", p.protocol === 1 ? "1 (ICMP)" : p.protocol === 6 ? "6 (TCP)" : p.protocol === 17 ? "17 (UDP)" : String(p.protocol)]
+        ["Protocol", p.protocol === 1 ? "1 (ICMP)" : p.protocol === 6 ? "6 (TCP)" : p.protocol === 17 ? "17 (UDP)" : p.protocol === 89 ? "89 (OSPF)" : String(p.protocol)]
       );
       const inner = p.payload;
       if (inner.type === "icmp") {
@@ -16632,6 +17337,26 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       } else if (inner.type === "dns") {
         rows.push(["DNS", inner.op], ["Transaction id", String(inner.id)], ["Name", inner.name]);
         if (inner.op === "response") rows.push(["Answer", inner.address || "NXDOMAIN"]);
+      } else if (inner.type === "ospf") {
+        const types = { hello: "1 (Hello)", dbd: "2 (Database Description)", lsr: "3 (Link State Request)", lsu: "4 (Link State Update)", lsack: "5 (Link State Acknowledgement)" };
+        const listed = (headers) => (headers ?? []).map((h) => `${ospfLsaText(h)}, seq ${ospfSeqText(h.seq)}`).join("; ") || "none";
+        rows.push(["OSPF packet type", types[inner.packet]], ["Router ID", inner.routerId], ["Area", intToIpv4(inner.area)]);
+        if (inner.packet === "hello") {
+          rows.push(
+            ["Network", inner.network ?? ""],
+            ["Neighbours heard", inner.neighbours?.length ? inner.neighbours.join(", ") : "none yet"],
+            ["Designated router", inner.dr ?? "0.0.0.0"],
+            ["Backup designated router", inner.bdr ?? "0.0.0.0"]
+          );
+        } else if (inner.packet === "dbd") {
+          rows.push(["Flags", ospfDbdFlags(inner)], ["DD sequence", String(inner.seq ?? "")], ["LSA headers", listed(inner.headers)]);
+        } else if (inner.packet === "lsr") {
+          rows.push(["Requested LSAs", listed(inner.headers)]);
+        } else if (inner.packet === "lsack") {
+          rows.push(["Acknowledged LSAs", listed(inner.headers)]);
+        } else {
+          (inner.lsas ?? []).forEach((lsa, n) => rows.push([`LSA ${n + 1}`, ospfLsaDetail(lsa)]));
+        }
       }
     }
     dom.detailsPanel.innerHTML = `
@@ -17377,7 +18102,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
         { id: "optSilentDhcp", title: "Silent DHCP", body: "Skip the DORA animation; a host takes its lease instantly." },
         { id: "optSilentDns", title: "Silent DNS", body: "Skip the query/response animation; names resolve instantly before the ping or connection." },
         { id: "optSilentWifi", title: "Silent WiFi association", body: "Skip the 802.11 probe / auth / association (and WPA2) frames when a laptop joins an access point." },
-        { id: "optSilentStp", title: "Silent spanning tree", body: "Skip the BPDU frames when the spanning tree advertises. The tree still converges and blocks loops \u2014 only the control-plane animation is hidden." }
+        { id: "optSilentStp", title: "Silent spanning tree", body: "Skip the BPDU frames when the spanning tree advertises. The tree still converges and blocks loops \u2014 only the control-plane animation is hidden." },
+        { id: "optSilentOspf", title: "Silent OSPF", body: "Skip the OSPF packets \u2014 Hello, Database Description, Link State Request, Update and Acknowledgement \u2014 when the routers form their adjacencies (the console's ospf command, or clear ip ospf process in a router's terminal). The routes are the same either way: they are computed from the configuration. The learner level sets this switch when it changes \u2014 on at Basic, where routes simply appear, and off from Intermediate up, where the exchange is there to be watched \u2014 and it can be flipped by hand at any level." }
       ]
     },
     {
@@ -18666,6 +19392,9 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   ];
   var DEFAULT_LEVEL = "advanced";
   var RANK = { basic: 0, intermediate: 1, advanced: 2 };
+  function routingPacketsSilentAt(level) {
+    return level === "basic";
+  }
   function isNetworkLevel(value) {
     return value in RANK;
   }
@@ -18890,6 +19619,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     { param: "silentdns", key: "silentDns", def: false },
     { param: "silentwifi", key: "silentWifi", def: false },
     { param: "silentstp", key: "silentStp", def: false },
+    { param: "silentospf", key: "silentOspf", def: false, byLevel: true },
     { param: "instantdns", key: "instantDns", def: true },
     // Parsed, never emitted: `?autosave=0` makes a page that neither restores
     // nor saves (a lab bookmark), but a shared link must not carry the sender's
@@ -18961,8 +19691,9 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   }
   function buildSettingsQuery() {
     const params = new URLSearchParams();
-    for (const { param, key, def, parseOnly } of BOOL_PARAMS) {
-      if (!parseOnly && state.options[key] !== def) params.set(param, state.options[key] ? "1" : "0");
+    for (const { param, key, def, parseOnly, byLevel } of BOOL_PARAMS) {
+      const expected = byLevel ? routingPacketsSilentAt(state.level) : def;
+      if (!parseOnly && state.options[key] !== expected) params.set(param, state.options[key] ? "1" : "0");
     }
     if (state.level !== DEFAULT_LEVEL) params.set("level", state.level);
     if (state.theme !== DEFAULT_THEME) params.set("theme", state.theme);
@@ -19244,7 +19975,10 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     if (!toolAvailable(state.tool)) setTool("select");
   }
   function setLearnerLevel(change) {
-    if (change.level) state.level = change.level;
+    if (change.level && change.level !== state.level) {
+      state.level = change.level;
+      state.options.silentOspf = routingPacketsSilentAt(change.level);
+    }
     if (change.securityTrack !== void 0) state.options.securityTrack = change.securityTrack;
     applyLevel();
     sync().syncOptionControls();
@@ -19945,6 +20679,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     bindOptionToggle(dom.optSilentDns, "silentDns");
     bindOptionToggle(dom.optSilentWifi, "silentWifi");
     bindOptionToggle(dom.optSilentStp, "silentStp");
+    bindOptionToggle(dom.optSilentOspf, "silentOspf");
     bindOptionToggle(dom.optInstantDns, "instantDns");
     dom.optLevel.addEventListener("change", () => {
       if (isNetworkLevel(dom.optLevel.value)) setLearnerLevel({ level: dom.optLevel.value });
@@ -20987,6 +21722,22 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     if (result.includes("already")) return ok(`${sw.name}: ${result.charAt(0).toLowerCase()}${result.slice(1)}`);
     return ok(sub === "priority" ? `${sw.name}: bridge priority ${n}.` : `${sw.name}: spanning tree ${enable ? "enabled" : "disabled"}.`);
   }
+  function cmdOspf(args) {
+    if (args.length > 1) return err("Usage: ospf (every router starts cold) | ospf <router> (that router restarts)");
+    let restart;
+    if (args.length === 1) {
+      const router = resolveDevice(args[0]);
+      if (typeof router === "string") return err(router);
+      restart = router;
+    }
+    const busy = animatedRunBlockReason();
+    if (busy) return err(busy);
+    const setup = buildOspfEvents(restart);
+    if (typeof setup === "string") return err(setup);
+    startSimulation(setup, restart?.id ?? "", "", "ospf");
+    const hidden = state.options.silentOspf ? " Silent OSPF is on, so the packets are not shown \u2014 turn it off in Settings to watch them." : "";
+    return ok(`${restart ? `OSPF restart of ${restart.name}` : "OSPF exchange"} started.${hidden}`);
+  }
   var RUN_TRACE = { trace: true };
   function runOutput(r, line, flow) {
     if (r.success) return { ok: true, data: r, output: [line] };
@@ -21012,6 +21763,21 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
         data: r,
         output: [r.success ? `stp: spanning tree converged \u2014 ${blocked} port(s) blocking (${r.steps} BPDUs)` : "stp: broadcast storm \u2014 no spanning tree to break the loop"]
       };
+    }
+    if (mode === "ospf") {
+      let restart;
+      if (args[1]) {
+        const router = resolveDevice(args[1]);
+        if (typeof router === "string") return err(router);
+        restart = router;
+      }
+      const setup = buildOspfEvents(restart);
+      if (typeof setup === "string") return err(setup);
+      const r = runSimulationHeadless(setup, restart?.id ?? setup.events[0]?.fromDeviceId ?? "", "", "ospf", null, purpose, RUN_TRACE);
+      const outcome = ospfExchangeOutcome();
+      const lines = r.storm ? [STORM_DIAGNOSIS] : outcome ? ospfOutcomeLines(outcome) : ["ospf: no result"];
+      lines[0] = `ospf: ${lines[0].replace(/^OSPF:? ?/, "")} (${r.steps} steps)`;
+      return { ok: r.success, data: r, output: lines };
     }
     if (mode === "dot1x") {
       const host = resolveDevice(args[1]);
@@ -21443,6 +22209,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     role: cmdRole,
     rulelang: cmdRuleLang,
     stp: cmdStp,
+    ospf: cmdOspf,
     mirror: cmdMirror,
     web: cmdWeb,
     idsrule: cmdIdsRule,
@@ -21517,6 +22284,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     managed: "managed <switch> [on|off] (enable the switch's management plane: VLANs, STP, port security)",
     role: "role <router> border|internal (set the router's placement archetype \u2014 border faces the outside)",
     rulelang: "rulelang <firewall|router> iptables|nftables (which language its view / add-rule form / export speak; both shells always parse either)",
+    ospf: "ospf (animate the OSPF packets: every router starts cold \u2014 Hellos, database exchange, link-state updates) | ospf <router> (that router restarts; the rest stay converged). Configure OSPF in the router's shell: cli <router> router ospf",
     stp: "stp (animate the BPDU exchange) | stp <switch> on|off | stp <switch> priority <n> (default on for managed switches)",
     mirror: "mirror <switch> <dst-port> [src-port\u2026] | mirror <switch> off (SPAN: copy traffic to a monitor port for an IDS)",
     web: "web <server> on|off [title] (enable/disable the server's HTTP service)",
@@ -21529,7 +22297,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     connect: "connect <src> <dst> <port> (animated TCP handshake)",
     http: "http <src> <host>[:port][/path] [path] (animated HTTP GET over the TCP handshake)",
     associate: "associate <laptop> (animate the 802.11 join: probe/auth/assoc + WPA2 if secured)",
-    run: "run ping <src> <dst> | run connect <src> <dst> <port> | run http <src> <host> | run resolve <src> <name> | run dhcp <host> | run associate <laptop> | run dot1x <host> | run stp (headless, returns result)",
+    run: "run ping <src> <dst> | run connect <src> <dst> <port> | run http <src> <host> | run resolve <src> <name> | run dhcp <host> | run associate <laptop> | run dot1x <host> | run stp | run ospf [router] (headless, returns result)",
     traceroute: "traceroute <src> <dst> (hop-by-hop via TTL)",
     play: "resume",
     pause: "pause",
@@ -22357,7 +23125,10 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     const urlSettings = parseSettingsFromUrl(window.location.search);
     Object.assign(state.options, urlSettings.options);
     if (urlSettings.speed != null) state.simulation.speed = urlSettings.speed;
-    if (urlSettings.level) state.level = urlSettings.level;
+    if (urlSettings.level) {
+      state.level = urlSettings.level;
+      if (urlSettings.options.silentOspf === void 0) state.options.silentOspf = routingPacketsSilentAt(urlSettings.level);
+    }
     resizeCanvas();
     setInspectorWidth(state.inspectorWidth);
     state.pan = { x: dom.canvas.getBoundingClientRect().width / 2, y: dom.canvas.getBoundingClientRect().height / 2 };

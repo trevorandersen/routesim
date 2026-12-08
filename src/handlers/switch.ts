@@ -12,7 +12,7 @@ import { normaliseMacAddress, deriveMac } from "../utils";
 import { createBpduFrame, BROADCAST_MAC, frameLabel } from "../frame";
 import { isStpParticipant } from "../stp";
 import { runIdsRules } from "../snort";
-import { logStep } from "./shared";
+import { logStep, isGroupMac } from "./shared";
 import type { OutgoingFrame } from "./shared";
 import { handleDot11, handleDot1x } from "./access";
 
@@ -177,10 +177,12 @@ export function processAtSwitch(device: Device, frame: EthernetFrame, fromDevice
         logStep(device, "sim-drop", `Drop ${frameLabel(frame)} — ${frame.dstMac} was learnt on ingress port ${entry.port}, so the switch filters it (the destination is on the segment it came from)`);
       }
     } else {
-      // Unknown unicast — flood
+      // Unknown unicast — flood. A multicast frame (a routing protocol's
+      // group address) is flooded the same way: the switch does not track
+      // group membership, so every port in the VLAN gets a copy.
       forwardPorts = floodPorts();
       const portNames = forwardPorts.map(i => `Ethernet${i + 1}`).join(", ");
-      logStep(device, "sim-forward", `Flood ${frameLabel(frame)} → ${portNames} (unknown unicast)`);
+      logStep(device, "sim-forward", `Flood ${frameLabel(frame)} → ${portNames || "(none)"} (${isGroupMac(frame.dstMac) ? "multicast" : "unknown unicast"})`);
     }
   }
 

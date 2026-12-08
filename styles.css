@@ -2020,6 +2020,7 @@
     .terminal-line.sim-nat   { color: #2dd4bf; }
     .terminal-line.sim-dns   { color: #22d3ee; }
     .terminal-line.sim-stp   { color: #a5b4fc; }
+    .terminal-line.sim-ospf  { color: #f9a8d4; }
     .terminal-line.sim-ids   { color: #fb7185; }
     .terminal-line.sim-attack { color: #f43f5e; }
 
@@ -2049,6 +2050,7 @@
     .sim-log-line.sim-drop    { color: #f87171; }
     .sim-log-line.sim-dhcp    { color: #a78bfa; }
     .sim-log-line.sim-stp     { color: #a5b4fc; }
+    .sim-log-line.sim-ospf    { color: #f9a8d4; }
     .sim-log-line.sim-ids     { color: #fb7185; }
     .sim-log-line.sim-attack  { color: #f43f5e; }
 
@@ -2131,6 +2133,7 @@
     .pkt-dot11      td { color: #2dd4bf; }
     .pkt-dot1x      td { color: #e879f9; }
     .pkt-stp        td { color: #a5b4fc; }
+    .pkt-ospf       td { color: #f9a8d4; }
     .pkt-macsec     td { color: #5eead4; font-style: italic; }
     .pkt-bad        td { color: #f87171; }
     .pkt-row td.pkt-num,

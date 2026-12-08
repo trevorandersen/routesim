@@ -26,12 +26,18 @@
  * Learned routes are derived state (like RIP's and STP's): cleared and
  * recomputed from the live topology at each convergence, never serialised.
  *
- * Deliberately simplified — see docs/src/ospf.md: convergence is instant (no
- * hello/dead timers, no LSA flooding or ageing to watch), one best path per
- * destination (no equal-cost multipath), no stub areas or virtual links, no
- * authentication, and the designated router is elected for display only.
+ * The routes come from this computation, at once. The PACKETS that would carry
+ * the same knowledge — Hellos, the database exchange, link-state updates — are
+ * a separate, animated run (handlers/ospf.ts) that a learner can watch; its
+ * end state is checked against `ospfDatabase()` here, so the two cannot
+ * quietly disagree.
+ *
+ * Deliberately simplified — see docs/src/ospf.md: no hello/dead timers and no
+ * LSA ageing, one best path per destination (no equal-cost multipath), no stub
+ * areas or virtual links, no authentication, no network (type 2) LSAs, and the
+ * designated router is simply the highest router id on the segment.
  */
-import type { Device, NamedRouterIface, OspfRoute, OspfRouteKind } from "./types";
+import type { Device, NamedRouterIface, OspfRoute, OspfRouteKind, OspfLsa, OspfLsaHeader } from "./types";
 import { state } from "./state";
 import { routerInterfacesWithNames } from "./devices";
 import { routerIfacesShareSegment } from "./simulation";
@@ -82,6 +88,10 @@ export interface OspfIface {
   cost: number;
   passive: boolean;
   up: boolean;            // the cable is not shut
+  // A cable straight to another router is a point-to-point link: two routers,
+  // always synchronised, no designated router. Anything else (a switch, a hub,
+  // an AP) is a shared segment, which elects one.
+  pointToPoint: boolean;
 }
 
 /** A neighbour heard on one interface. */
@@ -134,6 +144,7 @@ function buildOspfRouter(device: Device, index: number): OspfRouter {
     ifaces.push({
       iface, name: iface.name, ip: iface.config.ipv4Address!, network, area,
       cost: ospfInterfaceCost(iface), passive: passive.includes(iface.name), up: !iface.link?.shutdown,
+      pointToPoint: iface.peer.type === "router",
     });
   }
   const explicit = parseIpv4(ospf.routerId ?? "");
@@ -156,7 +167,7 @@ function onOneSegment(a: NamedRouterIface, b: NamedRouterIface): boolean {
 }
 
 // Why two interfaces on one segment are not neighbours — null when they are.
-function adjacencyBlock(a: OspfRouter, ai: OspfIface, b: OspfRouter, bi: OspfIface): string | null {
+export function ospfAdjacencyBlock(a: OspfRouter, ai: OspfIface, b: OspfRouter, bi: OspfIface): string | null {
   if (ai.area === null) return `no network statement on ${a.device.name} covers ${ai.name} (${ai.ip})`;
   if (bi.area === null) return `no network statement on ${b.device.name} covers its ${bi.name} (${bi.ip})`;
   if (ai.network !== bi.network) return `subnet mismatch (${ai.network} here, ${bi.network} on ${b.device.name})`;
@@ -242,17 +253,29 @@ function offer(table: Map<string, Candidate>, network: string, cost: number, hop
 
 const kindOf = (network: string, base: OspfRouteKind): OspfRouteKind => network === DEFAULT_NET ? "external" : base;
 
+/** A network an area border router advertises into an area it borders. */
+interface OspfSummary { abr: OspfRouter; area: number; network: string; cost: number }
+
 /**
  * Recompute every OSPF router's learned routes from the live topology.
  * Idempotent; every reader of `ospf.learnedRoutes` calls it first.
  */
 export function runOspfConvergence(): { routers: number; adjacencies: number; routes: number } {
+  const { routers, adjacencies, routes } = converge(null);
+  return { routers: routers.length, adjacencies, routes };
+}
+
+// The convergence itself. `summaries`, when given, collects what each area
+// border router advertises into each of its areas — the summary LSAs of the
+// link-state database (ospfDatabase); the routing run passes null and pays
+// nothing for it.
+function converge(summaries: OspfSummary[] | null): { routers: OspfRouter[]; adjacencies: number; routes: number } {
   // A router that stopped running OSPF (powered off, disabled) keeps nothing.
   for (const d of state.devices) {
     if (d.type === "router" && d.config?.ospf?.learnedRoutes?.length) d.config.ospf.learnedRoutes = [];
   }
   const { routers } = buildOspfTopology();
-  if (routers.length === 0) return { routers: 0, adjacencies: 0, routes: 0 };
+  if (routers.length === 0) return { routers, adjacencies: 0, routes: 0 };
   const n = routers.length;
 
   // What each router itself puts into each area: its interface networks there
@@ -311,6 +334,7 @@ export function runOspfConvergence(): { routers: number; adjacencies: number; ro
         }
       }
       intoBackbone.set(abr.index, summary);
+      if (summaries) for (const [network, cost] of summary) if (network !== DEFAULT_NET) summaries.push({ abr, area: BACKBONE, network, cost });
     }
     // What each backbone router can reach across area 0 beyond area 0 itself.
     const viaBackbone: Map<string, number>[] = routers.map(() => new Map());
@@ -340,6 +364,7 @@ export function runOspfConvergence(): { routers: number; adjacencies: number; ro
         if (area === BACKBONE) continue;
         const inArea = areaCosts.get(area)![abr.index];
         const perRouter = paths.get(area)!;
+        if (summaries) for (const [network, cost] of outside) if (network !== DEFAULT_NET && !inArea.has(network)) summaries.push({ abr, area, network, cost });
         for (const router of routers) {
           // An ABR takes inter-area routes from the backbone only.
           if (router === abr || abrs.includes(router)) continue;
@@ -374,7 +399,126 @@ export function runOspfConvergence(): { routers: number; adjacencies: number; ro
     router.device.config!.ospf!.learnedRoutes = learned;
     routes += learned.length;
   }
-  return { routers: n, adjacencies: adjacencies / 2, routes };
+  return { routers, adjacencies: adjacencies / 2, routes };
+}
+
+// ─── Designated routers ──────────────────────────────────────────────────────
+
+export type OspfRole = "DR" | "Backup" | "DROther";
+
+/** Who the designated router and its backup are on one interface's segment:
+ *  the highest router id is the DR, the next the backup (no priorities, no
+ *  wait timer — see docs/src/ospf.md). Null when there is no election: a
+ *  point-to-point link, or no neighbour heard there. */
+export interface OspfSegmentRoles {
+  dr: number; drIp: string;
+  bdr: number | null; bdrIp: string | null;
+  mine: OspfRole;
+}
+
+export function ospfSegmentRoles(me: OspfRouter, iface: OspfIface): OspfSegmentRoles | null {
+  if (iface.pointToPoint) return null;
+  let dr = me.routerId, drIp = iface.ip;
+  let bdr: number | null = null, bdrIp: string | null = null;
+  let heard = false;
+  for (const nb of me.neighbours) {
+    if (nb.via !== iface) continue;
+    heard = true;
+    const id = nb.router.routerId;
+    if (id > dr) { bdr = dr; bdrIp = drIp; dr = id; drIp = nb.facing.ip; }
+    else if (bdr === null || id > bdr) { bdr = id; bdrIp = nb.facing.ip; }
+  }
+  if (!heard) return null;
+  return { dr, drIp, bdr, bdrIp, mine: ospfRoleOf({ dr, bdr }, me.routerId) };
+}
+
+export function ospfRoleOf(roles: { dr: number; bdr: number | null }, routerId: number): OspfRole {
+  return routerId === roles.dr ? "DR" : routerId === roles.bdr ? "Backup" : "DROther";
+}
+
+/** Do these two neighbours synchronise their databases? Always on a
+ *  point-to-point link; on a shared segment every router forms a full adjacency
+ *  with the DR and the backup, and two DROthers stay 2-Way. */
+export function ospfAdjacencyIsFull(me: OspfRouter, nb: OspfNeighbour): boolean {
+  const roles = ospfSegmentRoles(me, nb.via);
+  return !roles || roles.mine !== "DROther" || ospfRoleOf(roles, nb.router.routerId) !== "DROther";
+}
+
+// ─── The link-state database ─────────────────────────────────────────────────
+
+/** How one LSA is identified in a database: its flooding scope, kind, id and originator. */
+export function ospfLsaKey(lsa: Pick<OspfLsaHeader, "kind" | "id" | "advRouter" | "area">): string {
+  return `${lsa.area ?? "as"}|${lsa.kind}|${lsa.id}|${lsa.advRouter}`;
+}
+
+/** The LSAs a router originates itself — what its database holds before it has
+ *  heard anyone: a router LSA per area it is in, the summaries it advertises as
+ *  an area border router, and the default when it is the internet edge. */
+export interface OspfDatabase {
+  topology: OspfTopology;
+  lsas: OspfLsa[];                      // every LSA of the converged domain (sequence number 1)
+  originated: Map<string, OspfLsa[]>;   // device id → the LSAs that router originates
+  holders: Map<string, Set<string>>;    // device id → the keys of the LSAs it ends up holding
+}
+
+/**
+ * The link-state database the configuration converges to: which LSAs exist,
+ * and which routers hold each. An area-scoped LSA (router, summary) reaches
+ * every router joined to its originator by full adjacencies inside that area;
+ * the external default floods through the whole OSPF domain.
+ */
+export function ospfDatabase(): OspfDatabase {
+  const summaries: OspfSummary[] = [];
+  const { routers } = converge(summaries);
+  const lsas: OspfLsa[] = [];
+  const originated = new Map<string, OspfLsa[]>();
+  const origins: OspfRouter[] = [];
+  const add = (router: OspfRouter, lsa: OspfLsa) => {
+    lsas.push(lsa);
+    origins.push(router);
+    let mine = originated.get(router.device.id);
+    if (!mine) originated.set(router.device.id, mine = []);
+    mine.push(lsa);
+  };
+  for (const router of routers) {
+    for (const area of router.areas) {
+      add(router, {
+        kind: "router", id: router.routerIdText, advRouter: router.routerIdText, area, seq: 1,
+        links: router.ifaces.filter(i => i.area === area && i.up).map(i => ({
+          network: i.network, cost: i.cost,
+          neighbours: router.neighbours.filter(nb => nb.via === i).map(nb => nb.router.routerIdText),
+        })),
+      });
+    }
+    if (router.isEdge && router.areas.length) {
+      add(router, { kind: "external", id: DEFAULT_NET, advRouter: router.routerIdText, area: null, seq: 1, metric: OSPF_DEFAULT_ROUTE_METRIC });
+    }
+  }
+  for (const s of summaries) {
+    add(s.abr, { kind: "summary", id: s.network, advRouter: s.abr.routerIdText, area: s.area, seq: 1, metric: s.cost });
+  }
+  // Who ends up holding each LSA: flood it from its originator.
+  const holders = new Map<string, Set<string>>(routers.map(r => [r.device.id, new Set<string>()]));
+  const seen: boolean[] = new Array(routers.length);
+  for (let i = 0; i < lsas.length; i++) {
+    const lsa = lsas[i];
+    const key = ospfLsaKey(lsa);
+    seen.fill(false);
+    const queue = [origins[i]];
+    seen[origins[i].index] = true;
+    while (queue.length) {
+      const router = queue.pop()!;
+      holders.get(router.device.id)!.add(key);
+      for (const nb of router.neighbours) {
+        if (seen[nb.router.index]) continue;
+        if (lsa.area !== null && nb.via.area !== lsa.area) continue;
+        if (!ospfAdjacencyIsFull(router, nb)) continue;
+        seen[nb.router.index] = true;
+        queue.push(nb.router);
+      }
+    }
+  }
+  return { topology: { routers }, lsas, originated, holders };
 }
 
 // ─── What the show commands read ─────────────────────────────────────────────
@@ -385,12 +529,12 @@ export interface OspfNeighbourRow {
   address: string;      // the neighbour's interface address
   iface: string;        // this router's interface
   area: number;
-  state: string;        // "Full/DR", "Full/Backup", "Full/DROther", "2-Way/DROther"
+  state: string;        // "Full/DR", "Full/Backup", "Full/DROther", "2-Way/DROther"; "Full/-" on a point-to-point link
 }
 
-/** A router's neighbours, with the designated-router role each holds on its
- *  segment (highest router id is DR, next is the backup; every router forms a
- *  full adjacency with those two, and stays 2-Way with the rest). */
+/** A router's neighbours, with the designated-router role each holds on a
+ *  shared segment (highest router id is DR, next is the backup; every router
+ *  forms a full adjacency with those two, and stays 2-Way with the rest). */
 export function ospfNeighbours(router: Device, topology: OspfTopology = buildOspfTopology()): OspfNeighbourRow[] {
   const me = topology.routers.find(r => r.device === router);
   if (!me) return [];
@@ -398,13 +542,10 @@ export function ospfNeighbours(router: Device, topology: OspfTopology = buildOsp
   for (const iface of me.ifaces) {
     const onSegment = me.neighbours.filter(nb => nb.via === iface);
     if (!onSegment.length) continue;
-    const ids = [me.routerId, ...onSegment.map(nb => nb.router.routerId)].sort((a, b) => b - a);
-    const [dr, bdr] = ids;
-    const role = (id: number) => id === dr ? "DR" : id === bdr ? "Backup" : "DROther";
-    const mine = role(me.routerId);
+    const roles = ospfSegmentRoles(me, iface);
     for (const nb of onSegment) {
-      const theirs = role(nb.router.routerId);
-      const full = mine !== "DROther" || theirs !== "DROther";
+      const theirs = roles ? ospfRoleOf(roles, nb.router.routerId) : "-";   // "-": a point-to-point link elects nobody
+      const full = !roles || roles.mine !== "DROther" || theirs !== "DROther";
       rows.push({
         routerId: nb.router.routerIdText, name: nb.router.device.name, address: nb.facing.ip,
         iface: iface.name, area: iface.area as number, state: `${full ? "Full" : "2-Way"}/${theirs}`,
@@ -439,7 +580,7 @@ export function ospfAdjacencyNotes(router: Device, topology: OspfTopology = buil
       for (const theirs of view.ifaces) {
         if (!theirs.up || !onOneSegment(mine.iface, theirs.iface)) continue;
         if (me.neighbours.some(nb => nb.via === mine && nb.facing === theirs)) continue;
-        const why = adjacencyBlock(me, mine, view, theirs);
+        const why = ospfAdjacencyBlock(me, mine, view, theirs);
         if (why) notes.push(`No adjacency with ${other.name} on ${mine.name}: ${why}.`);
       }
     }

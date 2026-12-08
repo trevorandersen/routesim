@@ -37,6 +37,7 @@ protocol names where they exist:
 | `icmp` `tcp` `dns` `dhcp` | the IPv4 payload kind |
 | `http` | the rows the packet list labels HTTP — a TCP data segment carrying a request or a response (`tcp` matches them too, as in Wireshark; `tcp && !http` is the handshake alone) |
 | `udp` | DNS or DHCP (IP protocol 17) |
+| `ospf` | OSPF packets (IP protocol 89) — Hello, DBD, LSR, LSU, LSAck |
 | `stp` / `bpdu` | spanning-tree BPDUs |
 | `wlan` / `dot11` | 802.11 management **and** the WPA2 4-way (EAPOL-Key rides 802.11) |
 | `dot1x` | the whole 802.1X family (EAPOL/EAP/RADIUS) |
@@ -54,7 +55,7 @@ fields still work: `eth.addr`/`eth.src`/`eth.dst`, `frame.no`/`step`, and
 the encrypted inner IPs.
 
 `PROTOCOL_CHIPS` is the curated, ordered subset shown as toggle chips (ARP /
-ICMP / TCP / HTTP / DNS / DHCP / STP / 802.1X / 802.11 / MACsec). `presentTokens(rows)`
+ICMP / TCP / HTTP / DNS / DHCP / OSPF / STP / 802.1X / 802.11 / MACsec). `presentTokens(rows)`
 reports which chip tokens actually occur in a capture, so the engine can dim the
 chips for protocols that aren't present.
 

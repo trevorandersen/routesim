@@ -32,6 +32,18 @@ export const DEFAULT_LEVEL: NetworkLevel = "advanced";
 
 const RANK: Record<NetworkLevel, number> = { basic: 0, intermediate: 1, advanced: 2 };
 
+/**
+ * Whether a level starts with the routing protocols' own packets hidden
+ * (Settings → Silent OSPF). At Basic a routing protocol is something that
+ * fills the routing table; from Intermediate up, how it does so — the Hellos,
+ * the database exchange — is part of the lesson. This is the one thing a level
+ * sets beyond what is offered, and it is only a default: the switch stays the
+ * learner's to flip.
+ */
+export function routingPacketsSilentAt(level: NetworkLevel): boolean {
+  return level === "basic";
+}
+
 export function isNetworkLevel(value: string): value is NetworkLevel {
   return value in RANK;
 }

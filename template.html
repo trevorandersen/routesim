@@ -378,6 +378,13 @@
           </span>
           <button type="button" class="settings-info" aria-label="Skip the BPDU frames when the spanning tree advertises. The tree still converges and blocks loops — only the control-plane animation is hidden.">i</button>
         </label>
+        <label class="settings-row">
+          <input id="optSilentOspf" type="checkbox">
+          <span class="settings-row-text">
+            <span class="settings-row-title">Silent OSPF</span>
+          </span>
+          <button type="button" class="settings-info" aria-label="Skip the OSPF packets (Hello, database exchange, link-state updates) when routers form their adjacencies. The routes are the same either way. On by default at the Basic learner level, off from Intermediate up.">i</button>
+        </label>
       </section>
     </div>
   </aside>

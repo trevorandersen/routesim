@@ -406,9 +406,15 @@ Effort: moderate per phase; the unified gate is the keystone.
 ### OSPF — later
 Shipped (`src/ospf.ts`, see `docs/src/ospf.md`): neighbours, cost-based
 shortest paths, areas through the backbone, the originated default, the FRR
-shell and a scenario. **Later:** animated hello / database exchange so the
-adjacency can be watched forming; equal-cost multipath; stub areas;
-`default-information originate` as an explicit command; an inspector section.
+shell and a scenario; and the **animated packet exchange** (`src/handlers/ospf.ts`
+— Hello, database description, request / update / acknowledgement and flooding,
+checked against the computed result; `show ip ospf database`,
+`clear ip ospf process`, Silent OSPF following the learner level). **Later:**
+routes computed from the exchanged database, with LSAs re-issued as adjacencies
+change (so a failed exchange leaves a router without the route); network LSAs;
+periodic Hellos and a dead timer once the simulator has a clock; equal-cost
+multipath; stub areas; `default-information originate` as an explicit command;
+an inspector section.
 
 ### Scenario authoring UI
 An in-app editor (define topology + goal checks from the UI, export as JSON).

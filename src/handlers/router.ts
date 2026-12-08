@@ -19,6 +19,7 @@ import { firewallUsesConntrack, connectionState, trackConnection, rejectResponse
 import { natTranslateOutbound, natRestoreInbound, dnatInbound, dnatReturn } from "./nat";
 import { allocateDhcpIp } from "./dhcp";
 import { attackCtx } from "./host";
+import { handleOspfPacket } from "./ospf";
 
 // ─── Red Team (attacker) processing ──────────────────────────────────────────
 
@@ -207,6 +208,10 @@ export function processAtRouter(device: Device, frame: EthernetFrame, fromDevice
       logStep(device, "sim-learn", `${frameLabel(frame)} ${ipv4.srcIp}→${ipv4.dstIp} is for ${frame.dstMac}, not this interface's MAC ${ifaceMac} — not ours to route, ignoring`);
       return outgoing;
     }
+
+    // A routing-protocol packet is for the routers on this segment: taken up
+    // here (or ignored, with the reason), never routed onward.
+    if (ipv4.payload.type === "ospf") return handleOspfPacket(device, frame, ipv4, ingressIface);
 
     // Handle broadcast DHCP messages before any routing
     if (ipv4.dstIp === "255.255.255.255" && ipv4.payload.type === "dhcp") {

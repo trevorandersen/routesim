@@ -99,6 +99,10 @@ export interface DisplayOptions {
   silentDns: boolean;
   silentWifi: boolean;   // suppress the 802.11 association/auth frame animation
   silentStp: boolean;    // suppress the BPDU (spanning-tree) frame animation
+  // Suppress the OSPF packets (Hello, database description, link-state
+  // request/update/ack). Its default follows the learner level: on at Basic
+  // (routes simply appear), off from Intermediate up (the exchange is watched).
+  silentOspf: boolean;
   // When on, a device *name* used as a target (e.g. `ping PC-A1`) resolves
   // straight to its IP with no DNS query — a built-in hosts file. When off, a
   // name needs a reachable DNS server (which auto-resolves device hostnames).
@@ -678,13 +682,95 @@ export interface DnsPayload {
   address: string | null;
 }
 
+// ── OSPF packets (IP protocol 89) ────────────────────────────────────────────
+// The five OSPF packet types, as they cross the wire in an animated `ospf` run
+// (handlers/ospf.ts). Routes are still computed from the configuration
+// (ospf.ts) — these packets are the picture of HOW a link-state database comes
+// to be shared, not what the routing table is built from.
+
+/** What kind of link-state advertisement: a router's own links (type 1), an
+ *  area border router's summary of a network in another area (type 3), or an
+ *  external route — here the originated default (type 5). */
+export type OspfLsaKind = "router" | "summary" | "external";
+
+/** One link in a router LSA: a network the router is on, and what it costs. */
+export interface OspfLsaLink {
+  network: string;        // "10.0.12.0/24"
+  cost: number;
+  neighbours: string[];   // router ids heard on that network (empty = a stub network)
+}
+
+/** The header that identifies one instance of an LSA — all a database
+ *  description, a request or an acknowledgement carries. */
+export interface OspfLsaHeader {
+  kind: OspfLsaKind;
+  id: string;           // link-state id: the router id (router LSA), or the network advertised
+  advRouter: string;    // the router that originated it
+  area: number | null;  // the area it floods in; null = the whole OSPF domain (external)
+  seq: number;          // instance number: a higher one replaces a lower one
+}
+
+/** A whole LSA — a header plus its body. Only a link-state update carries these. */
+export interface OspfLsa extends OspfLsaHeader {
+  links?: OspfLsaLink[];   // router LSA
+  metric?: number;         // summary / external LSA
+}
+
+export interface OspfPayload {
+  type: "ospf";
+  packet: "hello" | "dbd" | "lsr" | "lsu" | "lsack";
+  routerId: string;        // the sender
+  area: number;            // the area of the interface it left by
+  // Hello
+  network?: string;        // the sender's subnet on this interface (address + mask)
+  neighbours?: string[];   // router ids the sender has heard on this interface
+  dr?: string;             // designated router / backup, as interface addresses ("0.0.0.0" = none yet)
+  bdr?: string;
+  // Database description
+  init?: boolean;          // I: the first packet of the exchange
+  more?: boolean;          // M: more descriptions follow
+  master?: boolean;        // MS: the sender claims to be master
+  seq?: number;            // DD sequence number
+  headers?: OspfLsaHeader[];   // database description, request, acknowledgement
+  lsas?: OspfLsa[];        // link-state update
+}
+
 export interface Ipv4Payload {
   type: "ipv4";
   srcIp: string;
   dstIp: string;
   ttl: number;
-  protocol: number;   // 1 = ICMP, 6 = TCP, 17 = UDP (DHCP/DNS)
-  payload: IcmpPayload | DhcpPayload | TcpPayload | DnsPayload;
+  protocol: number;   // 1 = ICMP, 6 = TCP, 17 = UDP (DHCP/DNS), 89 = OSPF
+  payload: IcmpPayload | DhcpPayload | TcpPayload | DnsPayload | OspfPayload;
+}
+
+// ── The animated OSPF run's own state (mode "ospf") ──────────────────────────
+// What each router knows *in this exchange*: the neighbours it has heard and
+// how far each adjacency has got, and the LSAs it holds. Runtime only, built by
+// buildOspfEvents and dropped with the run.
+
+export type OspfNeighbourState = "init" | "2-way" | "exstart" | "exchange" | "loading" | "full";
+
+export interface OspfRunNeighbour {
+  routerId: string;
+  name: string;            // the neighbour's device name, for log lines
+  iface: string;           // OUR interface it was heard on
+  ip: string;
+  mac: string;
+  state: OspfNeighbourState;
+  master: boolean;         // are WE the master of this database exchange
+  seq: number;             // the exchange's DD sequence number
+  wanted: OspfLsaHeader[]; // LSAs the neighbour described that we still need
+}
+
+export interface OspfRunRouter {
+  lsdb: Record<string, OspfLsa>;                   // by lsaKey
+  neighbours: Record<string, OspfRunNeighbour>;    // by `${iface}|${routerId}`
+}
+
+export interface OspfRunState {
+  restart: string | null;                    // device id of the one router restarting; null = every router starts cold
+  routers: Record<string, OspfRunRouter>;    // by device id
 }
 
 // An 802.11 management / EAPOL frame exchanged between a laptop and its access
@@ -803,7 +889,7 @@ export type SimMode = SimulationState["mode"];
 
 export interface SimulationState {
   status: "idle" | "running" | "paused" | "done";
-  mode: "ping" | "dhcp" | "tcp" | "dns" | "http" | "associate" | "dot1x" | "stp" | "attack";
+  mode: "ping" | "dhcp" | "tcp" | "dns" | "http" | "associate" | "dot1x" | "stp" | "ospf" | "attack";
   events: SimEvent[];
   log: SimLogEntry[];
   capture: CaptureEntry[];   // packet list (animated runs only; capped)
@@ -850,6 +936,8 @@ export interface SimulationState {
   // probe whose SSID is not the one it broadcasts). Reset each run; the
   // post-mortem puts it in `diagnosis`, like dot1xFailure.
   wifiFailure: string | null;
+  // The animated OSPF exchange's state (mode "ospf"); null in every other run.
+  ospfRun: OspfRunState | null;
   stormDetected: boolean;            // a frame came back round a switching loop (no spanning tree), or the run hit the storm backstop
   // The run's post-mortem (finishSimulation): plain-language reasons the origin's
   // flow failed that no single step could state — an ARP nobody answered (its

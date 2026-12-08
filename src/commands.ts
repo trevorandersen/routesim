@@ -16,6 +16,7 @@ import {
 import {
   startSimulation, stopSimulation, pauseSimulation, resumeSimulation, stepOnce, animatedRunBlockReason, takePreemptionNote,
   runSimulationHeadless, runTraceroute, STORM_DIAGNOSIS, captureEntriesFor,
+  buildOspfEvents, ospfExchangeOutcome, ospfOutcomeLines,
 } from "./engine";
 import { explainCapture, explanationText, storyEnd } from "./explain";
 import type { SimResult } from "./engine";
@@ -761,6 +762,28 @@ function cmdStp(args: string[]): CommandResult {
   return ok(sub === "priority" ? `${sw.name}: bridge priority ${n}.` : `${sw.name}: spanning tree ${enable ? "enabled" : "disabled"}.`);
 }
 
+// OSPF on the wire: `ospf` starts every OSPF router cold and animates the
+// packets that build the adjacencies and the shared link-state database;
+// `ospf <router>` restarts one router while the others stay converged. (OSPF is
+// CONFIGURED in the router's own shell — `cli <router> router ospf`.)
+function cmdOspf(args: string[]): CommandResult {
+  if (args.length > 1) return err("Usage: ospf (every router starts cold) | ospf <router> (that router restarts)");
+  let restart: Device | undefined;
+  if (args.length === 1) {
+    const router = resolveDevice(args[0]);
+    if (typeof router === "string") return err(router);
+    restart = router;
+  }
+  const busy = animatedRunBlockReason(); if (busy) return err(busy);
+  const setup = buildOspfEvents(restart);
+  if (typeof setup === "string") return err(setup);
+  // A cold start belongs to no one router: with no origin the result lands in
+  // the terminal on screen, beside the line that announced the run.
+  startSimulation(setup, restart?.id ?? "", "", "ospf");
+  const hidden = state.options.silentOspf ? " Silent OSPF is on, so the packets are not shown — turn it off in Settings to watch them." : "";
+  return ok(`${restart ? `OSPF restart of ${restart.name}` : "OSPF exchange"} started.${hidden}`);
+}
+
 // A `run` result line followed, when the run failed, by the engine's
 // post-mortem (a broadcast storm, an ARP nobody answered) — so the console says
 // WHY, not just "unreachable".
@@ -795,6 +818,21 @@ function cmdRun(args: string[]): CommandResult {
     const blocked = state.links.filter(l => l.stpBlocked).length;
     return { ok: r.success, data: r,
       output: [r.success ? `stp: spanning tree converged — ${blocked} port(s) blocking (${r.steps} BPDUs)` : "stp: broadcast storm — no spanning tree to break the loop"] };
+  }
+  if (mode === "ospf") {
+    let restart: Device | undefined;
+    if (args[1]) {
+      const router = resolveDevice(args[1]);
+      if (typeof router === "string") return err(router);
+      restart = router;
+    }
+    const setup = buildOspfEvents(restart);
+    if (typeof setup === "string") return err(setup);
+    const r = runSimulationHeadless(setup, restart?.id ?? setup.events[0]?.fromDeviceId ?? "", "", "ospf", null, purpose, RUN_TRACE);
+    const outcome = ospfExchangeOutcome();
+    const lines = r.storm ? [STORM_DIAGNOSIS] : outcome ? ospfOutcomeLines(outcome) : ["ospf: no result"];
+    lines[0] = `ospf: ${lines[0].replace(/^OSPF:? ?/, "")} (${r.steps} steps)`;
+    return { ok: r.success, data: r, output: lines };
   }
   if (mode === "dot1x") {
     const host = resolveDevice(args[1]);
@@ -1234,7 +1272,7 @@ const COMMANDS: Record<string, Handler> = {
   move: cmdMove, rename: cmdRename, clear: cmdClear, collapse: cmdCollapse, expand: cmdExpand,
   ip: cmdIp, gateway: cmdGateway, nameserver: cmdNameserver, mac: cmdMac, ssid: cmdSsid, interface: cmdInterface, route: cmdRoute,
   supplicant: cmdSupplicant, portauth: cmdPortAuth, radius: cmdRadius, ports: cmdPorts, dot1x: cmdDot1x, macsec: cmdMacsec,
-  vlan: cmdVlan, port: cmdPort, managed: cmdManaged, role: cmdRole, rulelang: cmdRuleLang, stp: cmdStp, mirror: cmdMirror, web: cmdWeb, idsrule: cmdIdsRule, attack: cmdAttack, redteam: cmdRedteam, cli: cmdCli,
+  vlan: cmdVlan, port: cmdPort, managed: cmdManaged, role: cmdRole, rulelang: cmdRuleLang, stp: cmdStp, ospf: cmdOspf, mirror: cmdMirror, web: cmdWeb, idsrule: cmdIdsRule, attack: cmdAttack, redteam: cmdRedteam, cli: cmdCli,
   ping: cmdPing, dhcp: cmdDhcp, connect: cmdConnect, http: cmdHttp, associate: cmdAssociate, run: cmdRun, traceroute: cmdTraceroute, tracert: cmdTraceroute,
   play: cmdPlay, pause: cmdPause, step: cmdStep,
   stop: cmdStop, speed: cmdSpeed, seed: cmdSeed, why: cmdWhy,
@@ -1267,6 +1305,7 @@ const HELP: Record<string, string> = {
   managed: "managed <switch> [on|off] (enable the switch's management plane: VLANs, STP, port security)",
   role: "role <router> border|internal (set the router's placement archetype — border faces the outside)",
   rulelang: "rulelang <firewall|router> iptables|nftables (which language its view / add-rule form / export speak; both shells always parse either)",
+  ospf: "ospf (animate the OSPF packets: every router starts cold — Hellos, database exchange, link-state updates) | ospf <router> (that router restarts; the rest stay converged). Configure OSPF in the router's shell: cli <router> router ospf",
   stp: "stp (animate the BPDU exchange) | stp <switch> on|off | stp <switch> priority <n> (default on for managed switches)",
   mirror: "mirror <switch> <dst-port> [src-port…] | mirror <switch> off (SPAN: copy traffic to a monitor port for an IDS)",
   web: "web <server> on|off [title] (enable/disable the server's HTTP service)",
@@ -1277,7 +1316,7 @@ const HELP: Record<string, string> = {
   ping: "ping <src> <dst> (animated)", dhcp: "dhcp <host> (animated)", connect: "connect <src> <dst> <port> (animated TCP handshake)",
   http: "http <src> <host>[:port][/path] [path] (animated HTTP GET over the TCP handshake)",
   associate: "associate <laptop> (animate the 802.11 join: probe/auth/assoc + WPA2 if secured)",
-  run: "run ping <src> <dst> | run connect <src> <dst> <port> | run http <src> <host> | run resolve <src> <name> | run dhcp <host> | run associate <laptop> | run dot1x <host> | run stp (headless, returns result)",
+  run: "run ping <src> <dst> | run connect <src> <dst> <port> | run http <src> <host> | run resolve <src> <name> | run dhcp <host> | run associate <laptop> | run dot1x <host> | run stp | run ospf [router] (headless, returns result)",
   traceroute: "traceroute <src> <dst> (hop-by-hop via TTL)",
   play: "resume", pause: "pause", step: "advance one hop", stop: "stop", speed: "speed <ms-per-hop>",
   seed: "seed [<n>|off] — pin the run's random seed for reproducible ports/ids (default: clock)",

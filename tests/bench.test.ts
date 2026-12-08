@@ -14,7 +14,7 @@ import { l2Reachable, getVlanForDevice, buildPingEvents, type PingSetup } from "
 import { buildScanEvents } from "../src/security/offensive/attacks";
 import { runConsoleScript } from "../src/commands";
 import { isTrunkLink } from "../src/canvas";
-import { processAtSwitch, processAtRouter, processAtServer, processAtInternet, buildRoutingTable, routingLookup, runRipConvergence, runOspfConvergence, runStpConvergence, evaluateFirewall, connectionState, runSimulationHeadless } from "../src/engine";
+import { processAtSwitch, processAtRouter, processAtServer, processAtInternet, buildRoutingTable, routingLookup, runRipConvergence, runOspfConvergence, runStpConvergence, evaluateFirewall, connectionState, runSimulationHeadless, buildOspfEvents, ospfExchangeOutcome } from "../src/engine";
 import { createArpRequest, createArpReply, createIcmpEchoRequest, createIcmpEchoReply, createTcpSegment, createDnsResponse, createDhcpDiscover, packetColumns, BROADCAST_MAC } from "../src/frame";
 import { runIdsRules } from "../src/snort";
 import { deriveMac } from "../src/utils";
@@ -769,6 +769,29 @@ describe("bench: RIP convergence", () => {
     it(`runOspfConvergence — ${n} routers`, () => {
       asOspf(n);
       results.push(bench(`runOspfConvergence — ${n} routers`, () => { runOspfConvergence(); }, { budget, warmup: 20, minTime: 1000 }));
+      expect(results[results.length - 1].passed).toBe(true);
+    });
+  }
+
+  // The animated exchange, drained headless: every router cold, to Full. It is
+  // per run, not per frame of a ping — but a slow one would make `run ospf`
+  // and the scenario-style checks built on it drag.
+  it("the OSPF packet exchange converges the same fixture", () => {
+    resetState();
+    asOspf(15);
+    const setup = buildOspfEvents();
+    if (typeof setup === "string") throw new Error(setup);
+    runSimulationHeadless(setup, "", "", "ospf");
+    expect(ospfExchangeOutcome()).toMatchObject({ ok: true, routers: 15 });
+  });
+
+  for (const [n, budget] of [[5, 6000], [15, 40000]] as const) {
+    it(`OSPF packet exchange (headless) — ${n} routers`, () => {
+      asOspf(n);
+      results.push(bench(`OSPF packet exchange (headless) — ${n} routers`, () => {
+        const setup = buildOspfEvents();
+        if (typeof setup !== "string") runSimulationHeadless(setup, "", "", "ospf");
+      }, { budget, warmup: 5, minTime: 1000 }));
       expect(results[results.length - 1].passed).toBe(true);
     });
   }

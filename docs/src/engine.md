@@ -16,6 +16,7 @@ The centre of the simulation. Drives a ping/DHCP simulation through two phases �
 | `handlers/firewall.ts` | `evaluateFirewall`, `firewallRuleMatches`, `connectionState`, `trackConnection`, `rejectResponse`, `processAtFirewall` |
 | `handlers/dhcp.ts` | `allocateDhcpIp`, `allocateServerDhcpIp`, `assignApipa` |
 | `handlers/access.ts` | `handleDot11` (802.11 join), `handleDot1x` (802.1X) |
+| `handlers/ospf.ts` | The animated OSPF packet exchange: `buildOspfEvents` (its builder), `handleOspfPacket` (the Hello / database-exchange / update state machine `processAtRouter` hands OSPF packets to), `ospfExchangeOutcome` / `ospfOutcomeLines` (the end-of-run check against the converged database). See [ospf.md](ospf.md) |
 
 The dependency runs one way: `engine.ts` imports the handlers, and **no handler imports `engine.ts`** (pinned by `tests/architecture.test.ts`), so the engine stays out of every import cycle. A handler that needs something from the run loop does not exist today; if one ever does, pass it in rather than import it.
 
@@ -165,6 +166,28 @@ The headless runner sets `sim.headless = true` for its duration and **restores i
 - **`runStpConvergence()`** (in **`src/stp.ts`**, re-exported here) — runs automatically before each simulation, right after `runRipConvergence()` (both `startSimulation` and `runSimulationHeadless`). Computes the spanning tree across managed switches and mutates `config` in place (like `runRipConvergence`), electing a root per connected component and marking each alternate port's link `link.stpBlocked`. The blocked flag folds into `linkAuthorizedForData(link)` (devices.ts) alongside WiFi/802.1X/MACsec, so the two frame-path chokepoints (`findFirstHop`/the engine transit step) drop **data** on a blocked link (and `l2Reachable`, the L2 path query behind RIP's neighbour discovery, does not cross it); the transit step's control-frame `ctrl` set now includes `"bpdu"`, so BPDUs (alongside `dot11`/`dot1x`) bypass the gate. See [stp.md](stp.md) for the model.
 - **`handleBpdu`** — relays a Configuration BPDU arriving on a bridge's root port out its designated ports (root cost + 1), toward other switches only; it terminates (never loops). `processAtSwitch` early-returns here for `bpdu` frames. `buildStpEvents` (simulation.ts) seeds the flood from each root bridge's designated ports for the animated `stp`/headless `run stp` mode.
 - **Broadcast storm** — with STP off and an L2 loop, frames multiply without bound. A storm is detected **by evidence, identically on both paths**: `loopedBack` (called by `processNextStep` for every frame put on a wire) keys each crossing by the frame's **lineage** (`frameLineage` — the id it was created with; flood/route/firewall/SPAN copies only append a suffix), the wire, the direction and the IPv4 TTL, in the per-run `sim.loopTrace`. In a loop-free network a lineage crosses each wire at most once per direction, however many hosts a broadcast reaches; seeing a key again means a copy **came back round a switching loop**, which with no TTL at layer 2 circulates forever. That step logs the evidence on the sender (`ARP Req came back round to cross PC2 ↔ SW2 (SW2 → PC2) again — a switching loop: …`) and finishes the run. The TTL in the key keeps an IP routing loop (each lap one hop older, ended by Time-Exceeded) from reading as a storm; a host's sends are skipped (it never forwards, so each is a new lineage). The only backstop is `STORM_BACKSTOP_STEPS=10000` steps that put frames on the wire (`sim.wireSteps` — not every event, so hosts ignoring a flood don't count), shared by both paths; `drainHeadless` has no cap of its own. This replaced a fixed animated cap (`STORM_STEP_CAP=200` events / `STORM_TRANSIT_CAP=250`) that counted every host ignoring a flooded broadcast, so a loop-free 8-host sweep or a DHCP lease on a large LAN was stopped as a "storm" the headless run never saw (R2), while the headless run spun 10000 drain iterations before calling a real one. Detection sets `sim.stormDetected`, surfaced by `finishSimulation` ("Broadcast storm…") and the status line on an animated run, and — on **both** paths — by the post-mortem: a `sim-drop` `STORM_DIAGNOSIS` line on the origin, `SimResult.storm` + `diagnosis` for a headless run (`run ping` prints it; `runTraceroute` stops at the storming probe). Headless storms used to be invisible: `run ping` read "unreachable — 13998 steps" and traceroute printed 30 `*` lines. `finishSimulation` then clears the terminal event/transit queues so a stopped storm cannot retain thousands of frames or stale link references after a topology edit. The `silentStp` display option hides BPDU animation like the other silent protocols.
+
+## Routing-protocol exchanges run in rounds
+
+Every run but one handles a single event per step and waits for the frames it
+sent to land — a ping is one conversation. An OSPF exchange (mode `"ospf"`) is
+many conversations at once, so `settleStep` keeps processing while events remain
+(`runsInRounds(mode)`): all the frames that arrived together are handled before
+the next batch leaves, and routers on different links are seen talking at the
+same time. Both paths go through `settleStep`, so the animated and headless runs
+take the same rounds in the same order; `stepOnce` (a paused run) still advances
+one event at a time. `processAtRouter` hands an OSPF packet to
+`handleOspfPacket` after its L2 admission check and before any routing decision
+— the packet is for the routers on the segment and is never forwarded.
+`runSucceeded("ospf")` is `ospfExchangeOutcome().ok`; `finishSimulation` prints
+the outcome, puts its problems in `sim.diagnosis`, and sets the status line.
+`isSilentFrame` hides the packets when `options.silentOspf` is on. The run's
+state is `sim.ospfRun`, handed in through `PingSetup.ospfRun` and reset by
+`resetRunState` like every other per-run field.
+
+A switch floods a frame for a multicast MAC like an unknown unicast (it tracks
+no group membership) and says `(multicast)` in its log line; a host that hears
+an OSPF packet ignores it with a reason.
 
 ## Red Team (attack mode)
 - **`SimulationState.mode`** gains **`"attack"`**, and `SimulationState` gains the attack accumulators **`scanOpen: number[]`**, **`scanClosed: number[]`**, **`sweepLive: string[]`**, and **`arpPoisoned: string[]`** — all cleared at each run start, as is every offensive host's `attackLog` (both `attacker` and `kali`). `processAttacker` fills the scan/sweep ones and `recordArpPoison` fills `arpPoisoned` (both now in **`src/security/offensive/engine-logic.ts`**; `recordArpPoison` runs at the engine's ARP-reply learn sites through the injected `AttackContext`); `SimResult.success` for an attack is `scanOpen.length > 0 || sweepLive.length > 0 || arpPoisoned.length > 0` (review R48).

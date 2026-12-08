@@ -75,6 +75,13 @@ export function processAtComputer(device: Device, frame: EthernetFrame, fromDevi
   } else if (frame.payload.type === "ipv4") {
     const ipv4 = frame.payload as Ipv4Payload;
 
+    // A routing-protocol packet on the LAN: the switch floods the routers'
+    // multicast to every port, so a host hears it — and takes no notice.
+    if (ipv4.payload.type === "ospf") {
+      logStep(device, "sim-learn", `${frameLabel(frame)} is OSPF, for the routers on this segment (${ipv4.dstIp}) — a host does not listen for it, ignored`);
+      return outgoing;
+    }
+
     // IP forwarding (net.ipv4.ip_forward): a frame unicast to OUR MAC but bound
     // for another IP was handed to us — the signature of an arpspoof victim
     // whose ARP cache we poisoned. With forwarding on, relay it toward its true

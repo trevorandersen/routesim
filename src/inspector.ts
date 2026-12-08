@@ -2,9 +2,9 @@ import type { Device, Link, DeviceType, EthernetFrame, CaptureEntry, ExplainLine
 import { state, sync, pushUndo, captureUndoOnFocus, captureUndoOnFocusWithin, linksChanged } from "./state";
 import { DEVICE_SPECS, isHost, offersTerminal, defaultPortCount } from "./device-registry";
 import { dom } from "./dom";
-import { dhcpXidText } from "./frame";
+import { dhcpXidText, ospfLsaText, ospfLsaDetail, ospfSeqText, ospfDbdFlags } from "./frame";
 import { explainCapture, explanationSummary } from "./explain";
-import { escapeHtml, isValidIpv4, isValidMac, normaliseMacAddress, randomMac, parseIpv4Token, prefixOf, networkOf, normaliseSsid, normaliseWifiPassword, mutationText, clampFirewallPortCount, FIREWALL_PORT_RANGE } from "./utils";
+import { escapeHtml, isValidIpv4, intToIpv4, isValidMac, normaliseMacAddress, randomMac, parseIpv4Token, prefixOf, networkOf, normaliseSsid, normaliseWifiPassword, mutationText, clampFirewallPortCount, FIREWALL_PORT_RANGE } from "./utils";
 import { ensureConfig, normaliseVlans, normaliseDnsRecords, normaliseDhcpLeases, normaliseRadiusUsers } from "./normalise";
 import { snortRuleIssue } from "./snort";
 import {
@@ -38,6 +38,7 @@ export function syncOptionControls(): void {
   dom.optSilentDns.checked = state.options.silentDns;
   dom.optSilentWifi.checked = state.options.silentWifi;
   dom.optSilentStp.checked = state.options.silentStp;
+  dom.optSilentOspf.checked = state.options.silentOspf;
   dom.optInstantDns.checked = state.options.instantDns;
   dom.optAutosave.checked = state.options.autosave;
   dom.optLevel.value = state.level;
@@ -1124,7 +1125,7 @@ export function renderFramePanel(frame: EthernetFrame): void {
       ["Root path cost", String(p.rootCost)], ["Sending port", p.portId]);
   } else if (p.type === "ipv4") {
     rows.push(["Src IP", p.srcIp], ["Dst IP", p.dstIp], ["TTL", String(p.ttl)],
-      ["Protocol", p.protocol === 1 ? "1 (ICMP)" : p.protocol === 6 ? "6 (TCP)" : p.protocol === 17 ? "17 (UDP)" : String(p.protocol)]);
+      ["Protocol", p.protocol === 1 ? "1 (ICMP)" : p.protocol === 6 ? "6 (TCP)" : p.protocol === 17 ? "17 (UDP)" : p.protocol === 89 ? "89 (OSPF)" : String(p.protocol)]);
     const inner = p.payload;
     if (inner.type === "icmp") {
       const names: Record<number, string> = { 8: "echo request", 0: "echo reply", 11: "time exceeded", 3: "destination unreachable" };
@@ -1157,6 +1158,22 @@ export function renderFramePanel(frame: EthernetFrame): void {
     } else if (inner.type === "dns") {
       rows.push(["DNS", inner.op], ["Transaction id", String(inner.id)], ["Name", inner.name]);
       if (inner.op === "response") rows.push(["Answer", inner.address || "NXDOMAIN"]);
+    } else if (inner.type === "ospf") {
+      const types: Record<string, string> = { hello: "1 (Hello)", dbd: "2 (Database Description)", lsr: "3 (Link State Request)", lsu: "4 (Link State Update)", lsack: "5 (Link State Acknowledgement)" };
+      const listed = (headers: typeof inner.headers) => (headers ?? []).map(h => `${ospfLsaText(h)}, seq ${ospfSeqText(h.seq)}`).join("; ") || "none";
+      rows.push(["OSPF packet type", types[inner.packet]], ["Router ID", inner.routerId], ["Area", intToIpv4(inner.area)]);
+      if (inner.packet === "hello") {
+        rows.push(["Network", inner.network ?? ""], ["Neighbours heard", inner.neighbours?.length ? inner.neighbours.join(", ") : "none yet"],
+          ["Designated router", inner.dr ?? "0.0.0.0"], ["Backup designated router", inner.bdr ?? "0.0.0.0"]);
+      } else if (inner.packet === "dbd") {
+        rows.push(["Flags", ospfDbdFlags(inner)], ["DD sequence", String(inner.seq ?? "")], ["LSA headers", listed(inner.headers)]);
+      } else if (inner.packet === "lsr") {
+        rows.push(["Requested LSAs", listed(inner.headers)]);
+      } else if (inner.packet === "lsack") {
+        rows.push(["Acknowledged LSAs", listed(inner.headers)]);
+      } else {
+        (inner.lsas ?? []).forEach((lsa, n) => rows.push([`LSA ${n + 1}`, ospfLsaDetail(lsa)]));
+      }
     }
   }
   dom.detailsPanel.innerHTML = `

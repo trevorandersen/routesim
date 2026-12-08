@@ -16,6 +16,7 @@ export const dom = {
   optSilentDns: document.getElementById("optSilentDns") as HTMLInputElement,
   optSilentWifi: document.getElementById("optSilentWifi") as HTMLInputElement,
   optSilentStp: document.getElementById("optSilentStp") as HTMLInputElement,
+  optSilentOspf: document.getElementById("optSilentOspf") as HTMLInputElement,
   optInstantDns: document.getElementById("optInstantDns") as HTMLInputElement,
   optAutosave: document.getElementById("optAutosave") as HTMLInputElement,
   optLevel: document.getElementById("optLevel") as HTMLSelectElement,

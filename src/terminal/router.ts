@@ -7,9 +7,9 @@ import type { Device, TerminalSession, MutationResult, RouterInterface, RouteEnt
 import { state, sync, pushUndo } from "../state";
 import { isValidIpv4, parseIpv4Token, normaliseVlanId, prefixOf, clampPrefixLength, networkOf } from "../utils";
 import { normaliseArpTable, normaliseDhcpLeases, normaliseStaticRoutes, normaliseRipConfig, normaliseOspfConfig, isOspfCost } from "../normalise";
-import { buildOspfTopology, ospfNeighbours, ospfAdjacencyNotes, ospfAreaText, parseOspfArea, isOspfAbr, OSPF_REFERENCE_MBPS } from "../ospf";
+import { buildOspfTopology, ospfNeighbours, ospfAdjacencyNotes, ospfAreaText, parseOspfArea, isOspfAbr, ospfDatabase, ospfLsaKey, OSPF_REFERENCE_MBPS } from "../ospf";
 import { routerInterfacesWithNames, routerInterfaceFor, routerInterfaceForName, routerInterfaceByName, uncabledSubInterfaceFor, applyHostname, linkedPortsFor } from "../devices";
-import { buildRoutingTable, runRipConvergence, runOspfConvergence } from "../engine";
+import { buildRoutingTable, runRipConvergence, runOspfConvergence, buildOspfEvents, startSimulation, animatedRunBlockReason } from "../engine";
 import { terminalLine, terminalLineFor, closeSession } from "./core";
 import { runIptablesCommand } from "./iptables";
 import { runNftCommand } from "./nftables";
@@ -119,6 +119,38 @@ export function showRouterOspf(router: Device): string {
   lines.push(` Learned routes: ${ospf.learnedRoutes.length}`);
   return lines.join("\n");
 }
+// FRR `show ip ospf database` — the LSAs this router holds, by area: what the
+// database exchange and flooding synchronise (the animated `ospf` run shows
+// them travelling). No Age or checksum columns: the simulator has no clock.
+export function showRouterOspfDatabase(router: Device): string {
+  if (!router.config?.ospf?.enabled) return OSPF_OFF;
+  const db = ospfDatabase();
+  const view = db.topology.routers.find(r => r.device === router);
+  if (!view) return OSPF_OFF;
+  const held = db.holders.get(router.id) ?? new Set<string>();
+  const mine = db.lsas.filter(lsa => held.has(ospfLsaKey(lsa)));
+  const seq = (n: number) => `0x${(0x80000000 + n).toString(16)}`;
+  const row = (id: string, adv: string, seqText: string, last: string) => `${id.padEnd(19)}${adv.padEnd(16)}${seqText.padEnd(12)}${last}`;
+  const lines = ["", `       OSPF Router with ID (${view.routerIdText})`];
+  for (const area of view.areas) {
+    const routers = mine.filter(lsa => lsa.kind === "router" && lsa.area === area);
+    const summaries = mine.filter(lsa => lsa.kind === "summary" && lsa.area === area);
+    lines.push("", `                Router Link States (Area ${ospfAreaText(area)})`, "", row("Link ID", "ADV Router", "Seq#", "Links"));
+    for (const lsa of routers) lines.push(row(lsa.id, lsa.advRouter, seq(lsa.seq), String(lsa.links?.length ?? 0)));
+    if (summaries.length) {
+      lines.push("", `                Summary Link States (Area ${ospfAreaText(area)})`, "", row("Link ID", "ADV Router", "Seq#", "Cost"));
+      for (const lsa of summaries) lines.push(row(lsa.id, lsa.advRouter, seq(lsa.seq), String(lsa.metric ?? "")));
+    }
+  }
+  const externals = mine.filter(lsa => lsa.kind === "external");
+  if (externals.length) {
+    lines.push("", "                AS External Link States", "", row("Link ID", "ADV Router", "Seq#", "Metric"));
+    for (const lsa of externals) lines.push(row(lsa.id, lsa.advRouter, seq(lsa.seq), `E2 ${lsa.metric ?? ""}`));
+  }
+  lines.push("", ` ${mine.length} LSA${mine.length === 1 ? "" : "s"} held. Every router in an area holds the same ones — watch them being exchanged with: clear ip ospf process`);
+  return lines.join("\n");
+}
+
 const ospfInterfaceCostNote = "a link with no bandwidth set costs 10; ip ospf cost overrides";
 
 // FRR `show ip ospf neighbor`, plus — below the table — why a router on the
@@ -329,6 +361,8 @@ const ROUTER_COMMANDS: RouterCmdSpec[] = [
   { tokens: ["show", "ip", "route", "ospf"], modes: ALL_ROUTER_MODES },
   { tokens: ["show", "ip", "ospf"], modes: ALL_ROUTER_MODES },
   { tokens: ["show", "ip", "ospf", "neighbor"], modes: ALL_ROUTER_MODES },
+  { tokens: ["show", "ip", "ospf", "database"], modes: ALL_ROUTER_MODES },
+  { tokens: ["clear", "ip", "ospf", "process"], modes: ["privileged", "config"] },
   { tokens: ["do"], args: true, modes: ["config", "interface", "rip", "ospf"] },
   { tokens: ["hostname"], args: true, modes: ["config"] },
   { tokens: ["interface"], args: true, modes: ["config"] },
@@ -802,8 +836,29 @@ function routerShowCommand(router: Device, lower: string): boolean {
     terminalLine("", showRouterOspfNeighbors(router));
     return true;
   }
+  if (lower === "show ip ospf database") {
+    terminalLine("", showRouterOspfDatabase(router));
+    return true;
+  }
   if (lower === "show ip ospf") {
     terminalLine("", showRouterOspf(router));
+    return true;
+  }
+  if (lower === "clear ip ospf process") {
+    if (clearCommandRefused(["privileged", "config"])) return true;
+    if (!router.config?.ospf?.enabled) {
+      terminalLine("error", "% OSPF is not enabled on this router.");
+      return true;
+    }
+    // The process restarts: its neighbours drop it and the adjacencies form
+    // again, packet by packet. The routes themselves are derived state — they
+    // are back at the next convergence either way.
+    const busy = animatedRunBlockReason();
+    if (busy) { terminalLine("error", busy); return true; }
+    const setup = buildOspfEvents(router);
+    if (typeof setup === "string") { terminalLine("error", `% ${setup}`); return true; }
+    startSimulation(setup, router.id, "", "ospf");
+    if (state.options.silentOspf) terminalLine("muted", "Silent OSPF is on (Settings): the exchange runs, but its packets are not shown.");
     return true;
   }
   if (lower === "show ip rip status") {

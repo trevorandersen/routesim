@@ -1,4 +1,5 @@
-import type { EthernetFrame, ArpPayload, Ipv4Payload, IcmpPayload, IcmpOriginal, DhcpPayload, TcpPayload, TcpFlags, HttpInfo, DnsPayload, Dot11Payload, Dot11Subtype, Dot1xPayload, Dot1xSubtype, BpduPayload } from "./types";
+import type { EthernetFrame, ArpPayload, Ipv4Payload, IcmpPayload, IcmpOriginal, DhcpPayload, TcpPayload, TcpFlags, HttpInfo, DnsPayload, Dot11Payload, Dot11Subtype, Dot1xPayload, Dot1xSubtype, BpduPayload, OspfPayload, OspfLsaHeader, OspfLsa } from "./types";
+import { intToIpv4 } from "./utils";
 
 let frameCounter = 0;
 function nextFrameId(): string {
@@ -277,6 +278,74 @@ export function createBpduFrame(srcMac: string, rootId: string, bridgeId: string
   return { id: nextFrameId(), srcMac, dstMac: BPDU_GROUP_MAC, etherType: 0x0802, vlanTag: null, payload };
 }
 
+// ── OSPF (IP protocol 89) ────────────────────────────────────────────────────
+
+/** AllSPFRouters: every OSPF router on the segment listens here (Hellos, floods). */
+export const OSPF_ALL_ROUTERS_IP = "224.0.0.5";
+export const OSPF_ALL_ROUTERS_MAC = "01:00:5E:00:00:05";
+/** AllDRouters: only the designated router and its backup listen here. */
+export const OSPF_DESIGNATED_IP = "224.0.0.6";
+export const OSPF_DESIGNATED_MAC = "01:00:5E:00:00:06";
+
+// An OSPF packet rides straight on IPv4 (protocol 89, no UDP) with TTL 1: it is
+// never routed — a router only ever speaks OSPF to the routers on its own segment.
+export function createOspfFrame(srcMac: string, dstMac: string, srcIp: string, dstIp: string, ospf: OspfPayload, vlanTag: number | null = null): EthernetFrame {
+  const ipv4: Ipv4Payload = { type: "ipv4", srcIp, dstIp, ttl: 1, protocol: 89, payload: ospf };
+  return { id: nextFrameId(), srcMac, dstMac, etherType: 0x0800, vlanTag, payload: ipv4 };
+}
+
+const OSPF_PACKET_NAMES: Record<OspfPayload["packet"], string> = {
+  hello: "Hello", dbd: "DB Description", lsr: "LS Request", lsu: "LS Update", lsack: "LS Acknowledge",
+};
+const OSPF_SHORT_NAMES: Record<OspfPayload["packet"], string> = {
+  hello: "OSPF Hello", dbd: "OSPF DBD", lsr: "OSPF LSR", lsu: "OSPF LSU", lsack: "OSPF LSAck",
+};
+const OSPF_LSA_NAMES: Record<OspfLsaHeader["kind"], string> = { router: "Router", summary: "Summary", external: "External" };
+
+/** One LSA named as the packet list and the log lines do: `Router 1.1.1.1`,
+ *  `Summary 10.0.3.0/24 (from 2.2.2.2)`. */
+export function ospfLsaText(lsa: OspfLsaHeader): string {
+  return lsa.kind === "router" ? `Router ${lsa.id}` : `${OSPF_LSA_NAMES[lsa.kind]} ${lsa.id} (from ${lsa.advRouter})`;
+}
+
+/** An LSA sequence number as a router prints it (they start at 0x80000001). */
+export function ospfSeqText(seq: number): string {
+  return `0x${(0x80000000 + seq).toString(16)}`;
+}
+
+/** A whole LSA in one line, for the frame inspector. */
+export function ospfLsaDetail(lsa: OspfLsa): string {
+  const head = `${ospfLsaText(lsa)}, seq ${ospfSeqText(lsa.seq)}, ${lsa.area === null ? "floods the whole OSPF domain" : `area ${intToIpv4(lsa.area)}`}`;
+  if (lsa.kind === "router") {
+    const links = (lsa.links ?? []).map(l => `${l.network} cost ${l.cost}${l.neighbours.length ? ` (neighbours ${l.neighbours.join(", ")})` : " (no other router)"}`);
+    return `${head} — links: ${links.join("; ") || "none"}`;
+  }
+  return `${head} — ${lsa.kind === "external" ? "external route (E2)" : "a network in another area"}, metric ${lsa.metric ?? "?"}`;
+}
+
+/** The flags of a database description, as Wireshark brackets them. */
+export function ospfDbdFlags(p: OspfPayload): string {
+  const flags = [p.init ? "I" : "", p.more ? "M" : "", p.master ? "MS" : ""].filter(Boolean);
+  return flags.length ? flags.join(", ") : "none";
+}
+
+function ospfInfo(p: OspfPayload): string {
+  const lsas = (list: OspfLsaHeader[] | undefined) => {
+    const all = list ?? [];
+    if (all.length === 0) return "no LSAs";
+    const shown = all.slice(0, 3).map(ospfLsaText).join(", ");
+    return `${all.length} LSA${all.length === 1 ? "" : "s"}: ${shown}${all.length > 3 ? ", …" : ""}`;
+  };
+  const head = `${OSPF_PACKET_NAMES[p.packet]}  Router ${p.routerId}, Area ${intToIpv4(p.area)}`;
+  switch (p.packet) {
+    case "hello": return `${head}, neighbours: ${p.neighbours?.length ? p.neighbours.join(", ") : "none yet"}`;
+    case "dbd": return `${head}, seq ${p.seq} [${ospfDbdFlags(p)}], ${lsas(p.headers)}`;
+    case "lsr": return `${head}, wants ${lsas(p.headers)}`;
+    case "lsu": return `${head}, ${lsas(p.lsas)}`;
+    case "lsack": return `${head}, acknowledges ${lsas(p.headers)}`;
+  }
+}
+
 // ── Packet-list columns (the Wireshark-style sim log) ────────────────────────
 
 export interface PacketColumns {
@@ -403,6 +472,7 @@ export function packetColumns(frame: EthernetFrame): PacketColumns {
     const names: Record<string, string> = { discover: "DHCP Discover", offer: "DHCP Offer", request: "DHCP Request", ack: "DHCP ACK" };
     return { src, dst, protocol: "DHCP", info: `${names[p.messageType] || "DHCP"} - Transaction ID ${dhcpXidText(p.transactionId)}`, tone: "dhcp" };
   }
+  if (p.type === "ospf") return { src, dst, protocol: "OSPF", info: ospfInfo(p), tone: "ospf" };
   return { src, dst, protocol: "IPv4", info: "", tone: "" };
 }
 
@@ -432,6 +502,8 @@ export function frameLabel(frame: EthernetFrame): string {
     } else if (ipv4.payload.type === "dns") {
       label = ipv4.payload.op === "query" ? "DNS Query"
         : ipv4.payload.address ? "DNS Answer" : "DNS NXDOMAIN";
+    } else if (ipv4.payload.type === "ospf") {
+      label = OSPF_SHORT_NAMES[ipv4.payload.packet];
     } else if (ipv4.payload.type === "icmp") {
       label = ipv4.payload.icmpType === 8 ? "ICMP Echo"
         : ipv4.payload.icmpType === 11 ? "ICMP TTL Exceeded"
@@ -454,7 +526,7 @@ export function frameLabel(frame: EthernetFrame): string {
 // name in the list, so the mapping is self-documenting.
 const TONE_GLYPH: Record<string, string> = {
   arp: "A", icmp: "I", "icmp-reply": "I", tcp: "T", http: "H",
-  dns: "N", dhcp: "D", stp: "S", dot11: "W", dot1x: "X", macsec: "K", bad: "✕",
+  dns: "N", dhcp: "D", stp: "S", dot11: "W", dot1x: "X", macsec: "K", ospf: "O", bad: "✕",
 };
 export function toneGlyph(tone: string): string { return TONE_GLYPH[tone] ?? "•"; }
 export function frameGlyph(frame: EthernetFrame): string { return toneGlyph(packetColumns(frame).tone); }
@@ -469,6 +541,7 @@ export function frameColor(frame: EthernetFrame): string {
   if (frame.payload.type === "bpdu") return "#818cf8";   // indigo (spanning-tree BPDU)
   const ipv4 = frame.payload; // narrowed to Ipv4Payload after the arp/dot11/bpdu branches return
   if (ipv4.payload.type === "dhcp") return "#a78bfa";    // violet
+  if (ipv4.payload.type === "ospf") return "#f472b6";    // pink (OSPF)
   if (ipv4.payload.type === "dns") return ipv4.payload.op === "response" && !ipv4.payload.address ? "#ef4444" : "#22d3ee"; // cyan (NXDOMAIN red)
   if (ipv4.payload.type === "tcp") {
     if (ipv4.payload.http) {
@@ -549,6 +622,8 @@ export function frameCalloutLines(frame: EthernetFrame, prevFrame?: EthernetFram
       lines.push(line);
     } else if (inner?.type === "dhcp") {
       lines.push([{ t: `dhcp ${inner.messageType}` }]);
+    } else if (inner?.type === "ospf") {
+      lines.push([{ t: `ospf ${inner.packet}` }]);
     }
   } else if (p.type === "bpdu") {
     lines.push([{ t: "BPDU" }]);

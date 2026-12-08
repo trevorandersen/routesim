@@ -1,4 +1,4 @@
-import type { SimEvent, EthernetFrame, Device, NamedRouterIface } from "./types";
+import type { SimEvent, EthernetFrame, Device, NamedRouterIface, OspfRunState } from "./types";
 import { state } from "./state";
 import { getDevice, linkedPortsFor, linksFor, linkAuthorizedForData, linkDataBlockReason, linkName, linkPortName, dot1xLinkInfo, isPhysicalLink } from "./devices";
 import { runStpConvergence, isStpParticipant } from "./stp";
@@ -18,6 +18,9 @@ export interface PingSetup {
   // The requested path for an HTTP flow (mode "http"); the engine sends the GET
   // once the TCP handshake completes.
   httpPath?: string;
+  // The state an animated OSPF exchange starts from (mode "ospf"): what each
+  // router holds and who it already neighbours. Built by buildOspfEvents.
+  ospfRun?: OspfRunState;
 }
 
 // ─── Utilities kept from original simulation ─────────────────────────────────

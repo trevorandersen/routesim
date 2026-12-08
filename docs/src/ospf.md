@@ -64,10 +64,85 @@ id form no adjacency.
 
 ### Designated router
 
-On each segment the highest router id is the DR and the next the backup; a
-router is `Full` with those two and `2-Way` with the rest. This is computed for
-`show ip ospf neighbor` only — it does not change the routes, as in real OSPF
-(the DR reduces flooding, not reachability).
+A cable straight between two routers is a **point-to-point** link: the two are
+always `Full`, and nobody is elected (`Full/-` in the neighbour table). A
+**shared segment** — routers joined through a switch, hub or access point —
+elects one: the highest router id is the DR and the next the backup; a router is
+`Full` with those two and `2-Way` with the rest (`ospfSegmentRoles`,
+`ospfAdjacencyIsFull`). The election does not change the routes, as in real OSPF
+(the DR reduces flooding, not reachability) — it decides who synchronises with
+whom in the packet exchange below.
+
+## On the wire: the packet exchange
+
+The routes above are computed at once. The **packets** that would carry the
+same knowledge are a separate, animated run — `src/handlers/ospf.ts`, sim mode
+`"ospf"` — that a learner can watch on the canvas, step through, and open in
+the frame inspector. It shows how a link-state database comes to be shared; it
+never writes the routing table.
+
+| Start it with | What happens |
+|---|---|
+| console `ospf` / `run ospf` | **Cold start**: every OSPF router knows only its own LSAs and multicasts a Hello on each OSPF interface |
+| console `ospf <router>` / `run ospf <router>`, or the router shell's `clear ip ospf process` | **Restart**: that router starts cold, with a new instance (sequence number 2) of its LSAs; the others start converged |
+
+The five packet types are real frames (`OspfPayload`, IPv4 protocol 89, TTL 1 —
+`createOspfFrame`), so they cross switches (flooded as multicast), are ignored
+by the hosts that hear them, face the data gate like any IP packet, and can be
+filtered in the packet list (`ospf`).
+
+1. **Hello** → `224.0.0.5`. A router that hears a Hello from a valid neighbour
+   records it (**Init**) and answers with a Hello that lists it. When a router
+   sees *itself* in a neighbour's Hello the two are **2-Way**. A Hello is
+   answered at once only when it brought news (a new neighbour, or one that
+   stopped listing us), so two routers never answer each other's answers.
+   A Hello from a router that is not a valid neighbour is **ignored with the
+   reason** — area or subnet mismatch, a passive interface, no covering
+   `network` statement, a duplicate router id (`ospfAdjacencyBlock`).
+2. **Database Description** (unicast). Neighbours that must synchronise go to
+   **ExStart**; both open as master with an empty description, the **higher
+   router id** stays master, the other adopts its sequence number and describes
+   its database — the *headers* of the LSAs it holds (**Exchange**). The master
+   describes its own; the slave echoes the sequence number.
+3. **Link State Request / Update / Acknowledgement.** Each asks for the LSAs it
+   lacks (**Loading**), receives them whole, and acknowledges them. With
+   nothing left to ask for, the adjacency is **Full**.
+4. **Flooding.** A router that installs an LSA it did not hold sends it on, out
+   every interface in the LSA's scope that has a synchronised neighbour. An LSA
+   already held is acknowledged and not flooded again. On a shared segment a
+   DROther floods to `224.0.0.6` (the DR and the backup only), and the DR
+   floods it back out to the segment.
+
+**LSAs and scope** (`ospfDatabase`): a **router** LSA per router and area (its
+networks there, their cost, and the routers it hears on each), a **summary** LSA
+for each network an area border router advertises into an area, and an
+**external** LSA for the default an internet edge originates. Router and summary
+LSAs stay inside their area; the external one floods through the whole domain.
+`show ip ospf database` prints what a router holds.
+
+**Rounds.** Every other run handles one frame at a time. A routing-protocol
+exchange runs in **rounds** (`runsInRounds` in engine.ts): all the frames that
+arrived together are handled before the next batch leaves, so routers on
+different links talk at the same time, as real ones do. The animated and the
+headless run take the same rounds. Stepping (the Step button) still advances one
+frame at a time.
+
+**The check at the end.** The run keeps its own state (`sim.ospfRun`: neighbour
+states and a link-state database per router). When it finishes,
+`ospfExchangeOutcome` compares it with what the configuration converges to:
+every expected adjacency `Full` (or `2-Way` between DROthers), and every router
+holding every LSA it should, the restarted router's at their new sequence
+number. A shortfall — a frame lost on a lossy link, a cable that carries no data
+(MACsec, 802.1X, spanning tree), a filter between two routers — is printed
+router by router, becomes the run's `diagnosis`, and says outright that the
+routing table is computed from the configuration and so still lists the routes.
+The two views cannot disagree silently.
+
+**Silent OSPF** (Settings → Silent protocols, `state.options.silentOspf`,
+`?silentospf=`) hides the packets like the other silent switches: the exchange
+still runs and reports, with nothing on the canvas or in the packet list. Its
+default follows the **learner level** — on at Basic, off from Intermediate up
+(`routingPacketsSilentAt` in levels.ts, applied when the level changes).
 
 ## In the routing table
 
@@ -115,6 +190,8 @@ R1(config-if)# ip ospf cost 50
 | `ip ospf cost <1-65535>` / `no ip ospf cost` | config-if | Override the bandwidth-derived cost |
 | `show ip ospf` | any | The process: router id, areas and their interfaces with costs, ABR / default-originating status |
 | `show ip ospf neighbor` | any | The neighbour table — and why a router on the same segment is *not* a neighbour |
+| `show ip ospf database` | any | The LSAs the router holds, by area: router, summary and external link states |
+| `clear ip ospf process` | privileged, config | Restart the process: the neighbours drop it and the adjacencies form again, packet by packet (an animated run) |
 | `show ip route ospf` | any | The OSPF routes installed |
 
 `network` and `passive-interface` are spelt the same under `router rip`; the
@@ -141,10 +218,16 @@ neighbour that is not running OSPF at all.
 
 | Simulated | Real OSPF |
 |---|---|
-| Convergence is instant, before each run | Hello/dead timers, database exchange, LSA flooding and ageing |
-| No OSPF packets on the wire | Hello, DBD, LSR, LSU, LSAck (IP protocol 89) |
+| Routes are computed from the configuration, before each run | Routes are computed from the database the packets built |
+| The packet exchange is a run of its own, started by hand | Hellos every 10 s, a dead timer, LSA refresh and ageing |
+| A router's LSA is complete from the start, and an ABR holds its summaries from the start | A router re-issues its LSA (a higher sequence number) each time an adjacency changes, and an ABR computes summaries once it has routes |
+| A restarted router returns with sequence number 2 | It learns its old sequence number from its neighbours, then issues the next one |
+| No network (type 2) or ASBR-summary (type 4) LSAs: a router LSA lists the routers it hears on each network | The DR originates a network LSA for a shared segment |
+| An update is acknowledged at once, directly to its sender; nothing is retransmitted | Delayed, multicast acknowledgements; unacknowledged LSAs are retransmitted |
+| One Database Description carries all the headers | Several, chained by the More bit, when they do not fit one packet |
 | One best path per destination | Equal-cost multipath |
-| DR/BDR by highest router id, for display | Priority, and no pre-emption of a sitting DR |
+| DR/BDR by highest router id, known as soon as a neighbour is 2-Way | Priority, a wait timer, and no pre-emption of a sitting DR |
+| A direct router cable is point-to-point; anything bridged is a broadcast segment | The network type is configurable per interface |
 | Every area is a normal area | Stub, totally-stubby and NSSA areas; virtual links |
 | The default is always originated at the internet edge | `default-information originate`, redistribution, E1/E2 choice |
 | No authentication | Simple and cryptographic authentication |
@@ -155,5 +238,11 @@ neighbour that is not running OSPF at all.
 `tests/ospf.test.ts` covers cost selection, rerouting, adjacency rules and their
 notes, DR election, single- and multi-area routing (including the no-backbone
 failure), precedence over RIP, the originated default, the shell, and the
-script/JSON round-trips. `tests/bench.test.ts` budgets `runOspfConvergence` on
-the same ring-with-cross-links fixture RIP uses.
+script/JSON round-trips. `tests/ospf-exchange.test.ts` covers the packet
+exchange: the frames themselves, a cold start on point-to-point links and on a
+shared segment (DR, backup, DROthers, `224.0.0.6`), areas and the external
+default, a restart, the ignored-Hello reasons, the reported shortfall, the
+database and its show command, the console and shell front doors, and Silent
+OSPF with its level-driven default. `tests/bench.test.ts` budgets
+`runOspfConvergence` and the headless packet exchange on the same
+ring-with-cross-links fixture RIP uses.

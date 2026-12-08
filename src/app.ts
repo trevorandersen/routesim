@@ -15,6 +15,7 @@ import { stopSimulation } from "./engine";
 import { syncSimLog } from "./simlog-view";
 import { syncPortSelectionModal } from "./port-picker";
 import { parseSettingsFromUrl, buildSettingsQuery } from "./settings-url";
+import { routingPacketsSilentAt } from "./levels";
 import { diagnoseRuntimeState } from "./diagnostics";
 import * as io from "./io";
 import { initAutosave, restoreAutosave, startAutosave } from "./autosave";
@@ -81,7 +82,11 @@ function initialiseApp(): void {
   const urlSettings = parseSettingsFromUrl(window.location.search);
   Object.assign(state.options, urlSettings.options);
   if (urlSettings.speed != null) state.simulation.speed = urlSettings.speed;
-  if (urlSettings.level) state.level = urlSettings.level;
+  if (urlSettings.level) {
+    state.level = urlSettings.level;
+    // The level's default for the routing-protocol packets, unless the link says otherwise.
+    if (urlSettings.options.silentOspf === undefined) state.options.silentOspf = routingPacketsSilentAt(urlSettings.level);
+  }
 
   resizeCanvas();
   setInspectorWidth(state.inspectorWidth);

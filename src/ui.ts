@@ -21,7 +21,7 @@ import { pauseSimulation, resumeSimulation, stepOnce, stopSimulation, startNetwo
 import { launchRedTeam } from "./security/offensive/red-team";
 import { syncSimLog } from "./simlog-view";
 import { setupRibbon, renderScenarioOptions } from "./ribbon";
-import { toolAvailable, toolBlockReason, describeLevel, isNetworkLevel } from "./levels";
+import { toolAvailable, toolBlockReason, describeLevel, isNetworkLevel, routingPacketsSilentAt } from "./levels";
 import type { NetworkLevel } from "./types";
 import * as io from "./io";
 
@@ -103,7 +103,12 @@ export function applyLevel(): void {
 
 /** Set the networking level and/or the cybersecurity track, and show it. */
 export function setLearnerLevel(change: { level?: NetworkLevel; securityTrack?: boolean }): void {
-  if (change.level) state.level = change.level;
+  if (change.level && change.level !== state.level) {
+    state.level = change.level;
+    // The level also decides whether routing-protocol packets are shown — a
+    // default, set when the level changes and free to be flipped afterwards.
+    state.options.silentOspf = routingPacketsSilentAt(change.level);
+  }
   if (change.securityTrack !== undefined) state.options.securityTrack = change.securityTrack;
   applyLevel();
   sync().syncOptionControls();
@@ -909,6 +914,7 @@ export function setupUI(): void {
   bindOptionToggle(dom.optSilentDns, "silentDns");
   bindOptionToggle(dom.optSilentWifi, "silentWifi");
   bindOptionToggle(dom.optSilentStp, "silentStp");
+  bindOptionToggle(dom.optSilentOspf, "silentOspf");
   bindOptionToggle(dom.optInstantDns, "instantDns");
   dom.optLevel.addEventListener("change", () => { if (isNetworkLevel(dom.optLevel.value)) setLearnerLevel({ level: dom.optLevel.value }); });
   dom.optSecurity.addEventListener("change", () => setLearnerLevel({ securityTrack: dom.optSecurity.checked }));

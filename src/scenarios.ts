@@ -4,7 +4,7 @@
  * then verifies it. Goal evaluation reuses the headless simulation runner and the
  * topology system. See docs/scenarios.md.
  */
-import type { Device, DeviceConfig, Link, FrameHistoryEntry } from "./types";
+import type { Device, DeviceConfig, Link, FrameHistoryEntry, NetworkLevel } from "./types";
 import { state, sync } from "./state";
 import { getDevice, isPhysicalLink } from "./devices";
 import { applyConfig } from "./config";
@@ -12,6 +12,7 @@ import { normaliseConfig, shiftToPositive } from "./normalise";
 import { buildPingEvents, buildDhcpEvents, buildConnectEvents, buildResolveEvents, buildHttpEvents } from "./simulation";
 import { buildScanEvents } from "./security/offensive/attacks";
 import { CURRICULUM } from "./scenario-library";
+import { isNetworkLevel } from "./levels";
 import { runSimulationHeadless } from "./engine";
 import type { SimResult } from "./engine";
 import { explainFailedRun } from "./explain";
@@ -44,7 +45,11 @@ export interface Scenario {
   objective: string;
   topology: unknown;        // { version, devices, links } like a built-in topology — raw (an import is only checked to be an object), so it goes through normaliseConfig on load
   checks: ScenarioCheck[];
-  group?: string;           // chooser category; built-ins are grouped via SCENARIO_GROUPS
+  // How the scenario is classified — stated here, on the scenario itself, and
+  // nowhere else. Every built-in states both (tests/scenarios.test.ts).
+  level?: NetworkLevel;     // the networking level it needs (levels.ts); none stated = always listed
+  tags?: string[];          // its topics (scenario-tags.ts) — a chooser submenu each; `security` puts it on the cybersecurity track
+  group?: string;           // the older single category of an imported scenario: read as its one tag when it has no `tags`
 }
 
 // `note` explains a failed check whose label alone would mislead — an isolation
@@ -61,6 +66,8 @@ export interface ScenarioResult { id: string; name: string; passed: boolean; che
 
 const connectLan: Scenario = {
   id: "connect-lan",
+  level: "basic",
+  tags: ["switching"],
   name: "Connect a LAN",
   objective: "Link PC-A and PC-B to Switch-1, then ping PC-B from PC-A.",
   topology: {
@@ -128,7 +135,7 @@ export function isValidScenarioCheck(c: unknown): c is ScenarioCheck {
 /**
  * Why an imported value is not a usable scenario, or null when it is. Covers
  * everything the registry's readers touch: the chooser reads `id`/`name`/
- * `group`, the banner and `scenario goal` print `objective` (a missing or
+ * `level`/`tags`/`group`, the banner and `scenario goal` print `objective` (a missing or
  * non-string one threw there), and every check is read field by field.
  * (The topology is normalised separately — that is the throw-prone step.)
  */
@@ -138,6 +145,8 @@ export function scenarioIssue(s: unknown): string | null {
   if (!str(k.id)) return "it has no id";
   if (!str(k.name)) return `"${k.id}" has no name`;
   if (typeof k.objective !== "string") return `"${k.id}" needs an objective (text)`;
+  if (k.level !== undefined && !(typeof k.level === "string" && isNetworkLevel(k.level))) return `"${k.id}" has a level that is not basic, intermediate or advanced`;
+  if (k.tags !== undefined && !(Array.isArray(k.tags) && k.tags.every(str))) return `"${k.id}" has tags that are not a list of text`;
   if (k.group !== undefined && typeof k.group !== "string") return `"${k.id}" has a group that is not text`;
   if (!k.topology || typeof k.topology !== "object") return `"${k.id}" has no topology`;
   if (!Array.isArray(k.checks)) return `"${k.id}" has no checks list`;

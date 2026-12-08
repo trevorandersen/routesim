@@ -25,12 +25,17 @@
  *  21. macsec-link          key a must-secure trunk to bring the encrypted link up
  *  22. secure-access        capstone: 802.1X auth that also derives the MACsec key
  *
+ * Each scenario states its own `level` (when the learner level offers it) and
+ * `tags` (the topics it is filed under — scenario-tags.ts holds the vocabulary).
+ *
  * Data only — evaluation lives in scenarios.ts. Type-only import: no cycle.
  */
 import type { Scenario } from "./scenarios";
 
 const vlanSegmentation: Scenario = {
   id: "vlan-segmentation",
+  level: "intermediate",
+  tags: ["switching", "vlans"],
   name: "VLAN segmentation",
   objective: "Sales (PC-S1, PC-S2) and Engineering (PC-E1, PC-E2) share one switch. Create VLAN 10 (Sales: Ethernet1-2) and VLAN 20 (Engineering: Ethernet3-4) so each team can only reach itself.",
   topology: {
@@ -60,6 +65,8 @@ const vlanSegmentation: Scenario = {
 
 const routerOnAStick: Scenario = {
   id: "router-on-a-stick",
+  level: "intermediate",
+  tags: ["vlans", "routing"],
   name: "Router on a stick",
   objective: "VLAN 10 and VLAN 20 are configured on MSW-1 with a trunk to RTR-1, but the router has no sub-interfaces. Give RTR-1 a dot1q sub-interface per VLAN (192.168.10.1 on VLAN 10, 192.168.20.1 on VLAN 20) so the VLANs can reach each other.",
   topology: {
@@ -89,6 +96,8 @@ const routerOnAStick: Scenario = {
 
 const staticRoutes: Scenario = {
   id: "static-routes",
+  level: "basic",
+  tags: ["routing"],
   name: "Static routes",
   objective: "Two offices connect over a serial link (10.0.0.0/24) but neither router knows about the other's LAN. Add a static route on each router so PC-A and PC-B can reach each other.",
   topology: {
@@ -123,6 +132,8 @@ const staticRoutes: Scenario = {
 
 const dhcpService: Scenario = {
   id: "dhcp-service",
+  level: "basic",
+  tags: ["dhcp"],
   name: "DHCP service",
   objective: "PC-A has no address and nothing is cabled. Wire PC-A to SW-1 and SW-1 to R1, then obtain a lease (R1 serves 192.168.50.0/24 on its LAN interface).",
   topology: {
@@ -145,6 +156,8 @@ const dhcpService: Scenario = {
 
 const ripConvergence: Scenario = {
   id: "rip-convergence",
+  level: "basic",
+  tags: ["routing"],
   name: "RIP convergence",
   objective: "Three routers in a chain, no routes between the end LANs. Enable RIP on R1, R2, and R3 (advertise each router's connected networks) so PC-A and PC-C can reach each other.",
   topology: {
@@ -183,6 +196,8 @@ const ripConvergence: Scenario = {
 // adds up cost where RIP would count hops.
 const ospfSingleArea: Scenario = {
   id: "ospf-single-area",
+  level: "basic",
+  tags: ["routing"],
   name: "OSPF: link-state routing",
   objective: "Three routers in a triangle, no routes between the end LANs. Enable OSPF on R1, R2 and R3 (router ospf, then a network statement in area 0 for each connected network) so PC-A and PC-C can reach each other. The direct R1-R3 link is slow (2 Mbit/s): afterwards, show ip route on R1 shows which way OSPF sends the traffic, and show ip ospf neighbor who it learned the map from.",
   topology: {
@@ -221,6 +236,8 @@ const ospfSingleArea: Scenario = {
 
 const firewallGuard: Scenario = {
   id: "firewall-guard",
+  level: "basic",
+  tags: ["firewall", "security"],
   name: "Firewall: allow SSH, block Telnet",
   objective: "SRV-1 runs SSH (22) and Telnet (23). Configure FW-1 with iptables so Telnet from PC-A is blocked while SSH and ping keep working.",
   topology: {
@@ -246,6 +263,8 @@ const firewallGuard: Scenario = {
 
 const troubleshootGateway: Scenario = {
   id: "troubleshoot-gateway",
+  level: "basic",
+  tags: ["routing", "troubleshooting"],
   name: "Troubleshoot: broken gateway",
   objective: "Users report PC-A cannot reach the 192.168.2.0/24 office, but replies from there work. Find the misconfiguration and fix it (hint: traceroute / ip route show on PC-A).",
   topology: {
@@ -273,6 +292,8 @@ const troubleshootGateway: Scenario = {
 
 const troubleshootVlan: Scenario = {
   id: "troubleshoot-vlan",
+  level: "intermediate",
+  tags: ["switching", "vlans", "troubleshooting"],
   name: "Troubleshoot: wrong VLAN",
   objective: "PC-W was re-cabled during maintenance and can no longer reach its team. All of Sales should be on VLAN 10 — find the misassigned switch port and fix it.",
   topology: {
@@ -302,6 +323,8 @@ const troubleshootVlan: Scenario = {
 
 const troubleshootFirewall: Scenario = {
   id: "troubleshoot-firewall",
+  level: "basic",
+  tags: ["firewall", "security", "troubleshooting"],
   name: "Troubleshoot: overzealous firewall",
   objective: "A change request asked for Telnet (23) to be blocked, but since the change users cannot SSH to SRV-1 — and Telnet still works. Inspect FW-1's rules (iptables -L --line-numbers) and fix them.",
   topology: {
@@ -331,6 +354,8 @@ const troubleshootFirewall: Scenario = {
 
 const troubleshootStaticRoute: Scenario = {
   id: "troubleshoot-static-route",
+  level: "basic",
+  tags: ["routing", "troubleshooting"],
   name: "Troubleshoot: bad static route",
   objective: "The two offices stopped reaching each other after a maintenance window. Check the routing tables (show ip route) — one router's static route has a typo'd next-hop.",
   topology: {
@@ -369,6 +394,8 @@ const troubleshootStaticRoute: Scenario = {
 
 const natGateway: Scenario = {
   id: "nat-gateway",
+  level: "intermediate",
+  tags: ["nat"],
   name: "NAT gateway",
   objective: "The ISP server (203.0.113.10) has no route back to your private LAN, so nothing gets a reply. Configure PAT on R1 (`ip nat inside` on the LAN interface, `ip nat outside` on the ISP interface) so PC-A reaches the server through R1's public address.",
   topology: {
@@ -394,6 +421,8 @@ const natGateway: Scenario = {
 
 const acrossTheInternet: Scenario = {
   id: "across-the-internet",
+  level: "advanced",
+  tags: ["routing", "nat", "web"],
   name: "Reach a server across the internet",
   objective: "PC-A (private, behind R1) should load WEB's page at a different site through R2's public address — an HTTP GET to 198.51.100.1 must return 200. The two edge routers sit on separate public links (203.0.113.0/30 and 198.51.100.0/30) and the Internet cloud routes between them, handing each a default route. R2 already publishes WEB with a port-forward. But R1 isn't translating PC-A's private address, so the reply has no way back. Mark R1's interfaces: `ip nat inside` on the LAN side (Ethernet1) and `ip nat outside` on the Internet side (Ethernet2).",
   topology: {
@@ -425,6 +454,8 @@ const acrossTheInternet: Scenario = {
 
 const portForward: Scenario = {
   id: "port-forward",
+  level: "intermediate",
+  tags: ["nat", "web"],
   name: "Publish a web server (port-forward)",
   objective: "An outside client (203.0.113.5) should load the inside web server's home page through the router's public address — an HTTP GET to 203.0.113.1 must return 200. R1's NAT interfaces are already marked; add a static destination-NAT so TCP 80 on 203.0.113.1 is redirected to WEB (10.0.0.80:80). In R1's config mode: `ip nat inside source static tcp 10.0.0.80 80 203.0.113.1 80`.",
   topology: {
@@ -449,6 +480,8 @@ const portForward: Scenario = {
 
 const hardenGateway: Scenario = {
   id: "harden-gateway",
+  level: "basic",
+  tags: ["firewall", "security"],
   name: "Harden the gateway",
   objective: "Security policy: the gateway router itself must not answer pings from the LAN, but traffic THROUGH it must keep flowing. Use the router's INPUT chain (iptables) — not FORWARD — to drop ICMP addressed to R1.",
   topology: {
@@ -474,6 +507,8 @@ const hardenGateway: Scenario = {
 
 const dnsService: Scenario = {
   id: "dns-service",
+  level: "intermediate",
+  tags: ["dns"],
   name: "Name service (DNS)",
   objective: "PC-A should reach the web server by NAME, not address. Point PC-A at the nameserver (`echo nameserver 192.168.1.53 > /etc/resolv.conf` in its terminal), then add an A-record on SRV-1 (`echo address=/web.corp/192.168.1.80 >> /etc/dnsmasq.conf`).",
   topology: {
@@ -499,6 +534,8 @@ const dnsService: Scenario = {
 
 const troubleshootDns: Scenario = {
   id: "troubleshoot-dns",
+  level: "intermediate",
+  tags: ["dns", "troubleshooting"],
   name: "Troubleshoot: name vs address",
   objective: "The classic complaint: 192.168.1.80 pings fine but web.corp does not. PC-A's resolver is fine — inspect SRV-1's records (`cat /etc/dnsmasq.conf`) and fix the stale A-record (appending `address=/web.corp/<correct ip>` replaces it).",
   topology: {
@@ -524,6 +561,8 @@ const troubleshootDns: Scenario = {
 
 const serverDhcp: Scenario = {
   id: "server-dhcp",
+  level: "intermediate",
+  tags: ["dhcp", "dns"],
   name: "DHCP from the server",
   objective: "Bring PC-A up with zero manual configuration. Enable DHCP on SRV-1 (`echo dhcp-range=192.168.1.100,192.168.1.200 >> /etc/dnsmasq.conf`) — dnsmasq hands out address, mask, and nameserver in one exchange, after which PC-A must reach web.corp by name.",
   topology: {
@@ -549,6 +588,8 @@ const serverDhcp: Scenario = {
 
 const wifiJoin: Scenario = {
   id: "wifi-join",
+  level: "intermediate",
+  tags: ["wireless"],
   name: "Join a WiFi network",
   objective: "A new laptop LT-1 is not yet on the office WiFi. The access point AP-1 broadcasts the secured SSID \"Acme-Corp\" with password \"marigold42\". Set LT-1's SSID and password to match, then associate it to AP-1 so it can reach the wired server SRV-1.",
   topology: {
@@ -573,6 +614,8 @@ const wifiJoin: Scenario = {
 
 const troubleshootWifi: Scenario = {
   id: "troubleshoot-wifi",
+  level: "intermediate",
+  tags: ["wireless", "troubleshooting"],
   name: "Troubleshoot: wrong WiFi password",
   objective: "LT-1 shows as associated to the Acme-Guest WiFi but cannot reach SRV-1. The classic symptom of a wrong saved password — the network is \"Acme-Guest\" with password \"tulip-2024\". Re-join LT-1 with the correct credentials.",
   topology: {
@@ -598,6 +641,8 @@ const troubleshootWifi: Scenario = {
 
 const wifiDhcp: Scenario = {
   id: "wifi-dhcp",
+  level: "intermediate",
+  tags: ["wireless", "dhcp"],
   name: "WiFi hotspot + DHCP",
   objective: "LT-1 has no address and is not on the WiFi. AP-1 broadcasts the open guest network \"Cafe-Guest\", bridged through SW-1 to SRV-1 (dnsmasq, serving 192.168.7.100-200). Join the hotspot (set LT-1's SSID to \"Cafe-Guest\", then associate it to AP-1) so LT-1 pulls an address automatically over the air.",
   topology: {
@@ -622,6 +667,8 @@ const wifiDhcp: Scenario = {
 
 const portAuth8021x: Scenario = {
   id: "port-auth-8021x",
+  level: "intermediate",
+  tags: ["switching", "security"],
   name: "802.1X port authentication",
   objective: "SW-1's port to PC-1 is locked with 802.1X (`auto`): until PC-1 authenticates, the port carries no data, so PC-1 cannot reach PC-2. The RADIUS server RAD already holds the account (identity \"emp01\", password \"Net$2024\"). Give PC-1 those supplicant credentials, then authenticate the port (`run dot1x PC-1`) so it opens and PC-1 can ping PC-2.",
   topology: {
@@ -645,6 +692,8 @@ const portAuth8021x: Scenario = {
 
 const macsecLink: Scenario = {
   id: "macsec-link",
+  level: "intermediate",
+  tags: ["switching", "security"],
   name: "MACsec the inter-switch trunk",
   objective: "Compliance requires the SW-1 ↔ SW-2 trunk to be encrypted with MACsec. SW-1 is already keyed must-secure with the CAK CAKKEY0123456789, but its peer SW-2 has no matching key — so the link has failed and PC-A cannot reach PC-B. Configure SW-2 with the same key and mode to bring the now-encrypted trunk up.",
   topology: {
@@ -669,6 +718,8 @@ const macsecLink: Scenario = {
 
 const secureAccess: Scenario = {
   id: "secure-access",
+  level: "intermediate",
+  tags: ["switching", "security"],
   name: "Secure access (802.1X + MACsec)",
   objective: "Capstone: PC-1 sits on an `auto` 802.1X port of SW-1, and both ends of the PC-1 ↔ SW-1 link key MACsec from that 802.1X exchange (must-secure). PC-1 has no supplicant credentials, so the port stays unauthorised and the link cannot derive a key — PC-1 cannot reach PC-2. Give PC-1 the RADIUS account (emp01 / Net$2024), then run 802.1X (`run dot1x PC-1`): the single exchange authorises the port AND derives the MACsec key, bringing the encrypted link up.",
   topology: {
@@ -692,6 +743,8 @@ const secureAccess: Scenario = {
 
 const spanningTree: Scenario = {
   id: "spanning-tree",
+  level: "intermediate",
+  tags: ["switching"],
   name: "Break the loop (spanning tree)",
   objective: "SW-1, SW-2 and SW-3 are wired in a triangle for redundancy, but spanning tree has been switched off on all three. With no tree to block a redundant link, a broadcast loops forever — the network is in a broadcast storm and PC-A cannot reach PC-B. Turn spanning tree back on (it is on by default for managed switches) so the bridges elect a root and block one redundant port, clearing the storm.",
   topology: {
@@ -718,6 +771,8 @@ const spanningTree: Scenario = {
 
 const idsMonitor: Scenario = {
   id: "ids-monitor",
+  level: "intermediate",
+  tags: ["switching", "security"],
   name: "Catch the intruder (IDS + SPAN)",
   objective: "PC-INTRUDER is telnetting to SRV (an insecure, monitored protocol). A Snort IDS sensor (IDS-1) is already wired into SW-1 and loaded with a Telnet-detection rule, but it isn't seeing any traffic — a passive sensor only watches a copy of the traffic it's fed. Configure port mirroring (SPAN) on SW-1 to mirror the LAN to the sensor's monitor port (Ethernet3) so it detects the attack. Try the console: `mirror SW-1 Ethernet3`.",
   topology: {
@@ -744,6 +799,8 @@ const idsMonitor: Scenario = {
 
 const redTeamScan: Scenario = {
   id: "red-team-scan",
+  level: "intermediate",
+  tags: ["security"],
   name: "Detect the Red Team scan (IDS rule)",
   objective: "RT-1 is a Red Team host (Kali Linux) port-scanning SRV with nmap. IDS-1 is wired into SW-1's monitor port and SPAN mirroring is already configured — but its rule set is empty, so the scan slips past unnoticed. Load a Snort rule on IDS-1 that flags the scan's Telnet probe (TCP port 23). Try the console: `idsrule IDS-1 alert tcp any any -> any 23 (msg:\"Telnet scan\"; sid:1000010; rev:1;)` — then `attack RT-1` to watch it, or just check the goal.",
   topology: {
@@ -767,6 +824,8 @@ const redTeamScan: Scenario = {
 
 const statefulFirewall: Scenario = {
   id: "stateful-firewall",
+  level: "basic",
+  tags: ["firewall", "security"],
   name: "Stateful firewall: browse out, block scans in",
   objective: "PC-A must be able to reach the web server SRV (TCP 80), but the Red Team host RT must not be able to open a connection in to PC-A. FW-1 is wide open. Write a STATEFUL ruleset on FW-1: default-drop the FORWARD chain, ACCEPT ESTABLISHED,RELATED return traffic, and ACCEPT new connections from PC-A (10.0.0.5). Watch out — a default-drop WITHOUT the state rule also breaks PC-A's own return traffic. Try: `cli FW-1 iptables -A FORWARD -m state --state ESTABLISHED,RELATED -j ACCEPT`.",
   topology: {
@@ -793,6 +852,8 @@ const statefulFirewall: Scenario = {
 
 const webService: Scenario = {
   id: "web-service",
+  level: "intermediate",
+  tags: ["web"],
   name: "Publish a web page",
   objective: "PC-A should be able to load the home page from WEB — an HTTP GET to 10.0.0.80 must return 200 OK. The TCP port is already open (the connection succeeds), but no web service is running yet, so the GET gets no reply. Start the service. Try: `web WEB on Welcome`.",
   topology: {
@@ -842,18 +903,4 @@ export const CURRICULUM: Scenario[] = [
   idsMonitor,
   redTeamScan,
   statefulFirewall,
-];
-
-// How the curriculum is grouped in the scenario chooser (and `scenario list`).
-// Ordered: each group becomes an <optgroup>, scenarios in the listed order. Every
-// CURRICULUM scenario should appear in exactly one group (a test enforces this);
-// any that slips through is shown under "Other" rather than lost.
-export const SCENARIO_GROUPS: { label: string; ids: string[] }[] = [
-  { label: "Getting started", ids: ["connect-lan"] },
-  { label: "Switching & VLANs", ids: ["vlan-segmentation", "router-on-a-stick", "spanning-tree"] },
-  { label: "Routing", ids: ["static-routes", "rip-convergence", "ospf-single-area", "nat-gateway", "port-forward", "across-the-internet"] },
-  { label: "Services (DHCP, DNS & HTTP)", ids: ["dhcp-service", "dns-service", "server-dhcp", "web-service"] },
-  { label: "Wireless", ids: ["wifi-join", "wifi-dhcp"] },
-  { label: "Security", ids: ["firewall-guard", "harden-gateway", "stateful-firewall", "port-auth-8021x", "macsec-link", "secure-access", "ids-monitor", "red-team-scan"] },
-  { label: "Troubleshooting", ids: ["troubleshoot-gateway", "troubleshoot-vlan", "troubleshoot-static-route", "troubleshoot-firewall", "troubleshoot-dns", "troubleshoot-wifi"] },
 ];

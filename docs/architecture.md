@@ -60,7 +60,7 @@ The modules fall into seven layers, L0 to L6. Arrows point from importer to impo
 ```mermaid
 flowchart TB
   L6["<b>L6 Entry</b><br/>app.ts"]
-  L5["<b>L5 Application</b><br/>ui · commands · console · config · io · settings-url · share-link · autosave<br/>scenarios · scenario-library · scenario-ui · ribbon · tutorial"]
+  L5["<b>L5 Application</b><br/>ui · commands · console · config · io · settings-url · share-link · autosave<br/>scenarios · scenario-library · scenario-tags · scenario-ui · ribbon · tutorial"]
   L4["<b>L4 Presentation</b><br/>canvas · inspector · simlog-view · port-picker · dialog"]
   L3["<b>L3 Engine and device CLIs</b><br/>engine · terminal/*"]
   L2["<b>L2 Network logic</b><br/>simulation · routing · stp"]
@@ -183,10 +183,11 @@ The Kali CLI (`terminal/attacker.ts`) and the `attack` / `redteam` console handl
 | `io.ts` | 165 | File download and file picker for configs, scenarios, scripts and logs. | `exportConfig`, `importConfig`, `runImportedScript` | [scripting.md](scripting.md) |
 | `settings-url.ts` | 110 | Parse display and sim settings from the query string, and build the inverse shareable query. Pure parser. | `parseSettingsFromUrl`, `buildSettingsQuery` | [settings-url.md](src/settings-url.md) |
 | `share-link.ts` | 130 | A network in a link: the pure codec behind `rs-web.html#net=…` — topology JSON ⇄ a URL-safe token (`z.` deflated, `j.` plain), bounded decoding, fragment parsing, URL building. The actions that use it are in `io.ts`. | `encodeShare`, `decodeShare`, `shareTokenFromHash`, `shareUrl` | [share-link.md](src/share-link.md) |
-| `levels.ts` | 130 | Learner levels: which ribbon tools and scenarios are offered at the chosen networking level and cybersecurity track. Pure tables plus one rule; reads `state` only. | `needMet`, `toolAvailable`, `scenarioAvailable`, `toolBlockReason`, `describeLevel` | [levels.md](src/levels.md) |
+| `levels.ts` | 130 | Learner levels: which ribbon tools and scenarios are offered at the chosen networking level and cybersecurity track. A tool's need is a table row; a scenario states its own (`level`, and the `security` tag). One rule; reads `state` only. | `needMet`, `toolAvailable`, `scenarioNeed`, `scenarioAvailable`, `toolBlockReason`, `describeLevel` | [levels.md](src/levels.md) |
 | `autosave.ts` | 210 | Keeps the network in the browser's `localStorage` and restores it on the next visit (opt-out). A poll writes only differences; every storage access is guarded. Imported only by `app.ts`. | `initAutosave`, `restoreAutosave`, `startAutosave`, `saveNow`, `setAutosave` | [autosave.md](src/autosave.md) |
 | `scenarios.ts` | 220 | The scenario model, registry and goal checker. Checks run headless simulations. | `SCENARIOS`, `loadScenario`, `checkScenario`, `registerScenario` | [scenarios.md](scenarios.md) |
-| `scenario-library.ts` | 820 | The built-in curriculum: topology plus goal checks for each challenge. Data only. | `CURRICULUM` | [scenarios.md](scenarios.md) |
+| `scenario-library.ts` | 880 | The built-in curriculum: topology plus goal checks for each challenge, each stating its `level` and `tags`. Data only. | `CURRICULUM` | [scenarios.md](scenarios.md) |
+| `scenario-tags.ts` | 100 | The tag vocabulary scenarios are filed under, and the helpers that read a scenario's tags. Pure: types only. | `SCENARIO_TAGS`, `scenarioTags`, `hasTag`, `tagLabel`, `tagsInUse` | [scenarios.md](scenarios.md) |
 | `scenario-ui.ts` | 70 | The floating goal banner and its Check button. | `syncScenarioPanel`, `runActiveScenarioCheck` | [scenarios.md](scenarios.md) |
 | `ribbon.ts` | 60 | Ribbon tab switching and the scenario menu entries. | `setupRibbon` | [ribbon.md](src/ribbon.md) |
 | `ui.ts` | 790 | Every DOM event listener: ribbon actions, tools, canvas pointer and wheel, keyboard shortcuts, themes, modals, settings pane. | `setupUI`, `setTool`, `setTheme`, `handleGlobalKeydown` | [ui.md](src/ui.md) |
@@ -448,7 +449,7 @@ bash build.sh
 
 **Add a shell command.** Add the case in the right `terminal/` module. Put state changes in an exported mutator so the inspector and console can share it, following validate, `pushUndo`, mutate.
 
-**Add a scenario.** Add an entry to `CURRICULUM` in `scenario-library.ts` and an answer-key script in `scenario-solutions/`. See [scenarios.md](scenarios.md).
+**Add a scenario.** Add an entry to `CURRICULUM` in `scenario-library.ts`, stating its `level` and `tags`, and an answer-key script in `scenario-solutions/`. See [scenarios.md](scenarios.md).
 
 **Add a URL setting.** Add a row to the table in `settings-url.ts`. Parsing and the shareable-query inverse both follow.
 

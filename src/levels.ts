@@ -6,19 +6,22 @@
  *   - the **cybersecurity track** — on or off, alongside any level.
  *
  * Together they decide which device tools the ribbon offers and which
- * scenarios the chooser lists. Each tool and built-in scenario states the
- * level it needs and whether it belongs to the cybersecurity track; it is
- * offered when the chosen level reaches it and, for a track item, the track
- * is on. The default — Advanced with the track on — offers everything, so
- * nothing changes until a level is chosen.
+ * scenarios the chooser lists. A tool's need is a row in `TOOL_NEEDS`; a
+ * scenario states its own — its `level`, and the `security` tag for the
+ * track (scenario-tags.ts). An item is offered when the chosen level reaches
+ * it and, for a track item, the track is on. The default — Advanced with the
+ * track on — offers everything, so nothing changes until a level is chosen.
  *
  * This is a view over what is OFFERED, never over what works: a loaded network
  * that contains a device above the level still runs, the console and scripts
- * can still add anything, and an imported scenario is always listed.
+ * can still add and load anything, and a scenario that states no level (an
+ * imported one may not) is always listed.
  *
  * Pure (reads `state` only). See docs/src/levels.md.
  */
 import { state } from "./state";
+import { hasTag, SECURITY_TAG } from "./scenario-tags";
+import type { Tagged } from "./scenario-tags";
 
 import type { NetworkLevel } from "./types";
 export type { NetworkLevel } from "./types";
@@ -71,41 +74,6 @@ export const TOOL_NEEDS: Record<string, Need> = {
   ids: { level: "intermediate", security: true },              // fed by a managed switch's SPAN port
 };
 
-// Every built-in scenario (tests/levels.test.ts fails on one that is missing,
-// or whose starting network holds a device above the level stated here).
-export const SCENARIO_NEEDS: Record<string, Need> = {
-  "connect-lan": BASIC,
-  "static-routes": BASIC,
-  "rip-convergence": BASIC,
-  "ospf-single-area": BASIC,
-  "dhcp-service": BASIC,
-  "troubleshoot-gateway": BASIC,
-  "troubleshoot-static-route": BASIC,
-  "vlan-segmentation": { level: "intermediate" },
-  "router-on-a-stick": { level: "intermediate" },
-  "spanning-tree": { level: "intermediate" },
-  "troubleshoot-vlan": { level: "intermediate" },
-  "nat-gateway": { level: "intermediate" },
-  "port-forward": { level: "intermediate" },
-  "dns-service": { level: "intermediate" },
-  "troubleshoot-dns": { level: "intermediate" },
-  "server-dhcp": { level: "intermediate" },
-  "web-service": { level: "intermediate" },
-  "wifi-join": { level: "intermediate" },
-  "troubleshoot-wifi": { level: "intermediate" },
-  "wifi-dhcp": { level: "intermediate" },
-  "across-the-internet": { level: "advanced" },
-  "firewall-guard": { level: "basic", security: true },
-  "troubleshoot-firewall": { level: "basic", security: true },
-  "harden-gateway": { level: "basic", security: true },
-  "stateful-firewall": { level: "basic", security: true },
-  "port-auth-8021x": { level: "intermediate", security: true },
-  "macsec-link": { level: "intermediate", security: true },
-  "secure-access": { level: "intermediate", security: true },
-  "ids-monitor": { level: "intermediate", security: true },
-  "red-team-scan": { level: "intermediate", security: true },
-};
-
 /** The pure rule: is something with this need offered at this level and track? */
 export function needMet(need: Need, level: NetworkLevel, securityTrack: boolean): boolean {
   return RANK[level] >= RANK[need.level] && (!need.security || securityTrack);
@@ -120,26 +88,54 @@ export function toolAvailable(tool: string): boolean {
   return needMet(toolNeed(tool), state.level, state.options.securityTrack);
 }
 
-/** Is this scenario listed at the current level? One the table does not know
- *  (an imported scenario) always is. */
-export function scenarioAvailable(id: string): boolean {
-  const need = SCENARIO_NEEDS[id];
+/** What a scenario needs: the level it states and, when it carries the
+ *  `security` tag, the cybersecurity track. Null when it states no level — it
+ *  then asks for nothing. */
+export function scenarioNeed(scenario: Tagged): Need | null {
+  if (!scenario.level) return null;
+  return hasTag(scenario, SECURITY_TAG) ? { level: scenario.level, security: true } : { level: scenario.level };
+}
+
+/** Is this scenario listed at the current level? One that states no level
+ *  always is. */
+export function scenarioAvailable(scenario: Tagged): boolean {
+  const need = scenarioNeed(scenario);
   return !need || needMet(need, state.level, state.options.securityTrack);
 }
 
-const labelOf = (level: NetworkLevel) => LEVELS.find(l => l.id === level)!.label;
+/** A level's name as the learner reads it ("Intermediate"). */
+export function levelLabel(level: NetworkLevel): string {
+  return LEVELS.find(l => l.id === level)!.label;
+}
+
+/** Where a level sorts: Basic first; no level stated, last. */
+export function levelRank(level: NetworkLevel | undefined): number {
+  return level ? RANK[level] : LEVELS.length;
+}
+
+// What the current choice lacks for this need: the level, the track, or both.
+function missingFor(need: Need): string[] {
+  const missing: string[] = [];
+  if (RANK[state.level] < RANK[need.level]) missing.push(`the ${levelLabel(need.level)} networking level`);
+  if (need.security && !state.options.securityTrack) missing.push("the cybersecurity track");
+  return missing;
+}
 
 /** Why a tool is not offered, in the learner's words — or null when it is. */
 export function toolBlockReason(tool: string, toolLabel: string): string | null {
   if (toolAvailable(tool)) return null;
-  const need = toolNeed(tool);
-  const missing: string[] = [];
-  if (RANK[state.level] < RANK[need.level]) missing.push(`the ${labelOf(need.level)} networking level`);
-  if (need.security && !state.options.securityTrack) missing.push("the cybersecurity track");
-  return `${toolLabel} needs ${missing.join(" and ")} — change the learner level in Settings.`;
+  return `${toolLabel} needs ${missingFor(toolNeed(tool)).join(" and ")} — change the learner level in Settings.`;
+}
+
+/** What the chooser is waiting for before it lists this scenario ("the
+ *  Advanced networking level and the cybersecurity track") — or null when it
+ *  lists it now. */
+export function scenarioUnlistedReason(scenario: Tagged): string | null {
+  const need = scenarioNeed(scenario);
+  return need && !scenarioAvailable(scenario) ? missingFor(need).join(" and ") : null;
 }
 
 /** One line describing the current choice, for the console and the status line. */
 export function describeLevel(): string {
-  return `Learner level: ${labelOf(state.level)} networking, cybersecurity track ${state.options.securityTrack ? "on" : "off"}.`;
+  return `Learner level: ${levelLabel(state.level)} networking, cybersecurity track ${state.options.securityTrack ? "on" : "off"}.`;
 }

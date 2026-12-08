@@ -6,7 +6,6 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { state, defaultConfig, vlanRoasConfig, routerMeshConfig, wifiVlanConfig, undo, redo, networkSnapshot, restoreSnapshot, registerCallbacks } from "../src/state";
 import { SCENARIOS, getScenario, loadScenario, checkScenario, registerScenario, isValidScenarioCheck, unregisterScenario, scenarioIssue } from "../src/scenarios";
-import { SCENARIO_GROUPS } from "../src/scenario-library";
 import { addLink, clearNetwork } from "../src/devices";
 import { runConsoleCommand as exec, runConsoleScript } from "../src/commands";
 import { registerNoopCallbacks, resetState } from "./helpers";
@@ -29,25 +28,6 @@ describe("built-in topologies & scenarios — positive coordinates", () => {
 });
 
 beforeAll(() => registerNoopCallbacks());
-
-describe("scenarios — chooser grouping", () => {
-  const grouped = SCENARIO_GROUPS.flatMap(g => g.ids);
-
-  it("every scenario id in a group exists", () => {
-    const ids = new Set(SCENARIOS.map(s => s.id));
-    for (const id of grouped) expect(ids.has(id)).toBe(true);
-  });
-
-  it("every scenario belongs to exactly one group (no orphans, no duplicates)", () => {
-    const seen = new Set<string>();
-    for (const id of grouped) {
-      expect(seen.has(id)).toBe(false);   // no scenario listed in two groups
-      seen.add(id);
-    }
-    const ungrouped = SCENARIOS.filter(s => !seen.has(s.id)).map(s => s.id);
-    expect(ungrouped).toEqual([]);         // every built-in scenario is grouped
-  });
-});
 
 describe("scenarios — Connect a LAN", () => {
   beforeEach(() => resetState());
@@ -198,6 +178,13 @@ describe("scenario import validates every check before registering (F12)", () =>
     expect(scenarioIssue(noObjective)).toBe('"x" needs an objective (text)');
     expect(scenarioIssue({ ...good, objective: 42 })).toBe('"x" needs an objective (text)');
     expect(scenarioIssue({ ...good, group: 3 })).toContain("group");
+    expect(scenarioIssue({ ...good, level: "intermediate", tags: ["routing", "Week 3"] })).toBeNull();
+    expect(scenarioIssue({ ...good, tags: [] })).toBeNull();
+    expect(scenarioIssue({ ...good, level: "expert" })).toBe('"x" has a level that is not basic, intermediate or advanced');
+    expect(scenarioIssue({ ...good, level: 2 })).toContain("level");
+    expect(scenarioIssue({ ...good, tags: "routing" })).toBe('"x" has tags that are not a list of text');
+    expect(scenarioIssue({ ...good, tags: ["routing", 7] })).toContain("tags");
+    expect(scenarioIssue({ ...good, tags: ["routing", ""] })).toContain("tags");
     expect(scenarioIssue({ ...good, name: "" })).toContain("no name");
     expect(scenarioIssue({ ...good, checks: [good.checks[0], { kind: "http", from: "A", to: "B", status: "200", label: "l" }] })).toBe('"x" check 2 is malformed (a missing or mistyped field)');
     expect(scenarioIssue(null)).toContain("not a scenario object");

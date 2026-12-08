@@ -7,7 +7,7 @@
 import { describe, it, expect, beforeEach } from "bun:test";
 import { readFileSync } from "node:fs";
 import { state } from "../src/state";
-import { LEVELS, DEFAULT_LEVEL, TOOL_NEEDS, SCENARIO_NEEDS, needMet, toolAvailable, scenarioAvailable, toolBlockReason, toolNeed, describeLevel } from "../src/levels";
+import { LEVELS, DEFAULT_LEVEL, TOOL_NEEDS, needMet, toolAvailable, scenarioAvailable, scenarioNeed, scenarioUnlistedReason, levelLabel, levelRank, toolBlockReason, toolNeed, describeLevel } from "../src/levels";
 import type { Need } from "../src/levels";
 import type { NetworkLevel } from "../src/types";
 import { getScenario, SCENARIOS, registerScenario, unregisterScenario } from "../src/scenarios";
@@ -37,7 +37,7 @@ describe("levels — the rule", () => {
     expect(state.level).toBe(DEFAULT_LEVEL);
     expect(state.options.securityTrack).toBe(true);
     for (const tool of ribbonTools) expect(toolAvailable(tool), tool).toBe(true);
-    for (const s of BUILT_IN) expect(scenarioAvailable(s.id), s.id).toBe(true);
+    for (const s of BUILT_IN) expect(scenarioAvailable(s), s.id).toBe(true);
   });
 });
 
@@ -82,8 +82,22 @@ describe("levels — tools", () => {
 });
 
 describe("levels — scenarios", () => {
-  it("classifies every built-in scenario, and nothing else", () => {
-    expect(Object.keys(SCENARIO_NEEDS).sort()).toEqual(BUILT_IN.map(s => s.id).sort());
+  it("every built-in scenario states its need: a level, and the track when it is tagged security", () => {
+    for (const s of BUILT_IN) {
+      const need = scenarioNeed(s);
+      expect(need, s.id).not.toBeNull();
+      expect(need!.level, s.id).toBe(s.level!);
+      expect(Boolean(need!.security), s.id).toBe(s.tags!.includes("security"));
+    }
+    expect(scenarioNeed({ level: "intermediate", tags: ["Security"] })).toEqual({ level: "intermediate", security: true });
+    expect(scenarioNeed({ level: "basic", tags: ["routing"] })).toEqual({ level: "basic" });
+    expect(scenarioNeed({ tags: ["security"] })).toBeNull();          // no level stated: it asks for nothing
+  });
+
+  it("levels sort Basic first and none stated last, and are named in words", () => {
+    expect(["advanced", undefined, "basic", "intermediate"].sort((a, b) => levelRank(a as NetworkLevel | undefined) - levelRank(b as NetworkLevel | undefined)))
+      .toEqual(["basic", "intermediate", "advanced", undefined]);
+    expect(LEVELS.map(l => levelLabel(l.id))).toEqual(["Basic", "Intermediate", "Advanced"]);
   });
 
   // A scenario must not be offered at a level whose ribbon cannot build what
@@ -96,35 +110,58 @@ describe("levels — scenarios", () => {
       return d.type;
     };
     for (const s of BUILT_IN) {
-      const stated = SCENARIO_NEEDS[s.id];
+      const stated = scenarioNeed(s)!;
       const devices = (s.topology as { devices: { type: string; config?: Record<string, unknown> }[] }).devices;
       for (const d of devices) {
         const need: Need = toolNeed(toolOf(d));
         expect(RANK[need.level] <= RANK[stated.level], `${s.id}: ${d.type} needs ${need.level}`).toBe(true);
-        if (need.security) expect(stated.security, `${s.id}: ${d.type} is a security device`).toBe(true);
+        if (need.security) expect(stated.security, `${s.id}: ${d.type} is a security device, so the scenario needs the security tag`).toBe(true);
       }
     }
   });
 
   it("Basic lists the Basic scenarios only", () => {
     state.level = "basic"; state.options.securityTrack = false;
-    expect(BUILT_IN.filter(s => scenarioAvailable(s.id)).map(s => s.id).sort())
+    expect(BUILT_IN.filter(scenarioAvailable).map(s => s.id).sort())
       .toEqual(["connect-lan", "dhcp-service", "ospf-single-area", "rip-convergence", "static-routes", "troubleshoot-gateway", "troubleshoot-static-route"]);
   });
 
   it("only Advanced lists the scenario that crosses the internet", () => {
+    const scenario = getScenario("across-the-internet")!;
     state.level = "intermediate";
-    expect(scenarioAvailable("across-the-internet")).toBe(false);
+    expect(scenarioAvailable(scenario)).toBe(false);
     state.level = "advanced";
-    expect(scenarioAvailable("across-the-internet")).toBe(true);
+    expect(scenarioAvailable(scenario)).toBe(true);
   });
 
-  it("an imported scenario is always listed", () => {
+  it("the track decides the scenarios tagged security, at whatever level", () => {
+    state.level = "advanced"; state.options.securityTrack = false;
+    const hidden = BUILT_IN.filter(s => !scenarioAvailable(s)).map(s => s.id).sort();
+    expect(hidden).toEqual(BUILT_IN.filter(s => s.tags!.includes("security")).map(s => s.id).sort());
+    expect(hidden).toContain("troubleshoot-firewall");
+  });
+
+  it("an imported scenario that states no level is always listed", () => {
     state.level = "basic"; state.options.securityTrack = false;
-    registerScenario({ id: "levels-test-import", name: "Imported", objective: "x", topology: { version: 1, devices: [], links: [] }, checks: [] });
-    try { expect(scenarioAvailable("levels-test-import")).toBe(true); }
+    registerScenario({ id: "levels-test-import", name: "Imported", objective: "x", topology: { version: 1, devices: [], links: [] }, checks: [], tags: ["security"] });
+    try {
+      expect(scenarioAvailable(getScenario("levels-test-import")!)).toBe(true);
+      expect(scenarioUnlistedReason(getScenario("levels-test-import")!)).toBeNull();
+    }
     finally { unregisterScenario("levels-test-import"); }
     expect(SCENARIOS.some(s => s.id === "levels-test-import")).toBe(false);
+  });
+
+  it("an imported scenario that states a level is held to it, and says what it is waiting for", () => {
+    state.level = "basic"; state.options.securityTrack = false;
+    const imported = { level: "advanced" as NetworkLevel, tags: ["Security", "Week 9"] };
+    expect(scenarioAvailable(imported)).toBe(false);
+    expect(scenarioUnlistedReason(imported)).toBe("the Advanced networking level and the cybersecurity track");
+    state.level = "advanced";
+    expect(scenarioUnlistedReason(imported)).toBe("the cybersecurity track");
+    state.options.securityTrack = true;
+    expect(scenarioAvailable(imported)).toBe(true);
+    expect(scenarioUnlistedReason(imported)).toBeNull();
   });
 });
 

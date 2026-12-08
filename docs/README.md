@@ -46,6 +46,7 @@ It is a single-page app with **no framework and no runtime dependencies** — it
 | `src/console.ts` | [scripting.md](scripting.md) | The command console panel UI |
 | `src/scenarios.ts` | [scenarios.md](scenarios.md) | Scenario data model, registry, and goal checking |
 | `src/scenario-library.ts` | [scenarios.md](scenarios.md) | The built-in scenario curriculum |
+| `src/scenario-tags.ts` | [scenarios.md](scenarios.md) | The tags (topics) scenarios are filed under |
 | `src/scenario-ui.ts` | [scenarios.md](scenarios.md) | The scenario goal banner UI |
 | `src/simulation.ts` | [simulation.md](src/simulation.md) | Ping/DHCP event setup, L2 reachability, routing helpers |
 | `src/frame.ts` | [frame.md](src/frame.md) | Ethernet frame factories + label/colour helpers |

@@ -489,7 +489,9 @@
       text-align: left; cursor: pointer;
     }
     .scenario-group { justify-content: space-between; gap: 14px; font-weight: 500; }
-    .scenario-item { white-space: normal; }
+    .scenario-item { white-space: normal; justify-content: space-between; gap: 14px; }
+    /* The level a scenario needs, in words beside its name. */
+    .scenario-level { flex: none; font-size: 10.5px; color: var(--muted); white-space: nowrap; }
     .scenario-group:hover, .scenario-item:hover { background: var(--panel-soft); border-color: var(--line); }
     .scenario-group[aria-expanded="true"] { background: var(--panel-soft); border-color: var(--line); }
     .scenario-group svg { width: 13px; height: 13px; flex: none; color: var(--muted); stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; fill: none; }
@@ -8775,8 +8777,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
           if (sp.dist[x] === Infinity || !routers[x].areas.includes(area)) continue;
           for (const stub of stubs(routers[x], area)) {
             const cost = sp.dist[x] + stub.cost;
-            const known = costs[router.index].get(stub.network);
-            if (known === void 0 || cost < known) costs[router.index].set(stub.network, cost);
+            const known2 = costs[router.index].get(stub.network);
+            if (known2 === void 0 || cost < known2) costs[router.index].set(stub.network, cost);
             const hop = sp.hop[x];
             if (hop) offer(tables[router.index], stub.network, cost, hop, kindOf(stub.network, "intra"));
           }
@@ -8794,8 +8796,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         for (const area of abr.areas) {
           if (area === BACKBONE) continue;
           for (const [network, cost] of areaCosts.get(area)[abr.index]) {
-            const known = summary.get(network);
-            if (known === void 0 || cost < known) summary.set(network, cost);
+            const known2 = summary.get(network);
+            if (known2 === void 0 || cost < known2) summary.set(network, cost);
           }
         }
         intoBackbone.set(abr.index, summary);
@@ -8812,8 +8814,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
           const hop = sp.hop[abr.index];
           for (const [network, summaryCost] of intoBackbone.get(abr.index)) {
             const cost = sp.dist[abr.index] + summaryCost;
-            const known = viaBackbone[router.index].get(network);
-            if (known === void 0 || cost < known) viaBackbone[router.index].set(network, cost);
+            const known2 = viaBackbone[router.index].get(network);
+            if (known2 === void 0 || cost < known2) viaBackbone[router.index].set(network, cost);
             offer(tables[router.index], network, cost, hop, kindOf(network, "inter"));
           }
         }
@@ -8821,8 +8823,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       for (const abr of abrs) {
         const outside = new Map(areaCosts.get(BACKBONE)[abr.index]);
         for (const [network, cost] of viaBackbone[abr.index]) {
-          const known = outside.get(network);
-          if (known === void 0 || cost < known) outside.set(network, cost);
+          const known2 = outside.get(network);
+          if (known2 === void 0 || cost < known2) outside.set(network, cost);
         }
         for (const area of abr.areas) {
           if (area === BACKBONE) continue;
@@ -10303,8 +10305,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const sim = state.simulation;
     if (!sim.dnatSessions) sim.dnatSessions = {};
     const sessions = sim.dnatSessions[device.id] || (sim.dnatSessions[device.id] = []);
-    const known = sessions.some((s) => s.clientIp === ipv4.srcIp && s.clientPort === tcp.srcPort && s.insideIp === rule.insideIp && s.insidePort === rule.insidePort);
-    if (!known) sessions.push({ clientIp: ipv4.srcIp, clientPort: tcp.srcPort, insideIp: rule.insideIp, insidePort: rule.insidePort, outsideIp: rule.outsideIp, outsidePort: rule.outsidePort });
+    const known2 = sessions.some((s) => s.clientIp === ipv4.srcIp && s.clientPort === tcp.srcPort && s.insideIp === rule.insideIp && s.insidePort === rule.insidePort);
+    if (!known2) sessions.push({ clientIp: ipv4.srcIp, clientPort: tcp.srcPort, insideIp: rule.insideIp, insidePort: rule.insidePort, outsideIp: rule.outsideIp, outsidePort: rule.outsidePort });
     return { ...ipv4, dstIp: rule.insideIp, payload: { ...tcp, dstPort: rule.insidePort } };
   }
   function dnatReturn(device, ipv4) {
@@ -10915,7 +10917,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const { device, me, facing, routes, sender, ipv4, p } = ctx2;
     const changed = [];
     const installed = [], improved = [];
-    let known = 0, connected = 0, ownDefault = false;
+    let known2 = 0, connected = 0, ownDefault = false;
     for (const ad of p.routes) {
       if (ad.metric > RIP_FARTHEST) continue;
       if (ad.network === DEFAULT_ROUTE && me.isEdge) {
@@ -10925,7 +10927,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       const existing = routes[ad.network];
       if (existing) {
         if (ad.metric >= existing.metric) {
-          known++;
+          known2++;
           continue;
         }
         improved.push(`${networkText(ad.network)} (metric ${existing.metric} \u2192 ${ad.metric})`);
@@ -10943,7 +10945,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const parts = [];
     if (installed.length) parts.push(`installed ${installed.join(", ")} via ${ipv4.srcIp}`);
     if (improved.length) parts.push(`a shorter path to ${improved.join(", ")} via ${ipv4.srcIp}`);
-    if (known) parts.push(`${plural2(known, "route")} already known at an equal or better metric`);
+    if (known2) parts.push(`${plural2(known2, "route")} already known at an equal or better metric`);
     if (connected) parts.push(`${plural2(connected, "network")} directly connected here, so not learned`);
     if (ownDefault) parts.push("the default route ignored \u2014 this router has its own way out to the internet");
     const what = p.triggered ? "Triggered update" : "Response";
@@ -11166,8 +11168,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       const pendingKey = `${device.id}:${arp.senderIp}`;
       const pending = sim.pendingArp[pendingKey];
       const ifaceMac = normaliseMacAddress(ingressIface.macAddress || "");
-      const known = (ingressIface.arpTable || []).some((e) => e.ipv4Address === arp.senderIp);
-      const forUs = frame.dstMac === ifaceMac || frame.dstMac === BROADCAST_MAC && (known || !!pending?.length);
+      const known2 = (ingressIface.arpTable || []).some((e) => e.ipv4Address === arp.senderIp);
+      const forUs = frame.dstMac === ifaceMac || frame.dstMac === BROADCAST_MAC && (known2 || !!pending?.length);
       if (!forUs) {
         logStep(device, "sim-learn", `ARP Reply ${arp.senderIp} is-at ${arp.senderMac} is for ${frame.dstMac}, not this interface's MAC ${ifaceMac} \u2014 not learned, ignoring`);
         return outgoing;
@@ -18433,10 +18435,10 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   var SETTING_GROUPS = [
     {
       title: "Learner level",
-      blurb: "Scopes the tool to what a class has reached: which device tools the ribbon offers and which scenarios are listed. It never stops a network working \u2014 a loaded network with a device above the level still runs, and the console can still add anything.",
+      blurb: "Scopes the tool to what a class has reached: which device tools the ribbon offers and which scenarios are listed (each scenario in the chooser names the level it needs). It never stops a network working \u2014 a loaded network with a device above the level still runs, and the console can still add anything.",
       items: [
         { id: "optLevel", title: "Networking level", body: "Basic covers switching, addressing, static routes and internal routing protocols. Intermediate adds VLANs and trunks, spanning tree, NAT, WiFi and running the DNS, DHCP and web services. Advanced adds external routing across the internet cloud. Each level includes the ones before it; Advanced, the default, offers everything." },
-        { id: "optSecurity", title: "Cybersecurity track", body: "Offers the security tools and scenarios \u2014 the firewall, 802.1X, MACsec, the IDS, the Kali PC and the Red Team actor \u2014 alongside whichever networking level is chosen. On by default; turn it off for a class that has not reached them." }
+        { id: "optSecurity", title: "Cybersecurity track", body: "Offers the security tools and the scenarios tagged Security \u2014 the firewall, 802.1X, MACsec, the IDS, the Kali PC and the Red Team actor \u2014 alongside whichever networking level is chosen. On by default; turn it off for a class that has not reached them." }
       ]
     },
     {
@@ -18519,6 +18521,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   // src/scenario-library.ts
   var vlanSegmentation = {
     id: "vlan-segmentation",
+    level: "intermediate",
+    tags: ["switching", "vlans"],
     name: "VLAN segmentation",
     objective: "Sales (PC-S1, PC-S2) and Engineering (PC-E1, PC-E2) share one switch. Create VLAN 10 (Sales: Ethernet1-2) and VLAN 20 (Engineering: Ethernet3-4) so each team can only reach itself.",
     topology: {
@@ -18553,6 +18557,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   };
   var routerOnAStick = {
     id: "router-on-a-stick",
+    level: "intermediate",
+    tags: ["vlans", "routing"],
     name: "Router on a stick",
     objective: "VLAN 10 and VLAN 20 are configured on MSW-1 with a trunk to RTR-1, but the router has no sub-interfaces. Give RTR-1 a dot1q sub-interface per VLAN (192.168.10.1 on VLAN 10, 192.168.20.1 on VLAN 20) so the VLANs can reach each other.",
     topology: {
@@ -18583,6 +18589,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   };
   var staticRoutes = {
     id: "static-routes",
+    level: "basic",
+    tags: ["routing"],
     name: "Static routes",
     objective: "Two offices connect over a serial link (10.0.0.0/24) but neither router knows about the other's LAN. Add a static route on each router so PC-A and PC-B can reach each other.",
     topology: {
@@ -18616,6 +18624,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   };
   var dhcpService = {
     id: "dhcp-service",
+    level: "basic",
+    tags: ["dhcp"],
     name: "DHCP service",
     objective: "PC-A has no address and nothing is cabled. Wire PC-A to SW-1 and SW-1 to R1, then obtain a lease (R1 serves 192.168.50.0/24 on its LAN interface).",
     topology: {
@@ -18637,6 +18647,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   };
   var ripConvergence = {
     id: "rip-convergence",
+    level: "basic",
+    tags: ["routing"],
     name: "RIP convergence",
     objective: "Three routers in a chain, no routes between the end LANs. Enable RIP on R1, R2, and R3 (advertise each router's connected networks) so PC-A and PC-C can reach each other.",
     topology: {
@@ -18671,6 +18683,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   };
   var ospfSingleArea = {
     id: "ospf-single-area",
+    level: "basic",
+    tags: ["routing"],
     name: "OSPF: link-state routing",
     objective: "Three routers in a triangle, no routes between the end LANs. Enable OSPF on R1, R2 and R3 (router ospf, then a network statement in area 0 for each connected network) so PC-A and PC-C can reach each other. The direct R1-R3 link is slow (2 Mbit/s): afterwards, show ip route on R1 shows which way OSPF sends the traffic, and show ip ospf neighbor who it learned the map from.",
     topology: {
@@ -18708,6 +18722,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   };
   var firewallGuard = {
     id: "firewall-guard",
+    level: "basic",
+    tags: ["firewall", "security"],
     name: "Firewall: allow SSH, block Telnet",
     objective: "SRV-1 runs SSH (22) and Telnet (23). Configure FW-1 with iptables so Telnet from PC-A is blocked while SSH and ping keep working.",
     topology: {
@@ -18732,6 +18748,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   };
   var troubleshootGateway = {
     id: "troubleshoot-gateway",
+    level: "basic",
+    tags: ["routing", "troubleshooting"],
     name: "Troubleshoot: broken gateway",
     objective: "Users report PC-A cannot reach the 192.168.2.0/24 office, but replies from there work. Find the misconfiguration and fix it (hint: traceroute / ip route show on PC-A).",
     topology: {
@@ -18758,6 +18776,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   };
   var troubleshootVlan = {
     id: "troubleshoot-vlan",
+    level: "intermediate",
+    tags: ["switching", "vlans", "troubleshooting"],
     name: "Troubleshoot: wrong VLAN",
     objective: "PC-W was re-cabled during maintenance and can no longer reach its team. All of Sales should be on VLAN 10 \u2014 find the misassigned switch port and fix it.",
     topology: {
@@ -18789,6 +18809,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   };
   var troubleshootFirewall = {
     id: "troubleshoot-firewall",
+    level: "basic",
+    tags: ["firewall", "security", "troubleshooting"],
     name: "Troubleshoot: overzealous firewall",
     objective: "A change request asked for Telnet (23) to be blocked, but since the change users cannot SSH to SRV-1 \u2014 and Telnet still works. Inspect FW-1's rules (iptables -L --line-numbers) and fix them.",
     topology: {
@@ -18818,6 +18840,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   };
   var troubleshootStaticRoute = {
     id: "troubleshoot-static-route",
+    level: "basic",
+    tags: ["routing", "troubleshooting"],
     name: "Troubleshoot: bad static route",
     objective: "The two offices stopped reaching each other after a maintenance window. Check the routing tables (show ip route) \u2014 one router's static route has a typo'd next-hop.",
     topology: {
@@ -18862,6 +18886,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   };
   var natGateway = {
     id: "nat-gateway",
+    level: "intermediate",
+    tags: ["nat"],
     name: "NAT gateway",
     objective: "The ISP server (203.0.113.10) has no route back to your private LAN, so nothing gets a reply. Configure PAT on R1 (`ip nat inside` on the LAN interface, `ip nat outside` on the ISP interface) so PC-A reaches the server through R1's public address.",
     topology: {
@@ -18886,6 +18912,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   };
   var acrossTheInternet = {
     id: "across-the-internet",
+    level: "advanced",
+    tags: ["routing", "nat", "web"],
     name: "Reach a server across the internet",
     objective: "PC-A (private, behind R1) should load WEB's page at a different site through R2's public address \u2014 an HTTP GET to 198.51.100.1 must return 200. The two edge routers sit on separate public links (203.0.113.0/30 and 198.51.100.0/30) and the Internet cloud routes between them, handing each a default route. R2 already publishes WEB with a port-forward. But R1 isn't translating PC-A's private address, so the reply has no way back. Mark R1's interfaces: `ip nat inside` on the LAN side (Ethernet1) and `ip nat outside` on the Internet side (Ethernet2).",
     topology: {
@@ -18916,6 +18944,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   };
   var portForward = {
     id: "port-forward",
+    level: "intermediate",
+    tags: ["nat", "web"],
     name: "Publish a web server (port-forward)",
     objective: "An outside client (203.0.113.5) should load the inside web server's home page through the router's public address \u2014 an HTTP GET to 203.0.113.1 must return 200. R1's NAT interfaces are already marked; add a static destination-NAT so TCP 80 on 203.0.113.1 is redirected to WEB (10.0.0.80:80). In R1's config mode: `ip nat inside source static tcp 10.0.0.80 80 203.0.113.1 80`.",
     topology: {
@@ -18939,6 +18969,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   };
   var hardenGateway = {
     id: "harden-gateway",
+    level: "basic",
+    tags: ["firewall", "security"],
     name: "Harden the gateway",
     objective: "Security policy: the gateway router itself must not answer pings from the LAN, but traffic THROUGH it must keep flowing. Use the router's INPUT chain (iptables) \u2014 not FORWARD \u2014 to drop ICMP addressed to R1.",
     topology: {
@@ -18963,6 +18995,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   };
   var dnsService = {
     id: "dns-service",
+    level: "intermediate",
+    tags: ["dns"],
     name: "Name service (DNS)",
     objective: "PC-A should reach the web server by NAME, not address. Point PC-A at the nameserver (`echo nameserver 192.168.1.53 > /etc/resolv.conf` in its terminal), then add an A-record on SRV-1 (`echo address=/web.corp/192.168.1.80 >> /etc/dnsmasq.conf`).",
     topology: {
@@ -18987,6 +19021,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   };
   var troubleshootDns = {
     id: "troubleshoot-dns",
+    level: "intermediate",
+    tags: ["dns", "troubleshooting"],
     name: "Troubleshoot: name vs address",
     objective: "The classic complaint: 192.168.1.80 pings fine but web.corp does not. PC-A's resolver is fine \u2014 inspect SRV-1's records (`cat /etc/dnsmasq.conf`) and fix the stale A-record (appending `address=/web.corp/<correct ip>` replaces it).",
     topology: {
@@ -19011,6 +19047,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   };
   var serverDhcp = {
     id: "server-dhcp",
+    level: "intermediate",
+    tags: ["dhcp", "dns"],
     name: "DHCP from the server",
     objective: "Bring PC-A up with zero manual configuration. Enable DHCP on SRV-1 (`echo dhcp-range=192.168.1.100,192.168.1.200 >> /etc/dnsmasq.conf`) \u2014 dnsmasq hands out address, mask, and nameserver in one exchange, after which PC-A must reach web.corp by name.",
     topology: {
@@ -19035,6 +19073,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   };
   var wifiJoin = {
     id: "wifi-join",
+    level: "intermediate",
+    tags: ["wireless"],
     name: "Join a WiFi network",
     objective: `A new laptop LT-1 is not yet on the office WiFi. The access point AP-1 broadcasts the secured SSID "Acme-Corp" with password "marigold42". Set LT-1's SSID and password to match, then associate it to AP-1 so it can reach the wired server SRV-1.`,
     topology: {
@@ -19058,6 +19098,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   };
   var troubleshootWifi = {
     id: "troubleshoot-wifi",
+    level: "intermediate",
+    tags: ["wireless", "troubleshooting"],
     name: "Troubleshoot: wrong WiFi password",
     objective: 'LT-1 shows as associated to the Acme-Guest WiFi but cannot reach SRV-1. The classic symptom of a wrong saved password \u2014 the network is "Acme-Guest" with password "tulip-2024". Re-join LT-1 with the correct credentials.',
     topology: {
@@ -19082,6 +19124,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   };
   var wifiDhcp = {
     id: "wifi-dhcp",
+    level: "intermediate",
+    tags: ["wireless", "dhcp"],
     name: "WiFi hotspot + DHCP",
     objective: `LT-1 has no address and is not on the WiFi. AP-1 broadcasts the open guest network "Cafe-Guest", bridged through SW-1 to SRV-1 (dnsmasq, serving 192.168.7.100-200). Join the hotspot (set LT-1's SSID to "Cafe-Guest", then associate it to AP-1) so LT-1 pulls an address automatically over the air.`,
     topology: {
@@ -19105,6 +19149,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   };
   var portAuth8021x = {
     id: "port-auth-8021x",
+    level: "intermediate",
+    tags: ["switching", "security"],
     name: "802.1X port authentication",
     objective: 'SW-1\'s port to PC-1 is locked with 802.1X (`auto`): until PC-1 authenticates, the port carries no data, so PC-1 cannot reach PC-2. The RADIUS server RAD already holds the account (identity "emp01", password "Net$2024"). Give PC-1 those supplicant credentials, then authenticate the port (`run dot1x PC-1`) so it opens and PC-1 can ping PC-2.',
     topology: {
@@ -19127,6 +19173,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   };
   var macsecLink = {
     id: "macsec-link",
+    level: "intermediate",
+    tags: ["switching", "security"],
     name: "MACsec the inter-switch trunk",
     objective: "Compliance requires the SW-1 \u2194 SW-2 trunk to be encrypted with MACsec. SW-1 is already keyed must-secure with the CAK CAKKEY0123456789, but its peer SW-2 has no matching key \u2014 so the link has failed and PC-A cannot reach PC-B. Configure SW-2 with the same key and mode to bring the now-encrypted trunk up.",
     topology: {
@@ -19150,6 +19198,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   };
   var secureAccess = {
     id: "secure-access",
+    level: "intermediate",
+    tags: ["switching", "security"],
     name: "Secure access (802.1X + MACsec)",
     objective: "Capstone: PC-1 sits on an `auto` 802.1X port of SW-1, and both ends of the PC-1 \u2194 SW-1 link key MACsec from that 802.1X exchange (must-secure). PC-1 has no supplicant credentials, so the port stays unauthorised and the link cannot derive a key \u2014 PC-1 cannot reach PC-2. Give PC-1 the RADIUS account (emp01 / Net$2024), then run 802.1X (`run dot1x PC-1`): the single exchange authorises the port AND derives the MACsec key, bringing the encrypted link up.",
     topology: {
@@ -19172,6 +19222,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   };
   var spanningTree = {
     id: "spanning-tree",
+    level: "intermediate",
+    tags: ["switching"],
     name: "Break the loop (spanning tree)",
     objective: "SW-1, SW-2 and SW-3 are wired in a triangle for redundancy, but spanning tree has been switched off on all three. With no tree to block a redundant link, a broadcast loops forever \u2014 the network is in a broadcast storm and PC-A cannot reach PC-B. Turn spanning tree back on (it is on by default for managed switches) so the bridges elect a root and block one redundant port, clearing the storm.",
     topology: {
@@ -19197,6 +19249,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   };
   var idsMonitor = {
     id: "ids-monitor",
+    level: "intermediate",
+    tags: ["switching", "security"],
     name: "Catch the intruder (IDS + SPAN)",
     objective: "PC-INTRUDER is telnetting to SRV (an insecure, monitored protocol). A Snort IDS sensor (IDS-1) is already wired into SW-1 and loaded with a Telnet-detection rule, but it isn't seeing any traffic \u2014 a passive sensor only watches a copy of the traffic it's fed. Configure port mirroring (SPAN) on SW-1 to mirror the LAN to the sensor's monitor port (Ethernet3) so it detects the attack. Try the console: `mirror SW-1 Ethernet3`.",
     topology: {
@@ -19222,6 +19276,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   };
   var redTeamScan = {
     id: "red-team-scan",
+    level: "intermediate",
+    tags: ["security"],
     name: "Detect the Red Team scan (IDS rule)",
     objective: "RT-1 is a Red Team host (Kali Linux) port-scanning SRV with nmap. IDS-1 is wired into SW-1's monitor port and SPAN mirroring is already configured \u2014 but its rule set is empty, so the scan slips past unnoticed. Load a Snort rule on IDS-1 that flags the scan's Telnet probe (TCP port 23). Try the console: `idsrule IDS-1 alert tcp any any -> any 23 (msg:\"Telnet scan\"; sid:1000010; rev:1;)` \u2014 then `attack RT-1` to watch it, or just check the goal.",
     topology: {
@@ -19244,6 +19300,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   };
   var statefulFirewall = {
     id: "stateful-firewall",
+    level: "basic",
+    tags: ["firewall", "security"],
     name: "Stateful firewall: browse out, block scans in",
     objective: "PC-A must be able to reach the web server SRV (TCP 80), but the Red Team host RT must not be able to open a connection in to PC-A. FW-1 is wide open. Write a STATEFUL ruleset on FW-1: default-drop the FORWARD chain, ACCEPT ESTABLISHED,RELATED return traffic, and ACCEPT new connections from PC-A (10.0.0.5). Watch out \u2014 a default-drop WITHOUT the state rule also breaks PC-A's own return traffic. Try: `cli FW-1 iptables -A FORWARD -m state --state ESTABLISHED,RELATED -j ACCEPT`.",
     topology: {
@@ -19269,6 +19327,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   };
   var webService = {
     id: "web-service",
+    level: "intermediate",
+    tags: ["web"],
     name: "Publish a web page",
     objective: "PC-A should be able to load the home page from WEB \u2014 an HTTP GET to 10.0.0.80 must return 200 OK. The TCP port is already open (the connection succeeds), but no web service is running yet, so the GET gets no reply. Start the service. Try: `web WEB on Welcome`.",
     topology: {
@@ -19318,19 +19378,147 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     redTeamScan,
     statefulFirewall
   ];
-  var SCENARIO_GROUPS = [
-    { label: "Getting started", ids: ["connect-lan"] },
-    { label: "Switching & VLANs", ids: ["vlan-segmentation", "router-on-a-stick", "spanning-tree"] },
-    { label: "Routing", ids: ["static-routes", "rip-convergence", "ospf-single-area", "nat-gateway", "port-forward", "across-the-internet"] },
-    { label: "Services (DHCP, DNS & HTTP)", ids: ["dhcp-service", "dns-service", "server-dhcp", "web-service"] },
-    { label: "Wireless", ids: ["wifi-join", "wifi-dhcp"] },
-    { label: "Security", ids: ["firewall-guard", "harden-gateway", "stateful-firewall", "port-auth-8021x", "macsec-link", "secure-access", "ids-monitor", "red-team-scan"] },
-    { label: "Troubleshooting", ids: ["troubleshoot-gateway", "troubleshoot-vlan", "troubleshoot-static-route", "troubleshoot-firewall", "troubleshoot-dns", "troubleshoot-wifi"] }
+
+  // src/scenario-tags.ts
+  var SECURITY_TAG = "security";
+  var SCENARIO_TAGS = [
+    { id: "switching", label: "Switching" },
+    { id: "vlans", label: "VLANs" },
+    { id: "routing", label: "Routing" },
+    { id: "nat", label: "NAT" },
+    { id: "dhcp", label: "DHCP" },
+    { id: "dns", label: "DNS" },
+    { id: "web", label: "Web (HTTP)" },
+    { id: "wireless", label: "Wireless" },
+    { id: "firewall", label: "Firewalls" },
+    { id: SECURITY_TAG, label: "Security" },
+    { id: "troubleshooting", label: "Troubleshooting" }
   ];
+  var UNTAGGED_LABEL = "Other";
+  var keyOf = (text) => text.trim().toLowerCase();
+  var known = (text) => {
+    const key = keyOf(text);
+    return SCENARIO_TAGS.find((t) => t.id === key || t.label.toLowerCase() === key);
+  };
+  function canonicalTag(text) {
+    return known(text)?.id ?? text.trim();
+  }
+  function tagLabel(tag) {
+    return known(tag)?.label ?? tag.trim();
+  }
+  function scenarioTags(s) {
+    const written = Array.isArray(s.tags) && s.tags.length ? s.tags : typeof s.group === "string" ? [s.group] : [];
+    const tags = [];
+    const seen = /* @__PURE__ */ new Set();
+    for (const raw of written) {
+      if (typeof raw !== "string" || !raw.trim()) continue;
+      const tag = canonicalTag(raw);
+      if (seen.has(keyOf(tag))) continue;
+      seen.add(keyOf(tag));
+      tags.push(tag);
+    }
+    return tags;
+  }
+  function hasTag(s, tag) {
+    const key = keyOf(canonicalTag(tag));
+    return scenarioTags(s).some((t) => keyOf(t) === key);
+  }
+  function tagsInUse(scenarios) {
+    const extra = [];
+    const seen = /* @__PURE__ */ new Set();
+    for (const s of scenarios) {
+      for (const tag of scenarioTags(s)) {
+        if (seen.has(keyOf(tag))) continue;
+        seen.add(keyOf(tag));
+        if (!known(tag)) extra.push(tag);
+      }
+    }
+    return [...SCENARIO_TAGS.map((t) => t.id).filter((id) => seen.has(id)), ...extra];
+  }
+
+  // src/levels.ts
+  var LEVELS = [
+    { id: "basic", label: "Basic", covers: "switching, addressing, static routes and internal routing protocols" },
+    { id: "intermediate", label: "Intermediate", covers: "adds VLANs, spanning tree, NAT, WiFi and running the services" },
+    { id: "advanced", label: "Advanced", covers: "adds external routing across the internet" }
+  ];
+  var DEFAULT_LEVEL = "advanced";
+  var RANK = { basic: 0, intermediate: 1, advanced: 2 };
+  function routingPacketsSilentAt(level) {
+    return level === "basic";
+  }
+  function isNetworkLevel(value) {
+    return value in RANK;
+  }
+  var BASIC = { level: "basic" };
+  var TOOL_NEEDS = {
+    laptop: { level: "intermediate" },
+    // WiFi
+    "access-point": { level: "intermediate" },
+    "managed-switch": { level: "intermediate" },
+    // VLANs, spanning tree, SPAN
+    "dns-server": { level: "intermediate" },
+    // running the services
+    "dhcp-server": { level: "intermediate" },
+    "web-server": { level: "intermediate" },
+    "border-router": { level: "intermediate" },
+    // the natural home for NAT
+    internet: { level: "advanced" },
+    // multi-site, external routing
+    firewall: { level: "basic", security: true },
+    kali: { level: "basic", security: true },
+    attacker: { level: "basic", security: true },
+    "radius-server": { level: "intermediate", security: true },
+    // 802.1X needs a managed switch
+    ids: { level: "intermediate", security: true }
+    // fed by a managed switch's SPAN port
+  };
+  function needMet(need, level, securityTrack) {
+    return RANK[level] >= RANK[need.level] && (!need.security || securityTrack);
+  }
+  function toolNeed(tool) {
+    return TOOL_NEEDS[tool] ?? BASIC;
+  }
+  function toolAvailable(tool) {
+    return needMet(toolNeed(tool), state.level, state.options.securityTrack);
+  }
+  function scenarioNeed(scenario) {
+    if (!scenario.level) return null;
+    return hasTag(scenario, SECURITY_TAG) ? { level: scenario.level, security: true } : { level: scenario.level };
+  }
+  function scenarioAvailable(scenario) {
+    const need = scenarioNeed(scenario);
+    return !need || needMet(need, state.level, state.options.securityTrack);
+  }
+  function levelLabel(level) {
+    return LEVELS.find((l) => l.id === level).label;
+  }
+  function levelRank(level) {
+    return level ? RANK[level] : LEVELS.length;
+  }
+  function missingFor(need) {
+    const missing2 = [];
+    if (RANK[state.level] < RANK[need.level]) missing2.push(`the ${levelLabel(need.level)} networking level`);
+    if (need.security && !state.options.securityTrack) missing2.push("the cybersecurity track");
+    return missing2;
+  }
+  function toolBlockReason(tool, toolLabel) {
+    if (toolAvailable(tool)) return null;
+    return `${toolLabel} needs ${missingFor(toolNeed(tool)).join(" and ")} \u2014 change the learner level in Settings.`;
+  }
+  function scenarioUnlistedReason(scenario) {
+    const need = scenarioNeed(scenario);
+    return need && !scenarioAvailable(scenario) ? missingFor(need).join(" and ") : null;
+  }
+  function describeLevel() {
+    return `Learner level: ${levelLabel(state.level)} networking, cybersecurity track ${state.options.securityTrack ? "on" : "off"}.`;
+  }
 
   // src/scenarios.ts
   var connectLan = {
     id: "connect-lan",
+    level: "basic",
+    tags: ["switching"],
     name: "Connect a LAN",
     objective: "Link PC-A and PC-B to Switch-1, then ping PC-B from PC-A.",
     topology: {
@@ -19413,6 +19601,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     if (!str(k.id)) return "it has no id";
     if (!str(k.name)) return `"${k.id}" has no name`;
     if (typeof k.objective !== "string") return `"${k.id}" needs an objective (text)`;
+    if (k.level !== void 0 && !(typeof k.level === "string" && isNetworkLevel(k.level))) return `"${k.id}" has a level that is not basic, intermediate or advanced`;
+    if (k.tags !== void 0 && !(Array.isArray(k.tags) && k.tags.every(str))) return `"${k.id}" has tags that are not a list of text`;
     if (k.group !== void 0 && typeof k.group !== "string") return `"${k.id}" has a group that is not text`;
     if (!k.topology || typeof k.topology !== "object") return `"${k.id}" has no topology`;
     if (!Array.isArray(k.checks)) return `"${k.id}" has no checks list`;
@@ -19752,101 +19942,6 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     return null;
   }
 
-  // src/levels.ts
-  var LEVELS = [
-    { id: "basic", label: "Basic", covers: "switching, addressing, static routes and internal routing protocols" },
-    { id: "intermediate", label: "Intermediate", covers: "adds VLANs, spanning tree, NAT, WiFi and running the services" },
-    { id: "advanced", label: "Advanced", covers: "adds external routing across the internet" }
-  ];
-  var DEFAULT_LEVEL = "advanced";
-  var RANK = { basic: 0, intermediate: 1, advanced: 2 };
-  function routingPacketsSilentAt(level) {
-    return level === "basic";
-  }
-  function isNetworkLevel(value) {
-    return value in RANK;
-  }
-  var BASIC = { level: "basic" };
-  var TOOL_NEEDS = {
-    laptop: { level: "intermediate" },
-    // WiFi
-    "access-point": { level: "intermediate" },
-    "managed-switch": { level: "intermediate" },
-    // VLANs, spanning tree, SPAN
-    "dns-server": { level: "intermediate" },
-    // running the services
-    "dhcp-server": { level: "intermediate" },
-    "web-server": { level: "intermediate" },
-    "border-router": { level: "intermediate" },
-    // the natural home for NAT
-    internet: { level: "advanced" },
-    // multi-site, external routing
-    firewall: { level: "basic", security: true },
-    kali: { level: "basic", security: true },
-    attacker: { level: "basic", security: true },
-    "radius-server": { level: "intermediate", security: true },
-    // 802.1X needs a managed switch
-    ids: { level: "intermediate", security: true }
-    // fed by a managed switch's SPAN port
-  };
-  var SCENARIO_NEEDS = {
-    "connect-lan": BASIC,
-    "static-routes": BASIC,
-    "rip-convergence": BASIC,
-    "ospf-single-area": BASIC,
-    "dhcp-service": BASIC,
-    "troubleshoot-gateway": BASIC,
-    "troubleshoot-static-route": BASIC,
-    "vlan-segmentation": { level: "intermediate" },
-    "router-on-a-stick": { level: "intermediate" },
-    "spanning-tree": { level: "intermediate" },
-    "troubleshoot-vlan": { level: "intermediate" },
-    "nat-gateway": { level: "intermediate" },
-    "port-forward": { level: "intermediate" },
-    "dns-service": { level: "intermediate" },
-    "troubleshoot-dns": { level: "intermediate" },
-    "server-dhcp": { level: "intermediate" },
-    "web-service": { level: "intermediate" },
-    "wifi-join": { level: "intermediate" },
-    "troubleshoot-wifi": { level: "intermediate" },
-    "wifi-dhcp": { level: "intermediate" },
-    "across-the-internet": { level: "advanced" },
-    "firewall-guard": { level: "basic", security: true },
-    "troubleshoot-firewall": { level: "basic", security: true },
-    "harden-gateway": { level: "basic", security: true },
-    "stateful-firewall": { level: "basic", security: true },
-    "port-auth-8021x": { level: "intermediate", security: true },
-    "macsec-link": { level: "intermediate", security: true },
-    "secure-access": { level: "intermediate", security: true },
-    "ids-monitor": { level: "intermediate", security: true },
-    "red-team-scan": { level: "intermediate", security: true }
-  };
-  function needMet(need, level, securityTrack) {
-    return RANK[level] >= RANK[need.level] && (!need.security || securityTrack);
-  }
-  function toolNeed(tool) {
-    return TOOL_NEEDS[tool] ?? BASIC;
-  }
-  function toolAvailable(tool) {
-    return needMet(toolNeed(tool), state.level, state.options.securityTrack);
-  }
-  function scenarioAvailable(id) {
-    const need = SCENARIO_NEEDS[id];
-    return !need || needMet(need, state.level, state.options.securityTrack);
-  }
-  var labelOf = (level) => LEVELS.find((l) => l.id === level).label;
-  function toolBlockReason(tool, toolLabel) {
-    if (toolAvailable(tool)) return null;
-    const need = toolNeed(tool);
-    const missing2 = [];
-    if (RANK[state.level] < RANK[need.level]) missing2.push(`the ${labelOf(need.level)} networking level`);
-    if (need.security && !state.options.securityTrack) missing2.push("the cybersecurity track");
-    return `${toolLabel} needs ${missing2.join(" and ")} \u2014 change the learner level in Settings.`;
-  }
-  function describeLevel() {
-    return `Learner level: ${labelOf(state.level)} networking, cybersecurity track ${state.options.securityTrack ? "on" : "off"}.`;
-  }
-
   // src/ribbon.ts
   function setupRibbon() {
     const tabs = Array.from(document.querySelectorAll(".ribbon-tab"));
@@ -19860,25 +19955,11 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   }
   var RIGHT_CHEVRON = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6l-6 6"></path></svg>`;
   function renderScenarioOptions() {
-    const offered = SCENARIOS.filter((s) => scenarioAvailable(s.id));
-    const byId = new Map(offered.map((s) => [s.id, s]));
-    const placed = /* @__PURE__ */ new Set();
-    const groupBlock = (label, scenarios) => scenarios.length ? `<button class="scenario-group" type="button" aria-haspopup="true" aria-expanded="false"><span>${escapeHtml(label)}</span>${RIGHT_CHEVRON}</button><div class="scenario-submenu" hidden>${scenarios.map(
-      (s) => `<button class="scenario-item" type="button" data-id="${escapeHtml(s.id)}">${escapeHtml(s.name)}</button>`
-    ).join("")}</div>` : "";
-    let html = SCENARIO_GROUPS.map((g) => {
-      const scenarios = g.ids.map((id) => byId.get(id)).filter(Boolean);
-      scenarios.forEach((s) => placed.add(s.id));
-      return groupBlock(g.label, scenarios);
-    }).join("");
-    const leftovers = offered.filter((s) => !placed.has(s.id));
-    const extraGroups = /* @__PURE__ */ new Map();
-    for (const s of leftovers) {
-      const label = s.group || "Other";
-      if (!extraGroups.has(label)) extraGroups.set(label, []);
-      extraGroups.get(label).push(s);
-    }
-    for (const [label, scenarios] of extraGroups) html += groupBlock(label, scenarios);
+    const offered = SCENARIOS.filter(scenarioAvailable).sort((a, b) => levelRank(a.level) - levelRank(b.level));
+    const item = (s) => `<button class="scenario-item" type="button" data-id="${escapeHtml(s.id)}"><span class="scenario-item-name">${escapeHtml(s.name)}</span>` + (s.level ? `<span class="scenario-level">${levelLabel(s.level)}</span>` : "") + `</button>`;
+    const block = (label, scenarios) => scenarios.length ? `<button class="scenario-group" type="button" aria-haspopup="true" aria-expanded="false"><span>${escapeHtml(label)}</span>${RIGHT_CHEVRON}</button><div class="scenario-submenu" hidden>${scenarios.map(item).join("")}</div>` : "";
+    let html = tagsInUse(offered).map((tag) => block(tagLabel(tag), offered.filter((s) => hasTag(s, tag)))).join("");
+    html += block(UNTAGGED_LABEL, offered.filter((s) => !scenarioTags(s).length));
     dom.scenarioMenu.innerHTML = html;
   }
 
@@ -20154,7 +20235,9 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       }
       try {
         loadScenario(lastId);
-        dom.modeLabel.textContent = `Imported scenario "${lastId}".${skipped.length ? ` Skipped ${skipped.length}: ${skipped[0]}.` : ""}`;
+        const waiting = scenarioUnlistedReason(getScenario(lastId));
+        const unlisted = waiting ? ` It is loaded; the chooser lists it only with ${waiting} (Settings, Learner level).` : "";
+        dom.modeLabel.textContent = `Imported scenario "${lastId}".${unlisted}${skipped.length ? ` Skipped ${skipped.length}: ${skipped[0]}.` : ""}`;
       } catch (e) {
         unregisterScenario(lastId);
         throw e;
@@ -20443,11 +20526,11 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   }
   function setTheme(theme) {
     const id = theme === "light" ? "warm-light" : theme;
-    const known = THEMES.find((t) => t.id === id) ? id : DEFAULT_THEME;
-    state.theme = known;
-    document.documentElement.dataset.theme = known;
+    const known2 = THEMES.find((t) => t.id === id) ? id : DEFAULT_THEME;
+    state.theme = known2;
+    document.documentElement.dataset.theme = known2;
     for (const btn of dom.themeButtons) {
-      const active2 = btn.dataset.themeId === known;
+      const active2 = btn.dataset.themeId === known2;
       btn.classList.toggle("active", active2);
       btn.setAttribute("aria-pressed", String(active2));
     }
@@ -22462,24 +22545,27 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   function cmdScenario(args) {
     const sub = (args[0] || "").toLowerCase();
     if (sub === "list") {
-      const byId = new Map(SCENARIOS.map((s) => [s.id, s]));
-      const placed = /* @__PURE__ */ new Set();
+      const filter = args.slice(1).join(" ").trim();
+      const level = filter.toLowerCase();
+      const listed = !filter ? SCENARIOS : isNetworkLevel(level) ? SCENARIOS.filter((s) => s.level === level) : SCENARIOS.filter((s) => hasTag(s, filter));
+      if (!listed.length) {
+        return err(
+          `scenario list: "${filter}" is not a level, nor a tag any scenario has.`,
+          `Levels: ${LEVELS.map((l) => l.id).join(", ")}. Tags: ${tagsInUse(SCENARIOS).join(", ")}.`
+        );
+      }
       const lines = [];
-      for (const g of SCENARIO_GROUPS) {
-        const items = g.ids.map((id) => byId.get(id)).filter(Boolean);
-        if (!items.length) continue;
-        lines.push(`${g.label}:`);
+      const section = (heading, items) => {
+        if (!items.length) return;
+        lines.push(`${heading}:`);
         for (const s of items) {
-          lines.push(`  ${s.id} \u2014 ${s.name}`);
-          placed.add(s.id);
+          const tags = scenarioTags(s);
+          lines.push(`  ${s.id} \u2014 ${s.name}${tags.length ? ` [${tags.join(", ")}]` : ""}`);
         }
-      }
-      const other = SCENARIOS.filter((s) => !placed.has(s.id));
-      if (other.length) {
-        lines.push("Other:");
-        for (const s of other) lines.push(`  ${s.id} \u2014 ${s.name}`);
-      }
-      return ok(...lines);
+      };
+      for (const l of LEVELS) section(l.label, listed.filter((s) => s.level === l.id));
+      section("No level stated", listed.filter((s) => !s.level));
+      return { ok: true, output: lines, data: listed.map((s) => ({ id: s.id, name: s.name, level: s.level ?? null, tags: scenarioTags(s) })) };
     }
     if (sub === "load") {
       return loadScenario(args[1]) ? ok(`Loaded scenario "${args[1]}".`) : err(`No scenario "${args[1]}".`);
@@ -22725,7 +22811,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     level: "level [basic|intermediate|advanced] [security on|off] (learner level: which tools and scenarios are offered; no argument shows it)",
     zoom: "zoom <scale>",
     fit: "fit to view",
-    scenario: "scenario list | load <id> | goal | check",
+    scenario: "scenario list [level|tag] | load <id> | goal | check",
     power: "power <device> on|off",
     portcount: "portcount <device> [serial] <n> (physical port capacity)",
     stress: `stress [seed] [steps] \u2014 REPLACES your topology and mutates it randomly (dev tool; max ${MAX_STRESS_STEPS} steps, not undoable)`,

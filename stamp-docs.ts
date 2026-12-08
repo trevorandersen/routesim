@@ -22,7 +22,7 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { SCENARIO_GROUPS } from "./src/scenario-library";
+import { CURRICULUM } from "./src/scenario-library";
 
 export type DocParams = Record<string, string | number>;
 
@@ -50,15 +50,15 @@ export function stampDoc(text: string, params: DocParams): string {
 }
 
 /**
- * The live figures. `SCENARIO_COUNT` is every scenario the chooser lists — the
- * ids across `SCENARIO_GROUPS`, which is `CURRICULUM` plus the original
- * connect-lan that lives in scenarios.ts (tests/stamp-docs.test.ts pins it to
- * `SCENARIOS.length`). `VERSION` is `package.json`'s, the one the About box shows.
+ * The live figures. `SCENARIO_COUNT` is every built-in scenario — `CURRICULUM`
+ * plus the original connect-lan that lives in scenarios.ts (which this script
+ * cannot import: it pulls in the app; tests/stamp-docs.test.ts pins the figure
+ * to `SCENARIOS.length`). `VERSION` is `package.json`'s, the one the About box shows.
  */
 export function docParams(): DocParams {
   const pkg = JSON.parse(readFileSync(join(import.meta.dir, "package.json"), "utf8")) as { version: string };
   return {
-    SCENARIO_COUNT: SCENARIO_GROUPS.reduce((n, g) => n + g.ids.length, 0),
+    SCENARIO_COUNT: CURRICULUM.length + 1,
     VERSION: pkg.version,
   };
 }

@@ -264,20 +264,19 @@ help           # every command; "help ping" for one</code></pre>
 
 <h3 id="scenarios">10. Scenarios</h3>
 <p>A scenario is a guided challenge: a starting topology and a goal. Load one from File &rarr; Load scenario. A goal banner appears top-left with a checklist; edit the network, then press <strong>Check goal</strong>. Each line turns to a tick or a cross, with the reason beneath any failure. The banner can collapse to a small progress pill.</p>
-<p>The curriculum has <!--param:SCENARIO_COUNT-->30<!--/param--> scenarios in seven groups, each with a tested reference solution:</p>
+<p>The curriculum has <!--param:SCENARIO_COUNT-->30<!--/param--> scenarios, each with a tested reference solution. Every scenario states the <strong>level</strong> it needs, and the chooser lists it once the learner level (Settings &rarr; Learner level) reaches that:</p>
 <table>
-  <thead><tr><th>Group</th><th>Scenarios</th></tr></thead>
+  <thead><tr><th>Level</th><th>Scenarios</th></tr></thead>
   <tbody>
-  <tr><td>Getting started</td><td>Connect a LAN</td></tr>
-  <tr><td>Switching &amp; VLANs</td><td>VLAN segmentation; Router on a stick; Break the loop (spanning tree)</td></tr>
-  <tr><td>Routing</td><td>Static routes; RIP convergence; OSPF: link-state routing; NAT gateway; Publish a web server (port-forward); Reach a server across the internet</td></tr>
-  <tr><td>Services</td><td>DHCP service; Name service (DNS); DHCP from the server; Publish a web page</td></tr>
-  <tr><td>Wireless</td><td>Join a WiFi network; WiFi hotspot + DHCP</td></tr>
-  <tr><td>Security</td><td>Firewall: allow SSH, block Telnet; Harden the gateway; Stateful firewall: browse out, block scans in; 802.1X port authentication; MACsec the inter-switch trunk; Secure access (802.1X + MACsec); Catch the intruder (IDS + SPAN); Detect the Red Team scan (IDS rule)</td></tr>
-  <tr><td>Troubleshooting</td><td>Troubleshoot: broken gateway; Troubleshoot: wrong VLAN; Troubleshoot: overzealous firewall; Troubleshoot: bad static route; Troubleshoot: name vs address; Troubleshoot: wrong WiFi password</td></tr>
+  <tr><td>Basic</td><td>Connect a LAN; Static routes; DHCP service; RIP convergence; OSPF: link-state routing; Troubleshoot: broken gateway; Troubleshoot: bad static route</td></tr>
+  <tr><td>Basic, with the cybersecurity track</td><td>Firewall: allow SSH, block Telnet; Troubleshoot: overzealous firewall; Harden the gateway; Stateful firewall: browse out, block scans in</td></tr>
+  <tr><td>Intermediate</td><td>VLAN segmentation; Router on a stick; Troubleshoot: wrong VLAN; NAT gateway; Publish a web server (port-forward); Name service (DNS); Troubleshoot: name vs address; DHCP from the server; Publish a web page; Join a WiFi network; Troubleshoot: wrong WiFi password; WiFi hotspot + DHCP; Break the loop (spanning tree)</td></tr>
+  <tr><td>Intermediate, with the cybersecurity track</td><td>802.1X port authentication; MACsec the inter-switch trunk; Secure access (802.1X + MACsec); Catch the intruder (IDS + SPAN); Detect the Red Team scan (IDS rule)</td></tr>
+  <tr><td>Advanced</td><td>Reach a server across the internet</td></tr>
   </tbody>
 </table>
-<p>Goals that say &ldquo;this must be blocked&rdquo; are checked carefully. They name the device that must do the blocking, and the checker re-runs the flow with that device&rsquo;s policy removed. If the flow would still fail, the goal is not met: closing a port on the server does not count as a firewall rule. From the console, <code>scenario list</code>, <code>scenario load &lt;id&gt;</code>, <code>scenario goal</code> and <code>scenario check</code> do the same.</p>
+<p>Each scenario also carries <strong>tags</strong> for what it is about: Switching, VLANs, Routing, NAT, DHCP, DNS, Web (HTTP), Wireless, Firewalls, Security and Troubleshooting. The chooser has a submenu per tag, with the easiest scenarios first and each one&rsquo;s level beside its name. A scenario about two things is under both: &ldquo;Troubleshoot: overzealous firewall&rdquo; is under Firewalls, Security and Troubleshooting. The Security tag is also what the cybersecurity track switches on and off.</p>
+<p>Goals that say &ldquo;this must be blocked&rdquo; are checked carefully. They name the device that must do the blocking, and the checker re-runs the flow with that device&rsquo;s policy removed. If the flow would still fail, the goal is not met: closing a port on the server does not count as a firewall rule. From the console, <code>scenario list</code>, <code>scenario load &lt;id&gt;</code>, <code>scenario goal</code> and <code>scenario check</code> do the same; <code>scenario list routing</code> or <code>scenario list basic</code> narrows the list to one tag or one level. A scenario file you import can state its own <code>level</code> and <code>tags</code>, including tags of your own such as &ldquo;Week 3&rdquo;, which get their own submenu.</p>
 
 <h3 id="settings">11. Settings</h3>
 <table>

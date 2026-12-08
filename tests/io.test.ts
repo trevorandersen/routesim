@@ -15,7 +15,7 @@ import { state } from "../src/state";
 import { downloadJson, downloadText, exportConfig, exportScenarios, exportScript, exportLog } from "../src/io";
 import { buildConfigPayload, parseConfig, applyConfig } from "../src/config";
 import { placeToolDevice } from "../src/devices";
-import { registerScenario, getScenario, SCENARIOS } from "../src/scenarios";
+import { registerScenario, unregisterScenario, getScenario, SCENARIOS } from "../src/scenarios";
 import { registerNoopCallbacks, resetState } from "./helpers";
 import { basicTopology } from "./fixtures";
 import { runImportedScript as _runImported } from "../src/io";
@@ -96,6 +96,8 @@ describe("io — scenario registry import", () => {
     registerScenario({ ...getScenario("io-test")!, name: "IO Test 2" });
     expect(SCENARIOS.length).toBe(before + 1);          // replaced, not duplicated
     expect(getScenario("io-test")?.name).toBe("IO Test 2");
+    unregisterScenario("io-test");                      // the registry outlives this suite
+    expect(SCENARIOS.length).toBe(before);
   });
 });
 

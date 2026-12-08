@@ -250,7 +250,10 @@ scope (2026-12):
 **Shipped:** the level setting itself (Settings → Learner level, the console
 `level` command, `?level=…&security=…`; `src/levels.ts`) — it hides tools and
 scenarios above the chosen level, a loaded network that contains a hidden
-device still works, and it defaults to everything shown.
+device still works, and it defaults to everything shown. Each scenario states
+its own level, and **tags** for what it is about (`src/scenario-tags.ts`): the
+chooser has a submenu per tag and lists a scenario under each one it carries,
+and the `security` tag is the cybersecurity track.
 
 **OSPF** shipped too, so Basic's "internal routing protocols" is RIP and OSPF.
 

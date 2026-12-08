@@ -4,8 +4,8 @@ A **scenario** is a guided challenge: an initial topology + config and a **goal*
 
 ## Using scenarios
 
-- **GUI**: the File-tab **Scenarios** chooser — a **Load scenario…** button opens a flyout menu of the category labels (Getting started, Switching & VLANs, Routing, Services, Wireless, Security, Troubleshooting), each a submenu that flies out to its scenarios. Loading a scenario resets the canvas to its initial state and shows a **goal banner** (top-left) with the objective and a checklist. Edit the network, then click **Check goal** — each check turns ✓/✗ and a "Scenario complete" message appears when all pass. The × dismisses the scenario.
-- **Console / API**: `scenario list`, `scenario load <id>`, `scenario goal`, `scenario check` — available in the console panel, `window.routesim`, and scripts. `scenario check`'s `data` is the `ScenarioResult`.
+- **GUI**: the File-tab **Scenarios** chooser — a **Load scenario…** button opens a flyout menu of topics (Switching, VLANs, Routing, NAT, DHCP, DNS, Web, Wireless, Firewalls, Security, Troubleshooting), each a submenu that flies out to the scenarios tagged with it, easiest first, each naming the level it needs. A scenario about two things is under both. Only the scenarios the learner level offers are listed ([levels.md](src/levels.md)). Loading a scenario resets the canvas to its initial state and shows a **goal banner** (top-left) with the objective and a checklist. Edit the network, then click **Check goal** — each check turns ✓/✗ and a "Scenario complete" message appears when all pass. The × dismisses the scenario.
+- **Console / API**: `scenario list [level|tag]`, `scenario load <id>`, `scenario goal`, `scenario check` — available in the console panel, `window.routesim`, and scripts. `scenario check`'s `data` is the `ScenarioResult`; `scenario list`'s is the listed scenarios (`{ id, name, level, tags }`).
 
 > Checking the goal runs the real headless simulation, so a `ping` check populates ARP/MAC tables and the Simulation Log — useful feedback on *how* the packet flowed.
 
@@ -24,7 +24,9 @@ interface Scenario {
   objective: string;          // shown in the banner
   topology: unknown;          // { version, devices, links } like a built-in topology — raw until normaliseConfig
   checks: ScenarioCheck[];    // the goal
-  group?: string;             // chooser category (built-ins are grouped via SCENARIO_GROUPS)
+  level?: "basic" | "intermediate" | "advanced";   // the networking level it needs; none stated = always listed
+  tags?: string[];            // its topics — a chooser submenu each; "security" puts it on the cybersecurity track
+  group?: string;             // older imports: a single category, read as the one tag when there are no tags
 }
 
 type ScenarioCheck =
@@ -63,13 +65,44 @@ A flow that is dead for another reason stays dead in the what-if, so the check f
 - `ping`/`dns`/`dhcp` checks reuse `buildPingEvents`/`buildResolveEvents`/`buildDhcpEvents` (simulation.ts) + `runSimulationHeadless` (engine.ts). A `ping`/`tcp` check whose `to` is neither a device nor an IP is a real hostname — the headless run performs the DNS resolution first, so name-based goals exercise the full resolver path.
 - An `alert` check branches on its source. When `from` is an **attacker** (a Red Team host) it launches that host's **port scan** against `to` (`buildScanEvents(from, check.to)`, sim mode `"attack"`) — the burst of SYN probes is what an IDS rule matches; for any other source it falls back to a TCP connect when a `port` is given, else a ping. Either way the check first clears every sensor's runtime `alerts`, runs the flow headless, and passes when some IDS raised an alert containing `contains`.
 
+## Level and tags
+
+A scenario is classified in one place: on itself. There is no separate table of groups or of levels to keep in step.
+
+- **`level`** — the networking level it needs: `basic`, `intermediate` or `advanced`. The chooser lists it once the learner level reaches that ([levels.md](src/levels.md)). A scenario that states none is always listed.
+- **`tags`** — what it is about. Any number: *Troubleshoot: overzealous firewall* is `firewall`, `security` and `troubleshooting`, and is found under all three.
+
+The built-in vocabulary is `SCENARIO_TAGS` in `src/scenario-tags.ts`, in the order the chooser shows it:
+
+| Tag | Shown as | Tag | Shown as |
+|---|---|---|---|
+| `switching` | Switching | `web` | Web (HTTP) |
+| `vlans` | VLANs | `wireless` | Wireless |
+| `routing` | Routing | `firewall` | Firewalls |
+| `nat` | NAT | `security` | Security |
+| `dhcp` | DHCP | `troubleshooting` | Troubleshooting |
+| `dns` | DNS | | |
+
+**`security` is the one tag that does more than file a scenario**: it puts it on the cybersecurity track, so it is offered only while the track is on. A scenario whose starting network holds a security device (a firewall, an IDS, a Kali or Red Team host, a RADIUS server) must carry it, and its `level` must reach every device it starts with — `tests/levels.test.ts` fails otherwise.
+
+Where the classification shows:
+
+- **The chooser** has one submenu per tag in use, the vocabulary's first and in its order. Inside a submenu the scenarios run from Basic upwards, each with its level in words beside its name. A scenario with no tag is under **Other**.
+- **`scenario list`** prints every scenario once, under its level, with its tags: `  wifi-dhcp — WiFi hotspot + DHCP [wireless, dhcp]`. `scenario list <tag>` or `scenario list <level>` narrows it (`scenario list firewall`, `scenario list basic`); a word that names neither is refused with the levels and tags there are. The console is not gated by the learner level, so it lists everything.
+
+An **imported scenario** uses the same two fields. A tag that matches the vocabulary — by id or by the label shown, in any case — joins that submenu; any other text is a tag of its own, with its own submenu after the built-in ones (`"tags": ["routing", "Week 3"]`). Blank and repeated tags are dropped. A scenario exported before tags existed may carry a single `group` instead: it is read as its one tag. If an import states a level the current learner level does not reach, it still loads, and the status line says what the chooser is waiting for before it lists it.
+
+The helpers are pure and in `src/scenario-tags.ts`: `scenarioTags(s)` (a scenario's tags, canonical), `hasTag(s, tag)`, `tagLabel(tag)`, `tagsInUse(scenarios)`. `scenarioNeed(s)` in `levels.ts` turns the level and the `security` tag into what the learner level is checked against.
+
 ## Adding a scenario
 
-Add a `Scenario` to `src/scenario-library.ts` (data only), append it to `CURRICULUM`, and add its id to a group in `SCENARIO_GROUPS` (the ordered grouping that drives the chooser's flyout submenus and `scenario list`) — a `tests/scenarios.test.ts` check enforces that every scenario is grouped exactly once, so an ungrouped one is caught (it would otherwise show under "Other"). It joins `SCENARIOS` automatically — or register one at runtime via JSON import (`registerScenario`), where an imported scenario's own `group` field (or "Other") places it. Every built-in scenario has a runnable reference solution in [`scenario-solutions/`](../scenario-solutions/) (`<id>.routesim.txt`); `tests/scenarios.test.ts` runs each one to prove the scenario starts unsolved and is solvable, so add one for yours too.
+Add a `Scenario` to `src/scenario-library.ts` (data only) with its `level` and `tags`, and append it to `CURRICULUM`. That is the whole classification: the chooser and `scenario list` read it from the scenario. `tests/scenario-tags.test.ts` fails on a built-in with no level, no tag, or a tag outside the vocabulary (add a new topic to `SCENARIO_TAGS` first — a tag no built-in uses fails too). It joins `SCENARIOS` automatically — or register one at runtime via JSON import (`registerScenario`). Every built-in scenario has a runnable reference solution in [`scenario-solutions/`](../scenario-solutions/) (`<id>.routesim.txt`); `tests/scenarios.test.ts` runs each one to prove the scenario starts unsolved and is solvable, so add one for yours too.
 
 ```ts
 {
   id: "my-scenario",
+  level: "basic",
+  tags: ["switching"],
   name: "My Scenario",
   objective: "Do the thing.",
   topology: { version: 1, devices: [ /* {id,type,name,x,y,config} */ ], links: [ /* {from,to} */ ] },
@@ -84,40 +117,40 @@ It automatically appears in the chooser, the console (`scenario list/load`), and
 
 ## Built-in scenarios
 
-The curriculum is a progression from L2 basics to routing, services, security, and troubleshooting (`src/scenarios.ts` + `src/scenario-library.ts`):
+The curriculum is a progression from L2 basics to routing, services, security, and troubleshooting (`src/scenarios.ts` + `src/scenario-library.ts`). The Level and Tags columns are each scenario's own `level` and `tags` (`tests/scenario-tags.test.ts` holds this table to them):
 
-| id | Name | Goal |
-|----|------|------|
-| `connect-lan` | Connect a LAN | Link PC-A and PC-B to Switch-1 (both pre-addressed in `192.168.1.0/24`), then ping PC-B from PC-A. |
-| `vlan-segmentation` | VLAN segmentation | Put Sales on VLAN 10 and Engineering on VLAN 20 so the teams are isolated (`ping-fail` checks prove isolation). |
-| `router-on-a-stick` | Router on a stick | Add dot1q sub-interfaces (192.168.10.1 / 192.168.20.1) so the VLANs route to each other over the trunk. |
-| `static-routes` | Static routes | Add a static route on each of two routers so the offices reach each other over the serial link. |
-| `dhcp-service` | DHCP service | Cable PC-A → SW-1 → R1 and obtain a lease from R1's 192.168.50.0/24 pool. |
-| `ospf-single-area` | OSPF: link-state routing | Enable OSPF in area 0 on a three-router triangle so the end LANs reach each other; the slow direct link makes OSPF route the long way round, by cost. |
-| `rip-convergence` | RIP convergence | Enable RIP (with the right `network` statements) on a 3-router chain so the end LANs converge. |
-| `firewall-guard` | Firewall: allow SSH, block Telnet | Write iptables rules on FW-1 so Telnet (23) is blocked while SSH (22) and ping keep working. |
-| `troubleshoot-gateway` | Troubleshoot: broken gateway | One-way reachability — find and fix PC-A's wrong default gateway. |
-| `troubleshoot-vlan` | Troubleshoot: wrong VLAN | A re-cabled PC landed on the wrong access VLAN — find the misassigned port. |
-| `troubleshoot-firewall` | Troubleshoot: overzealous firewall | The change blocked SSH (22) instead of Telnet (23) — inspect and fix the rules. |
-| `troubleshoot-static-route` | Troubleshoot: bad static route | A typo'd next-hop broke inter-office routing — read `show ip route` and repair it. |
-| `nat-gateway` | NAT gateway | The ISP server has no route back to the LAN — configure PAT (`ip nat inside/outside`) so the private network reaches it. |
-| `harden-gateway` | Harden the gateway | Drop pings to the router itself with the INPUT chain while traffic through it keeps flowing — INPUT vs FORWARD. |
-| `dns-service` | Name service (DNS) | Point PC-A at the nameserver (`/etc/resolv.conf`) and add a dnsmasq A-record so `web.corp` resolves, pings, and serves port 80 by name. |
-| `troubleshoot-dns` | Troubleshoot: name vs address | The IP pings but the name doesn't — find and fix the stale A-record on the dnsmasq server. |
-| `port-forward` | Publish a web server (port-forward) | An outside client must reach the inside web server through R1's public IP. R1's NAT interfaces are marked, but no destination-NAT exists — add `ip nat inside source static tcp 10.0.0.80 80 203.0.113.1 80` so TCP 80 on the public address is forwarded to the inside server, and an `http` check (CLIENT → 203.0.113.1 → 200) passes. |
-| `across-the-internet` | Reach a server across the internet | Two sites on **separate public links** (203.0.113.0/30 and 198.51.100.0/30) meet over the **Internet cloud**, which routes between them and hands each router a default route. R2 already publishes WEB with a port-forward, but R1 isn't NAT'ing PC-A, so the reply can't get home. Mark R1's LAN interface `ip nat inside` and its internet interface `ip nat outside` — then an `http` check (PC-A → R2's public 198.51.100.1 → 200) passes. The capstone for NAT + port-forwarding + the internet's L3 routing. |
-| `server-dhcp` | DHCP from the server | Enable `dhcp-range` on the dnsmasq server: the client leases address + nameserver (option 6) and reaches `web.corp` with zero manual config. |
-| `web-service` | Publish a web page | PC-A can already open a TCP connection to WEB on port 80, but no web service is running, so an HTTP GET gets no reply. Start the service (`web WEB on`) so WEB answers with 200 OK — an `http` check proves it. |
-| `wifi-join` | Join a WiFi network | Set the laptop's SSID + password to match the secured access point, then associate it so it reaches the wired server. |
-| `troubleshoot-wifi` | Troubleshoot: wrong WiFi password | A laptop is "associated" but offline — a wrong saved password leaves the link unauthenticated; re-join with the correct credentials. |
-| `wifi-dhcp` | WiFi hotspot + DHCP | Join an open guest hotspot and let the laptop pull an address from the DHCP server automatically, over the air. |
-| `port-auth-8021x` | 802.1X port authentication | Configure the host's supplicant credentials and authenticate (`run dot1x`) so the switch's `auto` port opens and carries data. |
-| `macsec-link` | MACsec the inter-switch trunk | A must-secure trunk is down for want of a key — set the matching CAK on the other switch to bring the encrypted link up. |
-| `secure-access` | Secure access (802.1X + MACsec) | Capstone: one 802.1X exchange both authorises the port and derives its MACsec key (must-secure), bringing the encrypted link up. |
-| `spanning-tree` | Break the loop (spanning tree) | Three managed switches are wired in a triangle with STP disabled, so a redundant link loops broadcasts into a storm and PC-A can't reach PC-B — re-enable spanning tree on all three so the bridges block a port and clear the storm. |
-| `ids-monitor` | Catch the intruder (IDS + SPAN) | An attacker telnets to a server and an IDS is cabled to SW-1, but no SPAN session feeds it — set the switch's monitor port (`mirror SW-1 Ethernet3`) so the mirrored traffic reaches the sensor and the `alert` check fires. |
-| `red-team-scan` | Detect the Red Team scan (IDS rule) | Red Team host RT-1 is set to port-scan SRV through SW-1, whose SPAN session already mirrors to IDS-1's monitor port (Ethernet3) — but the Snort sensor's rule set is empty, so the scan slips past. Author a Snort rule that flags the scan's Telnet probe (TCP 23) so IDS-1 alerts. Where `ids-monitor` teaches wiring the SPAN session, this teaches writing the detection rule. See [red-team.md](src/red-team.md). |
-| `stateful-firewall` | Stateful firewall: browse out, block scans in | PC-A (inside) — FW-1 — SW-1 — { SRV (web server, TCP 80), RT (a Red Team host) }, with FW-1 starting wide open. Write a stateful FORWARD ruleset so PC-A can still reach SRV on 80 (its replies come back ESTABLISHED) while RT cannot open a new connection in to PC-A — the crux is a `-m state --state ESTABLISHED,RELATED -j ACCEPT` rule, since a plain default-drop would also break PC-A's own return traffic. A `tcp` check (PC-A → SRV:80) and a `tcp-fail` check (RT → PC-A:22) prove it. |
+| id | Name | Level | Tags | Goal |
+|----|------|-------|------|------|
+| `connect-lan` | Connect a LAN | Basic | `switching` | Link PC-A and PC-B to Switch-1 (both pre-addressed in `192.168.1.0/24`), then ping PC-B from PC-A. |
+| `vlan-segmentation` | VLAN segmentation | Intermediate | `switching`, `vlans` | Put Sales on VLAN 10 and Engineering on VLAN 20 so the teams are isolated (`ping-fail` checks prove isolation). |
+| `router-on-a-stick` | Router on a stick | Intermediate | `vlans`, `routing` | Add dot1q sub-interfaces (192.168.10.1 / 192.168.20.1) so the VLANs route to each other over the trunk. |
+| `static-routes` | Static routes | Basic | `routing` | Add a static route on each of two routers so the offices reach each other over the serial link. |
+| `dhcp-service` | DHCP service | Basic | `dhcp` | Cable PC-A → SW-1 → R1 and obtain a lease from R1's 192.168.50.0/24 pool. |
+| `ospf-single-area` | OSPF: link-state routing | Basic | `routing` | Enable OSPF in area 0 on a three-router triangle so the end LANs reach each other; the slow direct link makes OSPF route the long way round, by cost. |
+| `rip-convergence` | RIP convergence | Basic | `routing` | Enable RIP (with the right `network` statements) on a 3-router chain so the end LANs converge. |
+| `firewall-guard` | Firewall: allow SSH, block Telnet | Basic | `firewall`, `security` | Write iptables rules on FW-1 so Telnet (23) is blocked while SSH (22) and ping keep working. |
+| `troubleshoot-gateway` | Troubleshoot: broken gateway | Basic | `routing`, `troubleshooting` | One-way reachability — find and fix PC-A's wrong default gateway. |
+| `troubleshoot-vlan` | Troubleshoot: wrong VLAN | Intermediate | `switching`, `vlans`, `troubleshooting` | A re-cabled PC landed on the wrong access VLAN — find the misassigned port. |
+| `troubleshoot-firewall` | Troubleshoot: overzealous firewall | Basic | `firewall`, `security`, `troubleshooting` | The change blocked SSH (22) instead of Telnet (23) — inspect and fix the rules. |
+| `troubleshoot-static-route` | Troubleshoot: bad static route | Basic | `routing`, `troubleshooting` | A typo'd next-hop broke inter-office routing — read `show ip route` and repair it. |
+| `nat-gateway` | NAT gateway | Intermediate | `nat` | The ISP server has no route back to the LAN — configure PAT (`ip nat inside/outside`) so the private network reaches it. |
+| `harden-gateway` | Harden the gateway | Basic | `firewall`, `security` | Drop pings to the router itself with the INPUT chain while traffic through it keeps flowing — INPUT vs FORWARD. |
+| `dns-service` | Name service (DNS) | Intermediate | `dns` | Point PC-A at the nameserver (`/etc/resolv.conf`) and add a dnsmasq A-record so `web.corp` resolves, pings, and serves port 80 by name. |
+| `troubleshoot-dns` | Troubleshoot: name vs address | Intermediate | `dns`, `troubleshooting` | The IP pings but the name doesn't — find and fix the stale A-record on the dnsmasq server. |
+| `port-forward` | Publish a web server (port-forward) | Intermediate | `nat`, `web` | An outside client must reach the inside web server through R1's public IP. R1's NAT interfaces are marked, but no destination-NAT exists — add `ip nat inside source static tcp 10.0.0.80 80 203.0.113.1 80` so TCP 80 on the public address is forwarded to the inside server, and an `http` check (CLIENT → 203.0.113.1 → 200) passes. |
+| `across-the-internet` | Reach a server across the internet | Advanced | `routing`, `nat`, `web` | Two sites on **separate public links** (203.0.113.0/30 and 198.51.100.0/30) meet over the **Internet cloud**, which routes between them and hands each router a default route. R2 already publishes WEB with a port-forward, but R1 isn't NAT'ing PC-A, so the reply can't get home. Mark R1's LAN interface `ip nat inside` and its internet interface `ip nat outside` — then an `http` check (PC-A → R2's public 198.51.100.1 → 200) passes. The capstone for NAT + port-forwarding + the internet's L3 routing. |
+| `server-dhcp` | DHCP from the server | Intermediate | `dhcp`, `dns` | Enable `dhcp-range` on the dnsmasq server: the client leases address + nameserver (option 6) and reaches `web.corp` with zero manual config. |
+| `web-service` | Publish a web page | Intermediate | `web` | PC-A can already open a TCP connection to WEB on port 80, but no web service is running, so an HTTP GET gets no reply. Start the service (`web WEB on`) so WEB answers with 200 OK — an `http` check proves it. |
+| `wifi-join` | Join a WiFi network | Intermediate | `wireless` | Set the laptop's SSID + password to match the secured access point, then associate it so it reaches the wired server. |
+| `troubleshoot-wifi` | Troubleshoot: wrong WiFi password | Intermediate | `wireless`, `troubleshooting` | A laptop is "associated" but offline — a wrong saved password leaves the link unauthenticated; re-join with the correct credentials. |
+| `wifi-dhcp` | WiFi hotspot + DHCP | Intermediate | `wireless`, `dhcp` | Join an open guest hotspot and let the laptop pull an address from the DHCP server automatically, over the air. |
+| `port-auth-8021x` | 802.1X port authentication | Intermediate | `switching`, `security` | Configure the host's supplicant credentials and authenticate (`run dot1x`) so the switch's `auto` port opens and carries data. |
+| `macsec-link` | MACsec the inter-switch trunk | Intermediate | `switching`, `security` | A must-secure trunk is down for want of a key — set the matching CAK on the other switch to bring the encrypted link up. |
+| `secure-access` | Secure access (802.1X + MACsec) | Intermediate | `switching`, `security` | Capstone: one 802.1X exchange both authorises the port and derives its MACsec key (must-secure), bringing the encrypted link up. |
+| `spanning-tree` | Break the loop (spanning tree) | Intermediate | `switching` | Three managed switches are wired in a triangle with STP disabled, so a redundant link loops broadcasts into a storm and PC-A can't reach PC-B — re-enable spanning tree on all three so the bridges block a port and clear the storm. |
+| `ids-monitor` | Catch the intruder (IDS + SPAN) | Intermediate | `switching`, `security` | An attacker telnets to a server and an IDS is cabled to SW-1, but no SPAN session feeds it — set the switch's monitor port (`mirror SW-1 Ethernet3`) so the mirrored traffic reaches the sensor and the `alert` check fires. |
+| `red-team-scan` | Detect the Red Team scan (IDS rule) | Intermediate | `security` | Red Team host RT-1 is set to port-scan SRV through SW-1, whose SPAN session already mirrors to IDS-1's monitor port (Ethernet3) — but the Snort sensor's rule set is empty, so the scan slips past. Author a Snort rule that flags the scan's Telnet probe (TCP 23) so IDS-1 alerts. Where `ids-monitor` teaches wiring the SPAN session, this teaches writing the detection rule. See [red-team.md](src/red-team.md). |
+| `stateful-firewall` | Stateful firewall: browse out, block scans in | Basic | `firewall`, `security` | PC-A (inside) — FW-1 — SW-1 — { SRV (web server, TCP 80), RT (a Red Team host) }, with FW-1 starting wide open. Write a stateful FORWARD ruleset so PC-A can still reach SRV on 80 (its replies come back ESTABLISHED) while RT cannot open a new connection in to PC-A — the crux is a `-m state --state ESTABLISHED,RELATED -j ACCEPT` rule, since a plain default-drop would also break PC-A's own return traffic. A `tcp` check (PC-A → SRV:80) and a `tcp-fail` check (RT → PC-A:22) prove it. |
 
 ## Solution scripts (answer key)
 
@@ -141,7 +174,7 @@ see the answer play out. They double as the curriculum's test fixtures
 
 `importScenario` (io.ts) validates **everything `loadScenario` will touch before registering**: the topology (via `normaliseConfig`) *and* every check via **`isValidScenarioCheck`** (scenarios.ts) — a known `kind`, a `label`, and the fields that kind's evaluator and the goal banner read (`from`/`to`, a 1–65535 `port` for `tcp`/`tcp-fail`, `contains` for `alert`, …). A scenario with any invalid check is skipped, not registered. Previously only `Array.isArray(checks)` was checked, so `checks: [null]` registered fine and then threw `c.label` in the banner on every re-select — a permanently broken dropdown entry. If a validated scenario still fails to load, `unregisterScenario` rolls the registration back.
 
-**The scenario's own fields and the optional check fields are typed too** (`scenarioIssue`, review R83): `id` and `name` must be non-empty text, `objective` must be text (a scenario without one registered, and `scenario goal` then threw printing it), `group` must be text when present; an `http` check's `path` must be text and its `status` an integer 100–599 (a string `"200"` could never equal the status a run returns, so the check could never pass), a `dns` check's `ip` must be text, an `alert` check's `port` an integer 1–65535. A skipped scenario is named on the status line with the reason (`No valid scenarios in file — "x" needs an objective (text).`), instead of a bare "no valid scenarios". Replacing a built-in id stays allowed, as documented.
+**The scenario's own fields and the optional check fields are typed too** (`scenarioIssue`, review R83): `id` and `name` must be non-empty text, `objective` must be text (a scenario without one registered, and `scenario goal` then threw printing it), `level` must be one of the three levels and `tags` a list of non-empty text when present, `group` must be text when present; an `http` check's `path` must be text and its `status` an integer 100–599 (a string `"200"` could never equal the status a run returns, so the check could never pass), a `dns` check's `ip` must be text, an `alert` check's `port` an integer 1–65535. A skipped scenario is named on the status line with the reason (`No valid scenarios in file — "x" needs an objective (text).`), instead of a bare "no valid scenarios". Replacing a built-in id stays allowed, as documented.
 
 
 ## Check tears an active run down first

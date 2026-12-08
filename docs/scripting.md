@@ -169,7 +169,7 @@ untouched.
 ### Scenarios
 | Command | Effect |
 |---------|--------|
-| `scenario list` | List the built-in scenarios (`id — name`). |
+| `scenario list [level\|tag]` | List the scenarios under the level each needs, with its tags (`id — name [tags]`). A level (`basic`) or a tag (`routing`, `"Week 3"`) narrows the list. `data`: `[{ id, name, level, tags }]`. |
 | `scenario load <id>` | Load a scenario topology + goals. |
 | `scenario goal` | Print the active scenario's objective + checklist. |
 | `scenario check` | Run the goal checks against the current topology. A failed check prints why beneath it (`    why: …`) — the drops and diagnosis from its own run — and, where a probe finds one, the most likely thing wrong (`    likely cause: …`). |

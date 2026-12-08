@@ -11,7 +11,8 @@ import { buildConfigPayload, parseConfig, applyConfig, applyConfigWithoutUndo } 
 import { encodeShare, decodeShare, shareTokenFromHash, shareUrl, pageBase, SHARE_LONG_LINK } from "./share-link";
 import { buildSettingsQuery } from "./settings-url";
 import { exportTopologyScript, runConsoleScript } from "./commands";
-import { SCENARIOS, registerScenario, unregisterScenario, scenarioIssue, loadScenario, sessionContext, resumeSession } from "./scenarios";
+import { SCENARIOS, getScenario, registerScenario, unregisterScenario, scenarioIssue, loadScenario, sessionContext, resumeSession } from "./scenarios";
+import { scenarioUnlistedReason } from "./levels";
 import { normaliseConfig } from "./normalise";
 import { syncSimLog } from "./simlog-view";
 import { openDock } from "./terminal";
@@ -105,7 +106,11 @@ export async function importScenario(): Promise<void> {
     // registration back rather than leave an entry that throws on re-select.
     try {
       loadScenario(lastId);
-      dom.modeLabel.textContent = `Imported scenario "${lastId}".${skipped.length ? ` Skipped ${skipped.length}: ${skipped[0]}.` : ""}`;
+      // It is loaded either way; say so when the chooser will not list it yet,
+      // or it looks as if the import lost it.
+      const waiting = scenarioUnlistedReason(getScenario(lastId)!);
+      const unlisted = waiting ? ` It is loaded; the chooser lists it only with ${waiting} (Settings, Learner level).` : "";
+      dom.modeLabel.textContent = `Imported scenario "${lastId}".${unlisted}${skipped.length ? ` Skipped ${skipped.length}: ${skipped[0]}.` : ""}`;
     } catch (e) {
       unregisterScenario(lastId);
       throw e;

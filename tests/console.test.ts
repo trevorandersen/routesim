@@ -10,7 +10,7 @@ import { dom } from "../src/dom";
 import { openConsole, syncConsole, consoleLine, submitConsoleCommand, handleConsoleKeydown } from "../src/console";
 import { setupRibbon, renderScenarioOptions } from "../src/ribbon";
 import { SCENARIOS, registerScenario, unregisterScenario } from "../src/scenarios";
-import { SCENARIO_GROUPS } from "../src/scenario-library";
+import { SCENARIO_TAGS, hasTag, scenarioTags } from "../src/scenario-tags";
 import { registerNoopCallbacks, resetState } from "./helpers";
 
 beforeAll(() => registerNoopCallbacks());
@@ -180,33 +180,71 @@ describe("ribbon", () => {
     expect(active(panels)).toEqual(["help"]);
   });
 
-  it("the scenario menu lists every scenario exactly once, in the curated group order", () => {
+  // The submenus, in order: each tag row's label with the ids listed under it.
+  const submenus = (html: string): [string, string[]][] =>
+    [...html.matchAll(/<button class="scenario-group"[^>]*><span>(.*?)<\/span>.*?<div class="scenario-submenu" hidden>(.*?)<\/div>/g)]
+      .map(m => [m[1], [...m[2].matchAll(/data-id="([^"]+)"/g)].map(i => i[1])]);
+  const label = (text: string) => text.replace(/&/g, "&amp;");      // as escapeHtml writes it
+
+  it("the scenario menu has one submenu per tag, in the vocabulary's order, each scenario under every tag it carries", () => {
     renderScenarioOptions();
-    const html: string = dom.scenarioMenu.innerHTML;
-    for (const scenario of SCENARIOS) {
-      expect(html.split(`data-id="${scenario.id}"`).length - 1, scenario.id).toBe(1);
+    const menus = submenus(dom.scenarioMenu.innerHTML);
+    expect(menus.map(m => m[0])).toEqual(SCENARIO_TAGS.map(t => label(t.label)));
+    for (const tag of SCENARIO_TAGS) {
+      const listed = menus.find(m => m[0] === label(tag.label))![1];
+      expect([...listed].sort(), tag.id).toEqual(SCENARIOS.filter(s => hasTag(s, tag.id)).map(s => s.id).sort());
+      expect(new Set(listed).size, tag.id).toBe(listed.length);      // once per submenu
     }
-    const label = (text: string) => `<span>${text.replace(/&/g, "&amp;")}</span>`;      // as escapeHtml writes it
-    const positions = SCENARIO_GROUPS.map(group => html.indexOf(label(group.label)));
-    expect(positions.every(p => p >= 0)).toBe(true);
-    expect([...positions].sort((a, b) => a - b)).toEqual(positions);
-    expect(html).not.toContain("<span>Other</span>");            // every built-in scenario is grouped
+    for (const scenario of SCENARIOS) {
+      expect(menus.filter(m => m[1].includes(scenario.id)).length, scenario.id).toBe(scenarioTags(scenario).length);
+    }
+    expect(menus.map(m => m[0])).not.toContain("Other");             // every built-in scenario is tagged
   });
 
-  it("an imported scenario outside the curated groups appears under its own group, or Other", () => {
-    const base = { description: "", objective: "", topology: { devices: [], links: [] }, checks: [] };
-    registerScenario({ ...base, id: "zz-imported-a", name: "Imported <A>", group: "My course" } as any);
-    registerScenario({ ...base, id: "zz-imported-b", name: "Imported B" } as any);
+  it("a submenu runs from Basic upwards and names each scenario's level in words", () => {
+    renderScenarioOptions();
+    const html: string = dom.scenarioMenu.innerHTML;
+    const routing = submenus(html).find(m => m[0] === "Routing")![1];
+    expect(routing).toEqual(["static-routes", "rip-convergence", "ospf-single-area", "troubleshoot-gateway", "troubleshoot-static-route", "router-on-a-stick", "across-the-internet"]);
+    expect(html).toContain(`data-id="static-routes"><span class="scenario-item-name">Static routes</span><span class="scenario-level">Basic</span></button>`);
+    expect(html).toContain(`data-id="across-the-internet"><span class="scenario-item-name">Reach a server across the internet</span><span class="scenario-level">Advanced</span></button>`);
+  });
+
+  it("the learner level empties a submenu, and an empty one is not shown", () => {
+    state.level = "basic"; state.options.securityTrack = false;
+    try {
+      renderScenarioOptions();
+      expect(submenus(dom.scenarioMenu.innerHTML)).toEqual([
+        ["Switching", ["connect-lan"]],
+        ["Routing", ["static-routes", "rip-convergence", "ospf-single-area", "troubleshoot-gateway", "troubleshoot-static-route"]],
+        ["DHCP", ["dhcp-service"]],
+        ["Troubleshooting", ["troubleshoot-gateway", "troubleshoot-static-route"]],
+      ]);
+    } finally {
+      state.level = "advanced"; state.options.securityTrack = true;
+      renderScenarioOptions();
+    }
+  });
+
+  it("an imported scenario joins the submenus its tags name, gets its own for a new tag, and Other for none", () => {
+    const base = { objective: "", topology: { devices: [], links: [] }, checks: [] };
+    registerScenario({ ...base, id: "zz-imported-a", name: "Imported <A>", group: "My course" });            // the older single group
+    registerScenario({ ...base, id: "zz-imported-b", name: "Imported B" });
+    registerScenario({ ...base, id: "zz-imported-c", name: "Imported C", level: "basic", tags: ["Routing", "Lab <2>"] });
     try {
       renderScenarioOptions();
       const html: string = dom.scenarioMenu.innerHTML;
-      expect(html).toContain("<span>My course</span>");
-      expect(html).toContain("<span>Other</span>");
-      expect(html).toContain("Imported &lt;A&gt;");               // names are escaped
-      const lastCurated = SCENARIO_GROUPS[SCENARIO_GROUPS.length - 1].label.replace(/&/g, "&amp;");
-      expect(html.indexOf("<span>My course</span>")).toBeGreaterThan(html.indexOf(`<span>${lastCurated}</span>`));
+      const menus = submenus(html);
+      // New tags follow the vocabulary in the order the menu meets them: scenarios run from Basic to no level stated.
+      expect(menus.map(m => m[0])).toEqual([...SCENARIO_TAGS.map(t => label(t.label)), "Lab &lt;2&gt;", "My course", "Other"]);
+      expect(menus.find(m => m[0] === "My course")![1]).toEqual(["zz-imported-a"]);
+      expect(menus.find(m => m[0] === "Other")![1]).toEqual(["zz-imported-b"]);
+      expect(menus.find(m => m[0] === "Lab &lt;2&gt;")![1]).toEqual(["zz-imported-c"]);
+      expect(menus.find(m => m[0] === "Routing")![1]).toContain("zz-imported-c");                            // matched by label, any case
+      expect(html).toContain("Imported &lt;A&gt;");                                                          // names are escaped
+      expect(html).toContain(`data-id="zz-imported-b"><span class="scenario-item-name">Imported B</span></button>`);   // no level stated, none shown
     } finally {
-      unregisterScenario("zz-imported-a"); unregisterScenario("zz-imported-b");
+      unregisterScenario("zz-imported-a"); unregisterScenario("zz-imported-b"); unregisterScenario("zz-imported-c");
       renderScenarioOptions();
     }
   });

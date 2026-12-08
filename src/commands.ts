@@ -38,7 +38,8 @@ import { LEVELS, isNetworkLevel, describeLevel } from "./levels";
 import { setZoom, fitNetwork } from "./canvas";
 import { isValidMac, normaliseMacAddress, prefixOf, networkOf, normaliseSsid, normaliseWifiPassword, clampPortCount, clampRouterPortCount, clampApPortCount, mutationText, clampFirewallPortCount, defaultBridgeMac } from "./utils";
 import { SCENARIOS, getScenario, loadScenario, checkScenario } from "./scenarios";
-import { SCENARIO_GROUPS } from "./scenario-library";
+import type { Scenario } from "./scenarios";
+import { hasTag, scenarioTags, tagsInUse } from "./scenario-tags";
 import { SPEED_MIN, SPEED_MAX } from "./settings-url";
 import { setSeedOverride, getSeedOverride, currentSimSeed } from "./prng";
 import { parseSnortRule, snortRuleIssue } from "./snort";
@@ -1183,20 +1184,30 @@ function cmdFit(): CommandResult { fitNetwork(); return ok("Fit to view."); }
 function cmdScenario(args: string[]): CommandResult {
   const sub = (args[0] || "").toLowerCase();
   if (sub === "list") {
-    // Grouped by category (SCENARIO_GROUPS), matching the chooser; anything not
-    // in a curated group is shown under "Other" so nothing is hidden.
-    const byId = new Map(SCENARIOS.map(s => [s.id, s]));
-    const placed = new Set<string>();
-    const lines: string[] = [];
-    for (const g of SCENARIO_GROUPS) {
-      const items = g.ids.map(id => byId.get(id)).filter(Boolean) as typeof SCENARIOS;
-      if (!items.length) continue;
-      lines.push(`${g.label}:`);
-      for (const s of items) { lines.push(`  ${s.id} — ${s.name}`); placed.add(s.id); }
+    // Every scenario once, under the level it needs (Basic first), with its
+    // tags; an optional word narrows it to one level or one tag. The console is
+    // not gated by the learner level, so nothing is left out for that reason.
+    const filter = args.slice(1).join(" ").trim();
+    const level = filter.toLowerCase();
+    const listed = !filter ? SCENARIOS
+      : isNetworkLevel(level) ? SCENARIOS.filter(s => s.level === level)
+      : SCENARIOS.filter(s => hasTag(s, filter));
+    if (!listed.length) {
+      return err(`scenario list: "${filter}" is not a level, nor a tag any scenario has.`,
+        `Levels: ${LEVELS.map(l => l.id).join(", ")}. Tags: ${tagsInUse(SCENARIOS).join(", ")}.`);
     }
-    const other = SCENARIOS.filter(s => !placed.has(s.id));
-    if (other.length) { lines.push("Other:"); for (const s of other) lines.push(`  ${s.id} — ${s.name}`); }
-    return ok(...lines);
+    const lines: string[] = [];
+    const section = (heading: string, items: Scenario[]) => {
+      if (!items.length) return;
+      lines.push(`${heading}:`);
+      for (const s of items) {
+        const tags = scenarioTags(s);
+        lines.push(`  ${s.id} — ${s.name}${tags.length ? ` [${tags.join(", ")}]` : ""}`);
+      }
+    };
+    for (const l of LEVELS) section(l.label, listed.filter(s => s.level === l.id));
+    section("No level stated", listed.filter(s => !s.level));
+    return { ok: true, output: lines, data: listed.map(s => ({ id: s.id, name: s.name, level: s.level ?? null, tags: scenarioTags(s) })) };
   }
   if (sub === "load") {
     return loadScenario(args[1]) ? ok(`Loaded scenario "${args[1]}".`) : err(`No scenario "${args[1]}".`);
@@ -1363,7 +1374,7 @@ const HELP: Record<string, string> = {
   list: "list [links]", show: "show <device>", status: "simulation status + last result", log: "hop-by-hop log",
   select: "select <device>", tool: "tool <name>", theme: "theme warm-light|dark|blueprint",
   level: "level [basic|intermediate|advanced] [security on|off] (learner level: which tools and scenarios are offered; no argument shows it)", zoom: "zoom <scale>", fit: "fit to view",
-  scenario: "scenario list | load <id> | goal | check",
+  scenario: "scenario list [level|tag] | load <id> | goal | check",
   power: "power <device> on|off", portcount: "portcount <device> [serial] <n> (physical port capacity)",
   stress: `stress [seed] [steps] — REPLACES your topology and mutates it randomly (dev tool; max ${MAX_STRESS_STEPS} steps, not undoable)`,
   help: "help [command]",

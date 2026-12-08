@@ -159,6 +159,7 @@ export function originReason(frame: EthernetFrame, waiting?: EthernetFrame | nul
     const inner = p.payload;
     if (inner.type === "dhcp") return "No address yet — broadcasting a DHCP Discover to find a server";
     if (inner.type === "dns") return `Must resolve ${inner.name} before it can reach it — asking its nameserver ${p.dstIp}`;
+    if (inner.type === "rip") return `RIP starts on this interface (a network statement covers it) — multicasting a Request to ${p.dstIp} to ask the RIP routers on the segment for their routing tables`;
     if (inner.type === "ospf") return `OSPF starts on this interface (a network statement puts it in area ${inner.area}) — multicasting a Hello to ${p.dstIp} to find the other OSPF routers on the segment`;
     return `Already knows the next hop's MAC address — sending straight to ${p.dstIp}`;
   }

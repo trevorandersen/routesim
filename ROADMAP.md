@@ -416,6 +416,16 @@ periodic Hellos and a dead timer once the simulator has a clock; equal-cost
 multipath; stub areas; `default-information originate` as an explicit command;
 an inspector section.
 
+### RIP — later
+Shipped: convergence across cables and shared segments, the originated default,
+and the **animated packet exchange** (`src/handlers/rip.ts`, `docs/src/rip.md` —
+Request, Response and triggered updates under the same rules as the
+computation, checked against it; Silent RIP following the learner level).
+**Later:** a failure story once the simulator has a clock — a route timing out,
+route poisoning and counting to infinity with split horizon switched off; a
+router-shell front door for the restart; a scenario that asks the learner to
+predict the metric a network arrives with.
+
 ### Scenario authoring UI
 An in-app editor (define topology + goal checks from the UI, export as JSON).
 The JSON import path already exists.

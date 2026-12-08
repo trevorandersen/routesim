@@ -11,7 +11,7 @@ Reads (and writes) app settings via the page's query string, so a link can carry
 ## A default that follows the level
 
 A `BOOL_PARAMS` row marked `byLevel` has no fixed default: **Silent OSPF**
-(`silentospf`) starts on at Basic and off from Intermediate up
+(`silentospf`) and **Silent RIP** (`silentrip`) start on at Basic and off from Intermediate up
 (`routingPacketsSilentAt` in levels.ts). `buildSettingsQuery` therefore compares
 such a row with the default *of the link's own level* and writes the parameter
 only when the switch differs from it; on load, `app.ts` applies the level's

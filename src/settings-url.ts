@@ -34,6 +34,7 @@ const BOOL_PARAMS: { param: string; key: keyof DisplayOptions; def: boolean; par
   { param: "silentwifi", key: "silentWifi", def: false },
   { param: "silentstp", key: "silentStp", def: false },
   { param: "silentospf", key: "silentOspf", def: false, byLevel: true },
+  { param: "silentrip", key: "silentRip", def: false, byLevel: true },
   { param: "instantdns", key: "instantDns", def: true },
   // Parsed, never emitted: `?autosave=0` makes a page that neither restores
   // nor saves (a lab bookmark), but a shared link must not carry the sender's

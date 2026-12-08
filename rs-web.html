@@ -2030,6 +2030,7 @@
     .terminal-line.sim-dns   { color: #22d3ee; }
     .terminal-line.sim-stp   { color: #a5b4fc; }
     .terminal-line.sim-ospf  { color: #f9a8d4; }
+    .terminal-line.sim-rip   { color: #d6a77a; }
     .terminal-line.sim-ids   { color: #fb7185; }
     .terminal-line.sim-attack { color: #f43f5e; }
 
@@ -2060,6 +2061,7 @@
     .sim-log-line.sim-dhcp    { color: #a78bfa; }
     .sim-log-line.sim-stp     { color: #a5b4fc; }
     .sim-log-line.sim-ospf    { color: #f9a8d4; }
+    .sim-log-line.sim-rip     { color: #d6a77a; }
     .sim-log-line.sim-ids     { color: #fb7185; }
     .sim-log-line.sim-attack  { color: #f43f5e; }
 
@@ -2143,6 +2145,7 @@
     .pkt-dot1x      td { color: #e879f9; }
     .pkt-stp        td { color: #a5b4fc; }
     .pkt-ospf       td { color: #f9a8d4; }
+    .pkt-rip        td { color: #d6a77a; }
     .pkt-macsec     td { color: #5eead4; font-style: italic; }
     .pkt-bad        td { color: #f87171; }
     .pkt-row td.pkt-num,
@@ -2987,6 +2990,13 @@
             <span class="settings-row-title">Silent OSPF</span>
           </span>
           <button type="button" class="settings-info" aria-label="Skip the OSPF packets (Hello, database exchange, link-state updates) when routers form their adjacencies. The routes are the same either way. On by default at the Basic learner level, off from Intermediate up.">i</button>
+        </label>
+        <label class="settings-row">
+          <input id="optSilentRip" type="checkbox">
+          <span class="settings-row-text">
+            <span class="settings-row-title">Silent RIP</span>
+          </span>
+          <button type="button" class="settings-info" aria-label="Skip the RIP packets (Request, Response, triggered updates) when routers exchange their routing tables. The routes are the same either way. On by default at the Basic learner level, off from Intermediate up.">i</button>
         </label>
       </section>
     </div>
@@ -4158,6 +4168,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       silentWifi: false,
       silentStp: false,
       silentOspf: false,
+      silentRip: false,
       instantDns: true,
       autosave: true
     };
@@ -4213,6 +4224,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       dot1xAuthorized: false,
       dot1xFailure: null,
       ospfRun: null,
+      ripRun: null,
       wifiFailure: null,
       stormDetected: false,
       diagnosis: [],
@@ -4843,6 +4855,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     optSilentWifi: document.getElementById("optSilentWifi"),
     optSilentStp: document.getElementById("optSilentStp"),
     optSilentOspf: document.getElementById("optSilentOspf"),
+    optSilentRip: document.getElementById("optSilentRip"),
     optInstantDns: document.getElementById("optInstantDns"),
     optAutosave: document.getElementById("optAutosave"),
     optLevel: document.getElementById("optLevel"),
@@ -6396,6 +6409,22 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const ipv4 = { type: "ipv4", srcIp, dstIp, ttl: 1, protocol: 89, payload: ospf };
     return { id: nextFrameId(), srcMac, dstMac, etherType: 2048, vlanTag, payload: ipv4 };
   }
+  var RIP_GROUP_IP = "224.0.0.9";
+  var RIP_GROUP_MAC = "01:00:5E:00:00:09";
+  var RIP_PORT = 520;
+  function createRipFrame(srcMac, dstMac, srcIp, dstIp, rip, vlanTag = null) {
+    const ipv4 = { type: "ipv4", srcIp, dstIp, ttl: 1, protocol: 17, payload: rip };
+    return { id: nextFrameId(), srcMac, dstMac, etherType: 2048, vlanTag, payload: ipv4 };
+  }
+  function ripEntryText(entry) {
+    return `${entry.network === "0.0.0.0/0" ? "default (0.0.0.0/0)" : entry.network} metric ${entry.metric}`;
+  }
+  function ripInfo(p) {
+    if (p.command === "request") return "Request  whole routing table";
+    const shown = p.routes.slice(0, 3).map(ripEntryText).join(", ");
+    const count = `${p.routes.length} ${p.routes.length === 1 ? "route" : "routes"}`;
+    return `Response${p.triggered ? " (triggered update)" : ""}  ${count}: ${shown}${p.routes.length > 3 ? ", \u2026" : ""}`;
+  }
   var OSPF_PACKET_NAMES = {
     hello: "Hello",
     dbd: "DB Description",
@@ -6579,6 +6608,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       return { src, dst, protocol: "DHCP", info: `${names[p.messageType] || "DHCP"} - Transaction ID ${dhcpXidText(p.transactionId)}`, tone: "dhcp" };
     }
     if (p.type === "ospf") return { src, dst, protocol: "OSPF", info: ospfInfo(p), tone: "ospf" };
+    if (p.type === "rip") return { src, dst, protocol: "RIPv2", info: ripInfo(p), tone: "rip" };
     return { src, dst, protocol: "IPv4", info: "", tone: "" };
   }
   function frameLabel(frame) {
@@ -6608,6 +6638,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         label = ipv4.payload.op === "query" ? "DNS Query" : ipv4.payload.address ? "DNS Answer" : "DNS NXDOMAIN";
       } else if (ipv4.payload.type === "ospf") {
         label = OSPF_SHORT_NAMES[ipv4.payload.packet];
+      } else if (ipv4.payload.type === "rip") {
+        label = ipv4.payload.command === "request" ? "RIP Request" : "RIP Response";
       } else if (ipv4.payload.type === "icmp") {
         label = ipv4.payload.icmpType === 8 ? "ICMP Echo" : ipv4.payload.icmpType === 11 ? "ICMP TTL Exceeded" : ipv4.payload.icmpType === 3 ? "ICMP Unreachable" : "ICMP Reply";
       } else {
@@ -6630,6 +6662,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     dot1x: "X",
     macsec: "K",
     ospf: "O",
+    rip: "R",
     bad: "\u2715"
   };
   function toneGlyph(tone) {
@@ -6649,6 +6682,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const ipv4 = frame.payload;
     if (ipv4.payload.type === "dhcp") return "#a78bfa";
     if (ipv4.payload.type === "ospf") return "#f472b6";
+    if (ipv4.payload.type === "rip") return "#c08457";
     if (ipv4.payload.type === "dns") return ipv4.payload.op === "response" && !ipv4.payload.address ? "#ef4444" : "#22d3ee";
     if (ipv4.payload.type === "tcp") {
       if (ipv4.payload.http) {
@@ -6715,6 +6749,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         lines.push([{ t: `dhcp ${inner.messageType}` }]);
       } else if (inner?.type === "ospf") {
         lines.push([{ t: `ospf ${inner.packet}` }]);
+      } else if (inner?.type === "rip") {
+        lines.push([{ t: `rip ${inner.command}` }]);
       }
     } else if (p.type === "bpdu") {
       lines.push([{ t: "BPDU" }]);
@@ -7950,6 +7986,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       const inner = p.payload;
       if (inner.type === "dhcp") return "No address yet \u2014 broadcasting a DHCP Discover to find a server";
       if (inner.type === "dns") return `Must resolve ${inner.name} before it can reach it \u2014 asking its nameserver ${p.dstIp}`;
+      if (inner.type === "rip") return `RIP starts on this interface (a network statement covers it) \u2014 multicasting a Request to ${p.dstIp} to ask the RIP routers on the segment for their routing tables`;
       if (inner.type === "ospf") return `OSPF starts on this interface (a network statement puts it in area ${inner.area}) \u2014 multicasting a Hello to ${p.dstIp} to find the other OSPF routers on the segment`;
       return `Already knows the next hop's MAC address \u2014 sending straight to ${p.dstIp}`;
     }
@@ -8115,6 +8152,9 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       ctx2.srcPort = 53;
       ctx2.dstPort = 53;
       ctx2.content = inner.name;
+    } else if (inner.type === "rip") {
+      ctx2.srcPort = 520;
+      ctx2.dstPort = 520;
     } else if (inner.type === "dhcp") {
       ctx2.srcPort = inner.messageType === "offer" || inner.messageType === "ack" ? 67 : 68;
       ctx2.dstPort = inner.messageType === "offer" || inner.messageType === "ack" ? 68 : 67;
@@ -8478,8 +8518,37 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     }
     return neighbours;
   }
+  function ripSendsOn(view, mine) {
+    const { iface, ripActive } = mine;
+    if (!iface.peer || !ripActive || iface.link?.shutdown) return false;
+    return !(view.device.config?.rip?.passiveInterfaces || []).includes(iface.name);
+  }
+  function ripListensOn(view, facing) {
+    if (!facing.iface.config?.ipv4Address || !facing.ripActive) return false;
+    return !(view.device.config?.rip?.passiveInterfaces || []).includes(facing.iface.name);
+  }
+  function ripSpeakers() {
+    return state.devices.filter((d) => d.type === "router" && !d.hidden && !d.poweredOff && d.config?.rip?.enabled);
+  }
+  function ripTopology() {
+    const ripRouters = ripSpeakers();
+    const views = /* @__PURE__ */ new Map();
+    for (const device of ripRouters) views.set(device.id, buildRipRouterView(device));
+    const viewFor = (device) => views.get(device.id);
+    const speaking = new Set(ripRouters.map((r) => r.id));
+    const neighbours = /* @__PURE__ */ new Map();
+    return {
+      routers: [...views.values()],
+      viewOf: (deviceId) => views.get(deviceId),
+      neighboursOn(view, mine) {
+        let list = neighbours.get(mine);
+        if (!list) neighbours.set(mine, list = ripNeighboursOn(view.device, mine, ripRouters, speaking, viewFor));
+        return list;
+      }
+    };
+  }
   function runRipConvergence() {
-    const ripRouters = state.devices.filter((d) => d.type === "router" && !d.hidden && !d.poweredOff && d.config?.rip?.enabled);
+    const ripRouters = ripSpeakers();
     if (ripRouters.length === 0) return { iterations: 0, routesExchanged: 0 };
     for (const router of ripRouters) router.config.rip.learnedRoutes = [];
     let totalExchanged = 0;
@@ -8511,16 +8580,12 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         const view = viewFor(router);
         const rip = router.config.rip;
         const advertisements = buildRipAdvertisements(view, rip.learnedRoutes || []);
-        const passiveInterfaces = rip.passiveInterfaces || [];
         for (const mine of view.ripIfaces) {
-          const { iface, ripActive } = mine;
-          if (!iface.peer || !ripActive || iface.link?.shutdown) continue;
-          if (passiveInterfaces.includes(iface.name)) continue;
+          if (!ripSendsOn(view, mine)) continue;
+          const iface = mine.iface;
           for (const { view: neighborView, facing } of neighboursOn(router, mine)) {
-            if (!facing.iface.config?.ipv4Address || !facing.ripActive) continue;
+            if (!ripListensOn(neighborView, facing)) continue;
             const neighborIface = facing.iface;
-            const neighborPassive = neighborView.device.config.rip.passiveInterfaces || [];
-            if (neighborPassive.includes(neighborIface.name)) continue;
             const result = applyRipUpdates(neighborView, neighborIface, advertisements, iface.name, iface.config.ipv4Address);
             if (result.changed) changed = true;
             totalExchanged += result.exchanged;
@@ -9673,6 +9738,10 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         logStep(device, "sim-learn", `${frameLabel(frame)} is OSPF, for the routers on this segment (${ipv4.dstIp}) \u2014 a host does not listen for it, ignored`);
         return outgoing;
       }
+      if (ipv4.payload.type === "rip") {
+        logStep(device, "sim-learn", `${frameLabel(frame)} is RIP, for the routers on this segment (${ipv4.dstIp}, UDP port 520) \u2014 a host does not listen for it, ignored`);
+        return outgoing;
+      }
       if (config.ipForward && ipv4.dstIp !== config.ipv4Address && frame.dstMac === normaliseMacAddress(config.macAddress || "") && frame.dstMac !== BROADCAST_MAC) {
         forwardIntercepted(device, config, frame, ipv4, fromDeviceId, outgoing, attackCtx);
         return outgoing;
@@ -10683,6 +10752,267 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     return lines;
   }
 
+  // src/handlers/rip.ts
+  var DEFAULT_ROUTE = "0.0.0.0/0";
+  var RIP_FARTHEST = 15;
+  var MODELS2 = /* @__PURE__ */ new WeakMap();
+  function buildModel() {
+    runRipConvergence();
+    const topology = ripTopology();
+    const expected = /* @__PURE__ */ new Map();
+    for (const view of topology.routers) {
+      const table = /* @__PURE__ */ new Map();
+      for (const route of view.device.config?.rip?.learnedRoutes || []) {
+        if (!table.has(route.network)) table.set(route.network, route.metric);
+      }
+      expected.set(view.device.id, table);
+    }
+    return { topology, expected };
+  }
+  function modelOf2(run2) {
+    let model = MODELS2.get(run2);
+    if (!model) MODELS2.set(run2, model = buildModel());
+    return model;
+  }
+  var plural2 = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
+  var networkText = (network) => network === DEFAULT_ROUTE ? "the default route" : network;
+  function namesOf2(networks) {
+    const shown = networks.slice(0, 4).map(networkText).join(", ");
+    return networks.length > 4 ? `${shown}, \u2026` : shown;
+  }
+  var addressOf = (iface) => iface.iface.config.ipv4Address || "";
+  var macOf2 = (iface) => normaliseMacAddress(iface.iface.config.macAddress || "");
+  function advertise(view, routes, out, only) {
+    const ad = { entries: [], splitHorizon: 0, tooFar: 0 };
+    if (!only) for (const connected of view.connectedAds) ad.entries.push({ network: connected.network, metric: connected.metric });
+    for (const route of Object.values(routes)) {
+      if (only && !only.has(route.network)) continue;
+      if (route.metric >= RIP_FARTHEST) {
+        ad.tooFar++;
+        continue;
+      }
+      if (route.iface === out.iface.name) {
+        ad.splitHorizon++;
+        continue;
+      }
+      ad.entries.push({ network: route.network, metric: route.metric + 1 });
+    }
+    if (!only && view.defaultAd) ad.entries.push({ network: view.defaultAd.network, metric: view.defaultAd.metric });
+    return ad;
+  }
+  function send2(out, dstMac, dstIp, body) {
+    return {
+      frame: createRipFrame(macOf2(out), dstMac, addressOf(out), dstIp, { type: "rip", ...body }, out.iface.config.vlanTag ?? null),
+      toDeviceId: out.iface.peerId
+    };
+  }
+  function convergedRoutes(view) {
+    const routes = {};
+    for (const route of view.device.config?.rip?.learnedRoutes || []) {
+      if (!routes[route.network]) {
+        routes[route.network] = { network: route.network, metric: route.metric, nextHop: route.nextHop, iface: route.interface || "" };
+      }
+    }
+    return routes;
+  }
+  function buildRipEvents(restart) {
+    const model = buildModel();
+    const routers = model.topology.routers;
+    if (routers.length === 0) {
+      return "No router is running RIP. In a router's terminal: configure terminal, router rip, network <subnet>.";
+    }
+    const starter = restart ? routers.find((view) => view.device === restart) : void 0;
+    if (restart && !starter) {
+      return restart.type === "router" ? `${restart.name} is not running RIP (or is powered off).` : `${restart.name} is not a router.`;
+    }
+    const run2 = { restart: starter ? starter.device.id : null, routers: {} };
+    for (const view of routers) {
+      run2.routers[view.device.id] = !starter || view === starter ? {} : convergedRoutes(view);
+    }
+    MODELS2.set(run2, model);
+    const events = [];
+    for (const view of starter ? [starter] : routers) {
+      for (const out of view.ripIfaces) {
+        if (!ripSendsOn(view, out) || !out.iface.link || linkDataBlockReason(out.iface.link)) continue;
+        events.push({
+          type: "frame_arrive",
+          frame: send2(out, RIP_GROUP_MAC, RIP_GROUP_IP, { command: "request", routes: [] }).frame,
+          deviceId: out.iface.peerId,
+          fromDeviceId: view.device.id,
+          linkId: out.iface.link.id
+        });
+      }
+    }
+    if (events.length === 0) {
+      const who = starter ? `${starter.device.name} has no` : "No RIP router has an";
+      return `${who} interface to send a Request from: each is passive, shut, on a cable that carries no data, or not covered by a network statement.`;
+    }
+    return { events, pendingArp: {}, ripRun: run2 };
+  }
+  function handleRipPacket(device, frame, ipv4, ingress) {
+    const p = ipv4.payload;
+    const run2 = state.simulation.ripRun;
+    if (!run2) return [];
+    const label = frameLabel(frame);
+    const { topology } = modelOf2(run2);
+    const me = topology.viewOf(device.id);
+    const routes = run2.routers[device.id];
+    if (!me || !routes) {
+      logStep(device, "sim-learn", `${label} from ${ipv4.srcIp}: ${device.name} is not running RIP, so nothing listens on UDP port ${RIP_PORT} \u2014 ignored`);
+      return [];
+    }
+    const arrived = me.ripIfaces.find((i) => i.iface.peerId === ingress.peerId && (i.iface.config.vlanTag ?? null) === (ingress.vlanTag ?? null));
+    if (!arrived || !addressOf(arrived)) {
+      logStep(device, "sim-learn", `${label} from ${ipv4.srcIp} arrived on an interface with no address \u2014 ignored`);
+      return [];
+    }
+    if (me.ripIfaces.some((i) => addressOf(i) === ipv4.srcIp)) {
+      logStep(device, "sim-learn", `${label} is this router's own message, come back round the segment \u2014 ignored`);
+      return [];
+    }
+    let sender, from;
+    for (const other of topology.routers) {
+      if (other === me) continue;
+      const match = other.ripIfaces.find((i) => addressOf(i) === ipv4.srcIp);
+      if (match) {
+        sender = other;
+        from = match;
+        break;
+      }
+    }
+    if (!sender || !from) {
+      logStep(device, "sim-drop", `${label} from ${ipv4.srcIp}: no RIP router has that address \u2014 ignored`);
+      return [];
+    }
+    const heard = topology.neighboursOn(sender, from);
+    const hears = heard.find((n) => n.view === me && n.facing === arrived) ?? heard.find((n) => n.view === me);
+    if (!hears) {
+      const why = arrived.network !== from.network ? `its source address ${ipv4.srcIp} is not in ${arrived.network}, the subnet of ${arrived.iface.name} \u2014 RIP takes a message only from a router on a directly connected network` : "the two interfaces are not on one layer-2 segment";
+      logStep(device, "sim-drop", `${label} from ${sender.device.name} on ${arrived.iface.name} ignored \u2014 ${why}`);
+      return [];
+    }
+    const facing = hears.facing;
+    if (!ripListensOn(me, facing)) {
+      const why = !facing.ripActive ? `RIP is not enabled on ${facing.iface.name}: no network statement covers its address ${addressOf(facing)}` : `${facing.iface.name} is a passive interface, so RIP neither sends nor listens there`;
+      logStep(device, "sim-drop", `${label} from ${sender.device.name} on ${facing.iface.name} ignored \u2014 ${why}`);
+      return [];
+    }
+    const ctx2 = { device, me, facing, routes, sender, frame, ipv4, p };
+    return p.command === "request" ? onRequest(ctx2) : onResponse(ctx2);
+  }
+  function onRequest(ctx2) {
+    const { device, me, facing, routes, sender, frame, ipv4 } = ctx2;
+    const ad = advertise(me, routes, facing, null);
+    if (ad.entries.length === 0) {
+      logStep(device, "sim-learn", `Request from ${sender.device.name} on ${facing.iface.name}: this router has no route to offer there \u2014 nothing to answer`);
+      return [];
+    }
+    const withheld = ad.splitHorizon ? `; ${plural2(ad.splitHorizon, "route")} learned on ${facing.iface.name} itself ${ad.splitHorizon === 1 ? "is" : "are"} left out (split horizon: a route is never advertised back the way it came)` : "";
+    logStep(device, "sim-rip", `Request from ${sender.device.name} (${ipv4.srcIp}) on ${facing.iface.name}: it asks for the whole routing table \u2014 answering it directly with ${plural2(ad.entries.length, "route")} (${namesOf2(ad.entries.map((e) => e.network))})${withheld}`);
+    return [send2(facing, frame.srcMac, ipv4.srcIp, { command: "response", routes: ad.entries })];
+  }
+  function onResponse(ctx2) {
+    const { device, me, facing, routes, sender, ipv4, p } = ctx2;
+    const changed = [];
+    const installed = [], improved = [];
+    let known = 0, connected = 0, ownDefault = false;
+    for (const ad of p.routes) {
+      if (ad.metric > RIP_FARTHEST) continue;
+      if (ad.network === DEFAULT_ROUTE && me.isEdge) {
+        ownDefault = true;
+        continue;
+      }
+      const existing = routes[ad.network];
+      if (existing) {
+        if (ad.metric >= existing.metric) {
+          known++;
+          continue;
+        }
+        improved.push(`${networkText(ad.network)} (metric ${existing.metric} \u2192 ${ad.metric})`);
+        existing.metric = ad.metric;
+        existing.nextHop = ipv4.srcIp;
+        existing.iface = facing.iface.name;
+        changed.push(existing);
+      } else if (me.connectedNets.has(ad.network)) {
+        connected++;
+      } else {
+        changed.push(routes[ad.network] = { network: ad.network, metric: ad.metric, nextHop: ipv4.srcIp, iface: facing.iface.name });
+        installed.push(`${networkText(ad.network)} (metric ${ad.metric})`);
+      }
+    }
+    const parts = [];
+    if (installed.length) parts.push(`installed ${installed.join(", ")} via ${ipv4.srcIp}`);
+    if (improved.length) parts.push(`a shorter path to ${improved.join(", ")} via ${ipv4.srcIp}`);
+    if (known) parts.push(`${plural2(known, "route")} already known at an equal or better metric`);
+    if (connected) parts.push(`${plural2(connected, "network")} directly connected here, so not learned`);
+    if (ownDefault) parts.push("the default route ignored \u2014 this router has its own way out to the internet");
+    const what = p.triggered ? "Triggered update" : "Response";
+    logStep(device, changed.length ? "sim-rip" : "sim-learn", `${what} from ${sender.device.name} on ${facing.iface.name} (${plural2(p.routes.length, "route")}): ${parts.join("; ") || "nothing in it"}${changed.length ? "" : " \u2014 the table is unchanged, so there is nothing to pass on"}`);
+    if (changed.length === 0) return [];
+    const only = new Set(changed.map((route) => route.network));
+    const out = [];
+    const sentOn = [], quiet = [];
+    for (const iface of me.ripIfaces) {
+      if (!ripSendsOn(me, iface)) continue;
+      const ad = advertise(me, routes, iface, only);
+      if (ad.entries.length === 0) {
+        quiet.push(`nothing out ${iface.iface.name} \u2014 ${ad.splitHorizon ? `${ad.splitHorizon === 1 && only.size === 1 ? "the route was" : "every changed route was"} learned there (split horizon)` : `a route ${RIP_FARTHEST} hops away is the furthest RIP reaches, so it is not passed on`}`);
+        continue;
+      }
+      sentOn.push(iface.iface.name);
+      out.push(send2(iface, RIP_GROUP_MAC, RIP_GROUP_IP, { command: "response", routes: ad.entries, triggered: true }));
+    }
+    if (out.length) {
+      logStep(device, "sim-forward", `The table changed, so ${device.name} tells its neighbours at once (a triggered update, to ${RIP_GROUP_IP}): ${plural2(only.size, "changed route")} out ${sentOn.join(", ")}, each one hop further${quiet.map((q) => `; ${q}`).join("")}`);
+    } else {
+      logStep(device, "sim-learn", `The table changed, but ${device.name} has nobody to tell: ${quiet.join("; ") || "no interface sends RIP"}`);
+    }
+    return out;
+  }
+  function ripExchangeOutcome() {
+    const run2 = state.simulation.ripRun;
+    if (!run2) return null;
+    const model = modelOf2(run2);
+    const problems = [];
+    let learned = 0, expected = 0;
+    for (const view of model.topology.routers) {
+      const want = model.expected.get(view.device.id) ?? /* @__PURE__ */ new Map();
+      const got = run2.routers[view.device.id] ?? {};
+      const missing2 = [], longer = [], odd = [];
+      for (const [network, metric] of want) {
+        expected++;
+        const have = got[network];
+        if (!have) missing2.push(network);
+        else if (have.metric > metric) longer.push(`${networkText(network)} at metric ${have.metric} (the best path is ${metric})`);
+        else if (have.metric < metric) odd.push(`${networkText(network)} at metric ${have.metric} (computed: ${metric})`);
+        else learned++;
+      }
+      for (const network of Object.keys(got)) {
+        if (!want.has(network)) odd.push(`${networkText(network)}, which the computed table does not hold`);
+      }
+      const name = view.device.name;
+      if (missing2.length) {
+        const blocked = view.ripIfaces.map((i) => i.iface.link ? linkDataBlockReason(i.iface.link) : null).find((reason) => !!reason);
+        problems.push(`${name}: never learned ${plural2(missing2.length, "route")} it should (${namesOf2(missing2)})${blocked ? `. ${blocked}` : ""}`);
+      }
+      if (longer.length) problems.push(`${name}: holds ${longer.slice(0, 4).join(", ")}${longer.length > 4 ? ", \u2026" : ""} \u2014 the update carrying the shorter path never arrived`);
+      if (odd.length) problems.push(`${name}: learned ${odd.slice(0, 4).join(", ")}${odd.length > 4 ? ", \u2026" : ""}`);
+    }
+    return { ok: problems.length === 0, routers: model.topology.routers.length, learned, expected, problems };
+  }
+  function ripOutcomeLines(outcome) {
+    const lines = [];
+    if (outcome.ok) {
+      lines.push(outcome.expected === 0 ? `RIP: ${plural2(outcome.routers, "router")} asked for routes, and none had anything to learn \u2014 no two RIP routers exchange routes here.` : `RIP converged: ${plural2(outcome.routers, "router")}, ${plural2(outcome.learned, "route")} learned \u2014 every routing table matches the one computed from the configuration.`);
+    } else {
+      lines.push(`RIP exchange incomplete: ${plural2(outcome.routers, "router")}, ${outcome.learned} of ${plural2(outcome.expected, "route")} learned.`);
+      for (const problem of outcome.problems.slice(0, 8)) lines.push(`  ${problem}`);
+      if (outcome.problems.length > 8) lines.push(`  \u2026 and ${outcome.problems.length - 8} more`);
+      lines.push("  The routing table is computed from the configuration, not from these packets, so `show ip route` still lists the RIP routes: find what stopped the packets (the Sim Log names each drop).");
+    }
+    return lines;
+  }
+
   // src/handlers/router.ts
   function internetFacingIface(router, internetId) {
     const ifaces = router.config?.interfaces || [];
@@ -10805,6 +11135,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         return outgoing;
       }
       if (ipv4.payload.type === "ospf") return handleOspfPacket(device, frame, ipv4, ingressIface);
+      if (ipv4.payload.type === "rip") return handleRipPacket(device, frame, ipv4, ingressIface);
       if (ipv4.dstIp === "255.255.255.255" && ipv4.payload.type === "dhcp") {
         return handleRouterDhcp(device, ingressIface, fromDeviceId, ipv4.payload, ipv4);
       }
@@ -11079,6 +11410,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         return "a spanning-tree run";
       case "ospf":
         return "an OSPF exchange";
+      case "rip":
+        return "a RIP exchange";
       case "attack":
         return "an attack run";
     }
@@ -11168,6 +11501,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     sim.dot1xFailure = null;
     sim.wifiFailure = null;
     sim.ospfRun = setup.ospfRun ?? null;
+    sim.ripRun = setup.ripRun ?? null;
     sim.stormDetected = false;
     sim.diagnosis = [];
     sim.arpDrops = {};
@@ -11205,6 +11539,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         return "Spanning tree: advertising BPDUs from the root bridge...";
       case "ospf":
         return sim.ospfRun?.restart ? `OSPF: ${getDevice(sim.ospfRun.restart)?.name ?? "the router"} restarts and multicasts a Hello on each OSPF interface...` : "OSPF: every router multicasts a Hello on each OSPF interface to find its neighbours...";
+      case "rip":
+        return sim.ripRun?.restart ? `RIP: ${getDevice(sim.ripRun.restart)?.name ?? "the router"} restarts and asks its neighbours for their routing tables...` : "RIP: every router multicasts a Request on each RIP interface, asking its neighbours for their routing tables...";
       case "attack":
         return "Red Team: launching attacks...";
       case "ping":
@@ -11230,6 +11566,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         return !sim.stormDetected;
       case "ospf":
         return !sim.stormDetected && (ospfExchangeOutcome()?.ok ?? false);
+      case "rip":
+        return !sim.stormDetected && (ripExchangeOutcome()?.ok ?? false);
       case "attack":
         return sim.scanOpen.length > 0 || sim.sweepLive.length > 0 || sim.arpPoisoned.length > 0;
       case "ping":
@@ -11503,6 +11841,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       if (inner.type === "dhcp") return opt.silentDhcp;
       if (inner.type === "dns") return opt.silentDns;
       if (inner.type === "ospf") return opt.silentOspf;
+      if (inner.type === "rip") return opt.silentRip;
     }
     return false;
   }
@@ -11695,7 +12034,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     return true;
   }
   function runsInRounds(mode) {
-    return mode === "ospf";
+    return mode === "ospf" || mode === "rip";
   }
   function settleStep() {
     const sim = state.simulation;
@@ -11794,6 +12133,10 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       case "ospf":
         verb = "ospf";
         mark = ospfExchangeOutcome()?.ok ? " \u2713" : " \u2717";
+        break;
+      case "rip":
+        verb = "rip";
+        mark = ripExchangeOutcome()?.ok ? " \u2713" : " \u2717";
         break;
       case "attack":
         verb = "scan";
@@ -11973,6 +12316,16 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         if (!outcome.ok) sim.diagnosis.push(...outcome.problems);
         if (!sim.headless) {
           const lines = ospfOutcomeLines(outcome);
+          out(outcome.ok ? "" : "error", lines.join("\n"));
+          dom.modeLabel.textContent = lines[0];
+        }
+      }
+    } else if (sim.mode === "rip") {
+      const outcome = ripExchangeOutcome();
+      if (outcome) {
+        if (!outcome.ok) sim.diagnosis.push(...outcome.problems);
+        if (!sim.headless) {
+          const lines = ripOutcomeLines(outcome);
           out(outcome.ok ? "" : "error", lines.join("\n"));
           dom.modeLabel.textContent = lines[0];
         }
@@ -14346,9 +14699,9 @@ No RIP routes.`;
     return networkOf(parsed.address, parsed.prefixLength);
   }
   var BAD_ROUTE_NETWORK = (text) => `Invalid network: ${text || "(none)"}. Use CIDR notation (e.g. 10.0.0.0/24).`;
-  function addStaticRoute(router, networkText, nextHopText) {
+  function addStaticRoute(router, networkText2, nextHopText) {
     if (router.type !== "router") return { ok: false, error: `${router.name} is not a router \u2014 only a router has static routes.`, warnings: [] };
-    const networkToken = String(networkText ?? "").trim();
+    const networkToken = String(networkText2 ?? "").trim();
     const nextHop = String(nextHopText ?? "").trim();
     const network = canonicalRouteNetwork(networkToken);
     if (!network) return { ok: false, error: BAD_ROUTE_NETWORK(networkToken), warnings: [] };
@@ -14365,9 +14718,9 @@ No RIP routes.`;
     sync().render();
     return { ok: true, message: `Static route added: ${network} via ${nextHop}`, warnings: [] };
   }
-  function removeStaticRoute(router, networkText, nextHopText) {
+  function removeStaticRoute(router, networkText2, nextHopText) {
     if (router.type !== "router") return { ok: false, error: `${router.name} is not a router \u2014 only a router has static routes.`, warnings: [] };
-    const networkToken = String(networkText ?? "").trim();
+    const networkToken = String(networkText2 ?? "").trim();
     const nextHop = String(nextHopText ?? "").trim() || null;
     const network = canonicalRouteNetwork(networkToken);
     if (!network) return { ok: false, error: BAD_ROUTE_NETWORK(networkToken), warnings: [] };
@@ -15655,6 +16008,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     "dns",
     "dhcp",
     "ospf",
+    "rip",
     "stp",
     "bpdu",
     "wlan",
@@ -15674,6 +16028,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     { label: "DNS", token: "dns" },
     { label: "DHCP", token: "dhcp" },
     { label: "OSPF", token: "ospf" },
+    { label: "RIP", token: "rip" },
     { label: "STP", token: "stp" },
     { label: "802.1X", token: "dot1x" },
     { label: "802.11", token: "wlan" },
@@ -15719,8 +16074,10 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
         return p.type === "ipv4" && p.payload.type === "dhcp";
       case "ospf":
         return p.type === "ipv4" && p.payload.type === "ospf";
+      case "rip":
+        return p.type === "ipv4" && p.payload.type === "rip";
       case "udp":
-        return p.type === "ipv4" && (p.payload.type === "dns" || p.payload.type === "dhcp");
+        return p.type === "ipv4" && (p.payload.type === "dns" || p.payload.type === "dhcp" || p.payload.type === "rip");
       default:
         return false;
     }
@@ -16360,6 +16717,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     dom.optSilentWifi.checked = state.options.silentWifi;
     dom.optSilentStp.checked = state.options.silentStp;
     dom.optSilentOspf.checked = state.options.silentOspf;
+    dom.optSilentRip.checked = state.options.silentRip;
     dom.optInstantDns.checked = state.options.instantDns;
     dom.optAutosave.checked = state.options.autosave;
     dom.optLevel.value = state.level;
@@ -17337,6 +17695,15 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       } else if (inner.type === "dns") {
         rows.push(["DNS", inner.op], ["Transaction id", String(inner.id)], ["Name", inner.name]);
         if (inner.op === "response") rows.push(["Answer", inner.address || "NXDOMAIN"]);
+      } else if (inner.type === "rip") {
+        rows.push(
+          ["Source port", `${RIP_PORT} (RIP)`],
+          ["Destination port", `${RIP_PORT} (RIP)`],
+          ["RIP command", inner.command === "request" ? "1 (Request)" : `2 (Response)${inner.triggered ? " \u2014 a triggered update: only the routes that changed" : ""}`],
+          ["RIP version", "2"]
+        );
+        if (inner.command === "request") rows.push(["Asks for", "the whole routing table"]);
+        inner.routes.forEach((entry, n) => rows.push([`Route ${n + 1}`, ripEntryText(entry)]));
       } else if (inner.type === "ospf") {
         const types = { hello: "1 (Hello)", dbd: "2 (Database Description)", lsr: "3 (Link State Request)", lsu: "4 (Link State Update)", lsack: "5 (Link State Acknowledgement)" };
         const listed = (headers) => (headers ?? []).map((h) => `${ospfLsaText(h)}, seq ${ospfSeqText(h.seq)}`).join("; ") || "none";
@@ -18103,7 +18470,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
         { id: "optSilentDns", title: "Silent DNS", body: "Skip the query/response animation; names resolve instantly before the ping or connection." },
         { id: "optSilentWifi", title: "Silent WiFi association", body: "Skip the 802.11 probe / auth / association (and WPA2) frames when a laptop joins an access point." },
         { id: "optSilentStp", title: "Silent spanning tree", body: "Skip the BPDU frames when the spanning tree advertises. The tree still converges and blocks loops \u2014 only the control-plane animation is hidden." },
-        { id: "optSilentOspf", title: "Silent OSPF", body: "Skip the OSPF packets \u2014 Hello, Database Description, Link State Request, Update and Acknowledgement \u2014 when the routers form their adjacencies (the console's ospf command, or clear ip ospf process in a router's terminal). The routes are the same either way: they are computed from the configuration. The learner level sets this switch when it changes \u2014 on at Basic, where routes simply appear, and off from Intermediate up, where the exchange is there to be watched \u2014 and it can be flipped by hand at any level." }
+        { id: "optSilentOspf", title: "Silent OSPF", body: "Skip the OSPF packets \u2014 Hello, Database Description, Link State Request, Update and Acknowledgement \u2014 when the routers form their adjacencies (the console's ospf command, or clear ip ospf process in a router's terminal). The routes are the same either way: they are computed from the configuration. The learner level sets this switch when it changes \u2014 on at Basic, where routes simply appear, and off from Intermediate up, where the exchange is there to be watched \u2014 and it can be flipped by hand at any level." },
+        { id: "optSilentRip", title: "Silent RIP", body: "Skip the RIP packets \u2014 the Request a router sends when it starts, the Responses that answer it, and the triggered updates that carry each change one hop further (the console's rip command). The routes are the same either way: they are computed from the configuration. Like Silent OSPF, the learner level sets this switch when it changes \u2014 on at Basic, off from Intermediate up \u2014 and it can be flipped by hand at any level." }
       ]
     },
     {
@@ -19620,6 +19988,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     { param: "silentwifi", key: "silentWifi", def: false },
     { param: "silentstp", key: "silentStp", def: false },
     { param: "silentospf", key: "silentOspf", def: false, byLevel: true },
+    { param: "silentrip", key: "silentRip", def: false, byLevel: true },
     { param: "instantdns", key: "instantDns", def: true },
     // Parsed, never emitted: `?autosave=0` makes a page that neither restores
     // nor saves (a lab bookmark), but a shared link must not carry the sender's
@@ -19977,7 +20346,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   function setLearnerLevel(change) {
     if (change.level && change.level !== state.level) {
       state.level = change.level;
-      state.options.silentOspf = routingPacketsSilentAt(change.level);
+      state.options.silentOspf = state.options.silentRip = routingPacketsSilentAt(change.level);
     }
     if (change.securityTrack !== void 0) state.options.securityTrack = change.securityTrack;
     applyLevel();
@@ -20680,6 +21049,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     bindOptionToggle(dom.optSilentWifi, "silentWifi");
     bindOptionToggle(dom.optSilentStp, "silentStp");
     bindOptionToggle(dom.optSilentOspf, "silentOspf");
+    bindOptionToggle(dom.optSilentRip, "silentRip");
     bindOptionToggle(dom.optInstantDns, "instantDns");
     dom.optLevel.addEventListener("change", () => {
       if (isNetworkLevel(dom.optLevel.value)) setLearnerLevel({ level: dom.optLevel.value });
@@ -21738,6 +22108,22 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     const hidden = state.options.silentOspf ? " Silent OSPF is on, so the packets are not shown \u2014 turn it off in Settings to watch them." : "";
     return ok(`${restart ? `OSPF restart of ${restart.name}` : "OSPF exchange"} started.${hidden}`);
   }
+  function cmdRip(args) {
+    if (args.length > 1) return err("Usage: rip (every router starts with an empty table) | rip <router> (that router restarts)");
+    let restart;
+    if (args.length === 1) {
+      const router = resolveDevice(args[0]);
+      if (typeof router === "string") return err(router);
+      restart = router;
+    }
+    const busy = animatedRunBlockReason();
+    if (busy) return err(busy);
+    const setup = buildRipEvents(restart);
+    if (typeof setup === "string") return err(setup);
+    startSimulation(setup, restart?.id ?? "", "", "rip");
+    const hidden = state.options.silentRip ? " Silent RIP is on, so the packets are not shown \u2014 turn it off in Settings to watch them." : "";
+    return ok(`${restart ? `RIP restart of ${restart.name}` : "RIP exchange"} started.${hidden}`);
+  }
   var RUN_TRACE = { trace: true };
   function runOutput(r, line, flow) {
     if (r.success) return { ok: true, data: r, output: [line] };
@@ -21777,6 +22163,21 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       const outcome = ospfExchangeOutcome();
       const lines = r.storm ? [STORM_DIAGNOSIS] : outcome ? ospfOutcomeLines(outcome) : ["ospf: no result"];
       lines[0] = `ospf: ${lines[0].replace(/^OSPF:? ?/, "")} (${r.steps} steps)`;
+      return { ok: r.success, data: r, output: lines };
+    }
+    if (mode === "rip") {
+      let restart;
+      if (args[1]) {
+        const router = resolveDevice(args[1]);
+        if (typeof router === "string") return err(router);
+        restart = router;
+      }
+      const setup = buildRipEvents(restart);
+      if (typeof setup === "string") return err(setup);
+      const r = runSimulationHeadless(setup, restart?.id ?? setup.events[0]?.fromDeviceId ?? "", "", "rip", null, purpose, RUN_TRACE);
+      const outcome = ripExchangeOutcome();
+      const lines = r.storm ? [STORM_DIAGNOSIS] : outcome ? ripOutcomeLines(outcome) : ["rip: no result"];
+      lines[0] = `rip: ${lines[0].replace(/^RIP:? ?/, "")} (${r.steps} steps)`;
       return { ok: r.success, data: r, output: lines };
     }
     if (mode === "dot1x") {
@@ -22210,6 +22611,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     rulelang: cmdRuleLang,
     stp: cmdStp,
     ospf: cmdOspf,
+    rip: cmdRip,
     mirror: cmdMirror,
     web: cmdWeb,
     idsrule: cmdIdsRule,
@@ -22285,6 +22687,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     role: "role <router> border|internal (set the router's placement archetype \u2014 border faces the outside)",
     rulelang: "rulelang <firewall|router> iptables|nftables (which language its view / add-rule form / export speak; both shells always parse either)",
     ospf: "ospf (animate the OSPF packets: every router starts cold \u2014 Hellos, database exchange, link-state updates) | ospf <router> (that router restarts; the rest stay converged). Configure OSPF in the router's shell: cli <router> router ospf",
+    rip: "rip (animate the RIP packets: every router starts with an empty table \u2014 Requests, Responses, triggered updates) | rip <router> (that router restarts; the rest stay converged). Configure RIP in the router's shell: cli <router> router rip",
     stp: "stp (animate the BPDU exchange) | stp <switch> on|off | stp <switch> priority <n> (default on for managed switches)",
     mirror: "mirror <switch> <dst-port> [src-port\u2026] | mirror <switch> off (SPAN: copy traffic to a monitor port for an IDS)",
     web: "web <server> on|off [title] (enable/disable the server's HTTP service)",
@@ -22297,7 +22700,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     connect: "connect <src> <dst> <port> (animated TCP handshake)",
     http: "http <src> <host>[:port][/path] [path] (animated HTTP GET over the TCP handshake)",
     associate: "associate <laptop> (animate the 802.11 join: probe/auth/assoc + WPA2 if secured)",
-    run: "run ping <src> <dst> | run connect <src> <dst> <port> | run http <src> <host> | run resolve <src> <name> | run dhcp <host> | run associate <laptop> | run dot1x <host> | run stp | run ospf [router] (headless, returns result)",
+    run: "run ping <src> <dst> | run connect <src> <dst> <port> | run http <src> <host> | run resolve <src> <name> | run dhcp <host> | run associate <laptop> | run dot1x <host> | run stp | run ospf [router] | run rip [router] (headless, returns result)",
     traceroute: "traceroute <src> <dst> (hop-by-hop via TTL)",
     play: "resume",
     pause: "pause",
@@ -23128,6 +23531,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     if (urlSettings.level) {
       state.level = urlSettings.level;
       if (urlSettings.options.silentOspf === void 0) state.options.silentOspf = routingPacketsSilentAt(urlSettings.level);
+      if (urlSettings.options.silentRip === void 0) state.options.silentRip = routingPacketsSilentAt(urlSettings.level);
     }
     resizeCanvas();
     setInspectorWidth(state.inspectorWidth);

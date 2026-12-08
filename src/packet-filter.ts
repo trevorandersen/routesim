@@ -37,7 +37,7 @@ export interface FilterRow {
 // management + WPA2 handshake frames.
 export const PROTOCOL_TOKENS = [
   "arp", "ip", "ipv4", "icmp", "tcp", "http", "udp", "dns", "dhcp",
-  "ospf", "stp", "bpdu", "wlan", "dot11", "dot1x", "eapol", "eap", "radius", "macsec",
+  "ospf", "rip", "stp", "bpdu", "wlan", "dot11", "dot1x", "eapol", "eap", "radius", "macsec",
 ] as const;
 
 const PROTOCOL_SET = new Set<string>(PROTOCOL_TOKENS);
@@ -52,6 +52,7 @@ export const PROTOCOL_CHIPS: { label: string; token: string }[] = [
   { label: "DNS", token: "dns" },
   { label: "DHCP", token: "dhcp" },
   { label: "OSPF", token: "ospf" },
+  { label: "RIP", token: "rip" },
   { label: "STP", token: "stp" },
   { label: "802.1X", token: "dot1x" },
   { label: "802.11", token: "wlan" },
@@ -89,7 +90,8 @@ export function frameMatchesToken(row: FilterRow, token: string): boolean {
     case "dns": return p.type === "ipv4" && p.payload.type === "dns";
     case "dhcp": return p.type === "ipv4" && p.payload.type === "dhcp";
     case "ospf": return p.type === "ipv4" && p.payload.type === "ospf";
-    case "udp": return p.type === "ipv4" && (p.payload.type === "dns" || p.payload.type === "dhcp");
+    case "rip": return p.type === "ipv4" && p.payload.type === "rip";
+    case "udp": return p.type === "ipv4" && (p.payload.type === "dns" || p.payload.type === "dhcp" || p.payload.type === "rip");
     default: return false;
   }
 }

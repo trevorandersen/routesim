@@ -86,6 +86,7 @@ function initialiseApp(): void {
     state.level = urlSettings.level;
     // The level's default for the routing-protocol packets, unless the link says otherwise.
     if (urlSettings.options.silentOspf === undefined) state.options.silentOspf = routingPacketsSilentAt(urlSettings.level);
+    if (urlSettings.options.silentRip === undefined) state.options.silentRip = routingPacketsSilentAt(urlSettings.level);
   }
 
   resizeCanvas();

@@ -2,7 +2,7 @@ import type { Device, Link, DeviceType, EthernetFrame, CaptureEntry, ExplainLine
 import { state, sync, pushUndo, captureUndoOnFocus, captureUndoOnFocusWithin, linksChanged } from "./state";
 import { DEVICE_SPECS, isHost, offersTerminal, defaultPortCount } from "./device-registry";
 import { dom } from "./dom";
-import { dhcpXidText, ospfLsaText, ospfLsaDetail, ospfSeqText, ospfDbdFlags } from "./frame";
+import { dhcpXidText, ospfLsaText, ospfLsaDetail, ospfSeqText, ospfDbdFlags, ripEntryText, RIP_PORT } from "./frame";
 import { explainCapture, explanationSummary } from "./explain";
 import { escapeHtml, isValidIpv4, intToIpv4, isValidMac, normaliseMacAddress, randomMac, parseIpv4Token, prefixOf, networkOf, normaliseSsid, normaliseWifiPassword, mutationText, clampFirewallPortCount, FIREWALL_PORT_RANGE } from "./utils";
 import { ensureConfig, normaliseVlans, normaliseDnsRecords, normaliseDhcpLeases, normaliseRadiusUsers } from "./normalise";
@@ -39,6 +39,7 @@ export function syncOptionControls(): void {
   dom.optSilentWifi.checked = state.options.silentWifi;
   dom.optSilentStp.checked = state.options.silentStp;
   dom.optSilentOspf.checked = state.options.silentOspf;
+  dom.optSilentRip.checked = state.options.silentRip;
   dom.optInstantDns.checked = state.options.instantDns;
   dom.optAutosave.checked = state.options.autosave;
   dom.optLevel.value = state.level;
@@ -1158,6 +1159,12 @@ export function renderFramePanel(frame: EthernetFrame): void {
     } else if (inner.type === "dns") {
       rows.push(["DNS", inner.op], ["Transaction id", String(inner.id)], ["Name", inner.name]);
       if (inner.op === "response") rows.push(["Answer", inner.address || "NXDOMAIN"]);
+    } else if (inner.type === "rip") {
+      rows.push(["Source port", `${RIP_PORT} (RIP)`], ["Destination port", `${RIP_PORT} (RIP)`],
+        ["RIP command", inner.command === "request" ? "1 (Request)" : `2 (Response)${inner.triggered ? " — a triggered update: only the routes that changed" : ""}`],
+        ["RIP version", "2"]);
+      if (inner.command === "request") rows.push(["Asks for", "the whole routing table"]);
+      inner.routes.forEach((entry, n) => rows.push([`Route ${n + 1}`, ripEntryText(entry)]));
     } else if (inner.type === "ospf") {
       const types: Record<string, string> = { hello: "1 (Hello)", dbd: "2 (Database Description)", lsr: "3 (Link State Request)", lsu: "4 (Link State Update)", lsack: "5 (Link State Acknowledgement)" };
       const listed = (headers: typeof inner.headers) => (headers ?? []).map(h => `${ospfLsaText(h)}, seq ${ospfSeqText(h.seq)}`).join("; ") || "none";

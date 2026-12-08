@@ -14,7 +14,7 @@ import { l2Reachable, getVlanForDevice, buildPingEvents, type PingSetup } from "
 import { buildScanEvents } from "../src/security/offensive/attacks";
 import { runConsoleScript } from "../src/commands";
 import { isTrunkLink } from "../src/canvas";
-import { processAtSwitch, processAtRouter, processAtServer, processAtInternet, buildRoutingTable, routingLookup, runRipConvergence, runOspfConvergence, runStpConvergence, evaluateFirewall, connectionState, runSimulationHeadless, buildOspfEvents, ospfExchangeOutcome } from "../src/engine";
+import { processAtSwitch, processAtRouter, processAtServer, processAtInternet, buildRoutingTable, routingLookup, runRipConvergence, runOspfConvergence, runStpConvergence, evaluateFirewall, connectionState, runSimulationHeadless, buildOspfEvents, ospfExchangeOutcome, buildRipEvents, ripExchangeOutcome } from "../src/engine";
 import { createArpRequest, createArpReply, createIcmpEchoRequest, createIcmpEchoReply, createTcpSegment, createDnsResponse, createDhcpDiscover, packetColumns, BROADCAST_MAC } from "../src/frame";
 import { runIdsRules } from "../src/snort";
 import { deriveMac } from "../src/utils";
@@ -835,6 +835,34 @@ describe("bench: RIP convergence", () => {
     }, { budget: 5000, warmup: 5, minTime: 3000 }));
     expect(results[results.length - 1].passed).toBe(true);
   });
+
+  // The animated RIP exchange, drained headless: every router cold, Request →
+  // Responses → triggered updates until quiet. Per run, like the OSPF one.
+  it("the RIP packet exchange reaches the converged tables on the same fixture", () => {
+    const topo = ripStress(15);
+    state.devices = topo.devices as any;
+    state.links = topo.links as any;
+    const setup = buildRipEvents();
+    if (typeof setup === "string") throw new Error(setup);
+    runSimulationHeadless(setup, "", "", "rip");
+    const outcome = ripExchangeOutcome()!;
+    expect(outcome).toMatchObject({ ok: true, routers: 15 });
+    expect(outcome.learned).toBe(outcome.expected);
+    expect(outcome.expected).toBeGreaterThan(15 * 40);
+  });
+
+  for (const [n, budget] of [[5, 4000], [15, 20000]] as const) {
+    it(`RIP packet exchange (headless) — ${n} routers`, () => {
+      const topo = ripStress(n);
+      state.devices = topo.devices as any;
+      state.links = topo.links as any;
+      results.push(bench(`RIP packet exchange (headless) — ${n} routers`, () => {
+        const setup = buildRipEvents();
+        if (typeof setup !== "string") runSimulationHeadless(setup, "", "", "rip");
+      }, { budget, warmup: 5, minTime: 1000 }));
+      expect(results[results.length - 1].passed).toBe(true);
+    });
+  }
 
   it("prints results", () => {
     if (results.length) printResults(results);

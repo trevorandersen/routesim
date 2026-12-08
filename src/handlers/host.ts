@@ -81,6 +81,10 @@ export function processAtComputer(device: Device, frame: EthernetFrame, fromDevi
       logStep(device, "sim-learn", `${frameLabel(frame)} is OSPF, for the routers on this segment (${ipv4.dstIp}) — a host does not listen for it, ignored`);
       return outgoing;
     }
+    if (ipv4.payload.type === "rip") {
+      logStep(device, "sim-learn", `${frameLabel(frame)} is RIP, for the routers on this segment (${ipv4.dstIp}, UDP port 520) — a host does not listen for it, ignored`);
+      return outgoing;
+    }
 
     // IP forwarding (net.ipv4.ip_forward): a frame unicast to OUR MAC but bound
     // for another IP was handed to us — the signature of an arpspoof victim

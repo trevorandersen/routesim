@@ -27,8 +27,8 @@ built before any device has processed anything, so no log line covers them.
 `originReason(frame, waiting)` says what the origin was doing, in the voice of
 a log line — "No ARP entry for 10.0.1.1, so it must learn that MAC address
 before it can send its ICMP Echo (ping) — broadcasting an ARP request"; for an
-OSPF Hello, that OSPF starts on the interface and is looking for the other
-routers on the segment — and
+OSPF Hello or a RIP Request, that the protocol starts on the interface and is
+looking for (or asking) the other routers on the segment — and
 `startSimulation` attaches it to the seeded first leg.
 
 **Headless runs.** An ordinary headless run (a scenario check, a traceroute probe, first boot) keeps no rows, and none of this runs on its hot path. A run that asks for it — `runSimulationHeadless(…, { trace: true })`, which every console `run` does — keeps the same rows in `sim.trace` (returned as `SimResult.trace`): the origin's first frames are given rows up front (they reach the first hop with no transit), and each delivered frame adds one, tagged exactly as an animated capture is. The trace belongs to the latest run — any later run clears it — and is never shown in the packet list.

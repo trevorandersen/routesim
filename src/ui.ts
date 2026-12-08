@@ -107,7 +107,7 @@ export function setLearnerLevel(change: { level?: NetworkLevel; securityTrack?: 
     state.level = change.level;
     // The level also decides whether routing-protocol packets are shown — a
     // default, set when the level changes and free to be flipped afterwards.
-    state.options.silentOspf = routingPacketsSilentAt(change.level);
+    state.options.silentOspf = state.options.silentRip = routingPacketsSilentAt(change.level);
   }
   if (change.securityTrack !== undefined) state.options.securityTrack = change.securityTrack;
   applyLevel();
@@ -915,6 +915,7 @@ export function setupUI(): void {
   bindOptionToggle(dom.optSilentWifi, "silentWifi");
   bindOptionToggle(dom.optSilentStp, "silentStp");
   bindOptionToggle(dom.optSilentOspf, "silentOspf");
+  bindOptionToggle(dom.optSilentRip, "silentRip");
   bindOptionToggle(dom.optInstantDns, "instantDns");
   dom.optLevel.addEventListener("change", () => { if (isNetworkLevel(dom.optLevel.value)) setLearnerLevel({ level: dom.optLevel.value }); });
   dom.optSecurity.addEventListener("change", () => setLearnerLevel({ securityTrack: dom.optSecurity.checked }));

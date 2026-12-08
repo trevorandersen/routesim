@@ -1,4 +1,4 @@
-import type { EthernetFrame, ArpPayload, Ipv4Payload, IcmpPayload, IcmpOriginal, DhcpPayload, TcpPayload, TcpFlags, HttpInfo, DnsPayload, Dot11Payload, Dot11Subtype, Dot1xPayload, Dot1xSubtype, BpduPayload, OspfPayload, OspfLsaHeader, OspfLsa } from "./types";
+import type { EthernetFrame, ArpPayload, Ipv4Payload, IcmpPayload, IcmpOriginal, DhcpPayload, TcpPayload, TcpFlags, HttpInfo, DnsPayload, Dot11Payload, Dot11Subtype, Dot1xPayload, Dot1xSubtype, BpduPayload, OspfPayload, OspfLsaHeader, OspfLsa, RipPayload, RipEntry } from "./types";
 import { intToIpv4 } from "./utils";
 
 let frameCounter = 0;
@@ -294,6 +294,32 @@ export function createOspfFrame(srcMac: string, dstMac: string, srcIp: string, d
   return { id: nextFrameId(), srcMac, dstMac, etherType: 0x0800, vlanTag, payload: ipv4 };
 }
 
+// ── RIP (UDP port 520) ───────────────────────────────────────────────────────
+
+/** The RIPv2 routers' group: every RIP router on the segment listens here. */
+export const RIP_GROUP_IP = "224.0.0.9";
+export const RIP_GROUP_MAC = "01:00:5E:00:00:09";
+export const RIP_PORT = 520;
+
+// A RIP message rides UDP (port 520 both ways) with TTL 1: it is never routed —
+// a router only ever speaks RIP to the routers on its own segment.
+export function createRipFrame(srcMac: string, dstMac: string, srcIp: string, dstIp: string, rip: RipPayload, vlanTag: number | null = null): EthernetFrame {
+  const ipv4: Ipv4Payload = { type: "ipv4", srcIp, dstIp, ttl: 1, protocol: 17, payload: rip };
+  return { id: nextFrameId(), srcMac, dstMac, etherType: 0x0800, vlanTag, payload: ipv4 };
+}
+
+/** One route entry in words — `10.0.2.0/24 metric 2`. Shared by the packet list, the inspector and the log. */
+export function ripEntryText(entry: RipEntry): string {
+  return `${entry.network === "0.0.0.0/0" ? "default (0.0.0.0/0)" : entry.network} metric ${entry.metric}`;
+}
+
+function ripInfo(p: RipPayload): string {
+  if (p.command === "request") return "Request  whole routing table";
+  const shown = p.routes.slice(0, 3).map(ripEntryText).join(", ");
+  const count = `${p.routes.length} ${p.routes.length === 1 ? "route" : "routes"}`;
+  return `Response${p.triggered ? " (triggered update)" : ""}  ${count}: ${shown}${p.routes.length > 3 ? ", …" : ""}`;
+}
+
 const OSPF_PACKET_NAMES: Record<OspfPayload["packet"], string> = {
   hello: "Hello", dbd: "DB Description", lsr: "LS Request", lsu: "LS Update", lsack: "LS Acknowledge",
 };
@@ -473,6 +499,7 @@ export function packetColumns(frame: EthernetFrame): PacketColumns {
     return { src, dst, protocol: "DHCP", info: `${names[p.messageType] || "DHCP"} - Transaction ID ${dhcpXidText(p.transactionId)}`, tone: "dhcp" };
   }
   if (p.type === "ospf") return { src, dst, protocol: "OSPF", info: ospfInfo(p), tone: "ospf" };
+  if (p.type === "rip") return { src, dst, protocol: "RIPv2", info: ripInfo(p), tone: "rip" };
   return { src, dst, protocol: "IPv4", info: "", tone: "" };
 }
 
@@ -504,6 +531,8 @@ export function frameLabel(frame: EthernetFrame): string {
         : ipv4.payload.address ? "DNS Answer" : "DNS NXDOMAIN";
     } else if (ipv4.payload.type === "ospf") {
       label = OSPF_SHORT_NAMES[ipv4.payload.packet];
+    } else if (ipv4.payload.type === "rip") {
+      label = ipv4.payload.command === "request" ? "RIP Request" : "RIP Response";
     } else if (ipv4.payload.type === "icmp") {
       label = ipv4.payload.icmpType === 8 ? "ICMP Echo"
         : ipv4.payload.icmpType === 11 ? "ICMP TTL Exceeded"
@@ -526,7 +555,7 @@ export function frameLabel(frame: EthernetFrame): string {
 // name in the list, so the mapping is self-documenting.
 const TONE_GLYPH: Record<string, string> = {
   arp: "A", icmp: "I", "icmp-reply": "I", tcp: "T", http: "H",
-  dns: "N", dhcp: "D", stp: "S", dot11: "W", dot1x: "X", macsec: "K", ospf: "O", bad: "✕",
+  dns: "N", dhcp: "D", stp: "S", dot11: "W", dot1x: "X", macsec: "K", ospf: "O", rip: "R", bad: "✕",
 };
 export function toneGlyph(tone: string): string { return TONE_GLYPH[tone] ?? "•"; }
 export function frameGlyph(frame: EthernetFrame): string { return toneGlyph(packetColumns(frame).tone); }
@@ -542,6 +571,7 @@ export function frameColor(frame: EthernetFrame): string {
   const ipv4 = frame.payload; // narrowed to Ipv4Payload after the arp/dot11/bpdu branches return
   if (ipv4.payload.type === "dhcp") return "#a78bfa";    // violet
   if (ipv4.payload.type === "ospf") return "#f472b6";    // pink (OSPF)
+  if (ipv4.payload.type === "rip") return "#c08457";     // tan (RIP)
   if (ipv4.payload.type === "dns") return ipv4.payload.op === "response" && !ipv4.payload.address ? "#ef4444" : "#22d3ee"; // cyan (NXDOMAIN red)
   if (ipv4.payload.type === "tcp") {
     if (ipv4.payload.http) {
@@ -624,6 +654,8 @@ export function frameCalloutLines(frame: EthernetFrame, prevFrame?: EthernetFram
       lines.push([{ t: `dhcp ${inner.messageType}` }]);
     } else if (inner?.type === "ospf") {
       lines.push([{ t: `ospf ${inner.packet}` }]);
+    } else if (inner?.type === "rip") {
+      lines.push([{ t: `rip ${inner.command}` }]);
     }
   } else if (p.type === "bpdu") {
     lines.push([{ t: "BPDU" }]);

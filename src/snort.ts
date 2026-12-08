@@ -194,6 +194,7 @@ function frameCtx(frame: EthernetFrame): FrameCtx | null {
   if (inner.type === "tcp") { ctx.srcPort = inner.srcPort; ctx.dstPort = inner.dstPort; ctx.flags = TCP_FLAG_LETTERS[inner.flags] || ""; if (inner.http) ctx.content = httpContentBuffer(inner.http); }
   else if (inner.type === "icmp") { ctx.icmpType = inner.icmpType; }
   else if (inner.type === "dns") { ctx.srcPort = 53; ctx.dstPort = 53; ctx.content = inner.name; }   // DNS over UDP/53
+  else if (inner.type === "rip") { ctx.srcPort = 520; ctx.dstPort = 520; }   // RIP over UDP/520
   else if (inner.type === "dhcp") { ctx.srcPort = inner.messageType === "offer" || inner.messageType === "ack" ? 67 : 68; ctx.dstPort = inner.messageType === "offer" || inner.messageType === "ack" ? 68 : 67; }
   return ctx;
 }

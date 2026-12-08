@@ -1,4 +1,4 @@
-import type { SimEvent, EthernetFrame, Device, NamedRouterIface, OspfRunState } from "./types";
+import type { SimEvent, EthernetFrame, Device, NamedRouterIface, OspfRunState, RipRunState } from "./types";
 import { state } from "./state";
 import { getDevice, linkedPortsFor, linksFor, linkAuthorizedForData, linkDataBlockReason, linkName, linkPortName, dot1xLinkInfo, isPhysicalLink } from "./devices";
 import { runStpConvergence, isStpParticipant } from "./stp";
@@ -21,6 +21,8 @@ export interface PingSetup {
   // The state an animated OSPF exchange starts from (mode "ospf"): what each
   // router holds and who it already neighbours. Built by buildOspfEvents.
   ospfRun?: OspfRunState;
+  // The same for an animated RIP exchange (mode "rip"). Built by buildRipEvents.
+  ripRun?: RipRunState;
 }
 
 // ─── Utilities kept from original simulation ─────────────────────────────────

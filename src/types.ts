@@ -103,6 +103,8 @@ export interface DisplayOptions {
   // request/update/ack). Its default follows the learner level: on at Basic
   // (routes simply appear), off from Intermediate up (the exchange is watched).
   silentOspf: boolean;
+  // Suppress the RIP packets (Request, Response). Same level-driven default.
+  silentRip: boolean;
   // When on, a device *name* used as a target (e.g. `ping PC-A1`) resolves
   // straight to its IP with no DNS query — a built-in hosts file. When off, a
   // name needs a reachable DNS server (which auto-resolves device hostnames).
@@ -735,13 +737,49 @@ export interface OspfPayload {
   lsas?: OspfLsa[];        // link-state update
 }
 
+// ── RIP packets (UDP port 520) ───────────────────────────────────────────────
+// RIPv2's two messages, as they cross the wire in an animated `rip` run
+// (handlers/rip.ts). Routes are still computed from the configuration
+// (runRipConvergence); this is the conversation that would carry them.
+
+/** One route entry of a Response: a network and how many hops away the sender puts it for the receiver. */
+export interface RipEntry {
+  network: string;   // CIDR
+  metric: number;    // 1–15 (16 = unreachable, never sent here)
+}
+
+export interface RipPayload {
+  type: "rip";
+  command: "request" | "response";
+  // A Request asks for the whole table and carries no routes; a Response
+  // carries the sender's routes (a full table, or only those that changed).
+  routes: RipEntry[];
+  triggered?: boolean;   // a Response sent because the table changed, not in answer to a Request
+}
+
 export interface Ipv4Payload {
   type: "ipv4";
   srcIp: string;
   dstIp: string;
   ttl: number;
-  protocol: number;   // 1 = ICMP, 6 = TCP, 17 = UDP (DHCP/DNS), 89 = OSPF
-  payload: IcmpPayload | DhcpPayload | TcpPayload | DnsPayload | OspfPayload;
+  protocol: number;   // 1 = ICMP, 6 = TCP, 17 = UDP (DHCP/DNS/RIP), 89 = OSPF
+  payload: IcmpPayload | DhcpPayload | TcpPayload | DnsPayload | OspfPayload | RipPayload;
+}
+
+// ── The animated RIP run's own state (mode "rip") ────────────────────────────
+// What each router has learned *in this exchange*. Runtime only, built by
+// buildRipEvents and dropped with the run; the routing table never reads it.
+
+export interface RipRunRoute {
+  network: string;
+  metric: number;
+  nextHop: string;   // the neighbour it was heard from
+  iface: string;     // OUR interface it was heard on (split horizon keys on this)
+}
+
+export interface RipRunState {
+  restart: string | null;                                    // device id of the one router restarting; null = every router starts cold
+  routers: Record<string, Record<string, RipRunRoute>>;      // by device id, then by network
 }
 
 // ── The animated OSPF run's own state (mode "ospf") ──────────────────────────
@@ -889,7 +927,7 @@ export type SimMode = SimulationState["mode"];
 
 export interface SimulationState {
   status: "idle" | "running" | "paused" | "done";
-  mode: "ping" | "dhcp" | "tcp" | "dns" | "http" | "associate" | "dot1x" | "stp" | "ospf" | "attack";
+  mode: "ping" | "dhcp" | "tcp" | "dns" | "http" | "associate" | "dot1x" | "stp" | "ospf" | "rip" | "attack";
   events: SimEvent[];
   log: SimLogEntry[];
   capture: CaptureEntry[];   // packet list (animated runs only; capped)
@@ -938,6 +976,8 @@ export interface SimulationState {
   wifiFailure: string | null;
   // The animated OSPF exchange's state (mode "ospf"); null in every other run.
   ospfRun: OspfRunState | null;
+  // The animated RIP exchange's state (mode "rip"); null in every other run.
+  ripRun: RipRunState | null;
   stormDetected: boolean;            // a frame came back round a switching loop (no spanning tree), or the run hit the storm backstop
   // The run's post-mortem (finishSimulation): plain-language reasons the origin's
   // flow failed that no single step could state — an ARP nobody answered (its

@@ -160,7 +160,7 @@ export function routingLookup(router: Device, dstIp: string, prebuilt?: RouteEnt
 
 // ─── RIP convergence ─────────────────────────────────────────────────────────
 
-interface RipAdvertisement {
+export interface RipAdvertisement {
   network: string;
   metric: number;
   sourceInterface: string;
@@ -170,7 +170,7 @@ interface RipAdvertisement {
 // `network` statements don't change while convergence runs (only learned routes
 // do), so these are computed once per convergence rather than re-parsed in the
 // per-iteration, per-neighbour, per-advertisement loops.
-interface RipIface {
+export interface RipIface {
   iface: NamedRouterIface;
   ripActive: boolean;   // a `network` statement covers the interface's address
   network: string | null;   // the interface's connected network ("10.0.0.0/24"), null when unaddressed
@@ -178,11 +178,11 @@ interface RipIface {
 
 // A RIP speaker that hears what one interface sends: the neighbour, and the
 // interface of its that receives the update.
-interface RipNeighbour { view: RipRouterView; facing: RipIface }
+export interface RipNeighbour { view: RipRouterView; facing: RipIface }
 
 // A router as RIP convergence sees it — built once per convergence, on first
 // touch (as a sender or as a neighbour).
-interface RipRouterView {
+export interface RipRouterView {
   device: Device;
   ifaces: NamedRouterIface[];
   ripIfaces: RipIface[];
@@ -327,8 +327,61 @@ function ripNeighboursOn(
   return neighbours;
 }
 
+// The two halves of "does an exchange happen here", shared by the convergence
+// below and by the packet exchange (handlers/rip.ts) so the two cannot disagree.
+// RIP runs on an interface only when a `network` statement covers its address
+// (FRR's `network` enables the protocol on matching interfaces; it is not
+// merely a list of what to advertise), and a passive interface takes no part.
+
+/** Does this router send RIP out of `mine`? */
+export function ripSendsOn(view: RipRouterView, mine: RipIface): boolean {
+  const { iface, ripActive } = mine;
+  if (!iface.peer || !ripActive || iface.link?.shutdown) return false;
+  return !(view.device.config?.rip?.passiveInterfaces || []).includes(iface.name);
+}
+
+/** Does this router accept RIP arriving on `facing`? */
+export function ripListensOn(view: RipRouterView, facing: RipIface): boolean {
+  if (!facing.iface.config?.ipv4Address || !facing.ripActive) return false;
+  return !(view.device.config?.rip?.passiveInterfaces || []).includes(facing.iface.name);
+}
+
+function ripSpeakers(): Device[] {
+  return state.devices.filter(d => d.type === "router" && !d.hidden && !d.poweredOff && d.config?.rip?.enabled);
+}
+
+/**
+ * RIP as the packet exchange needs to see it: every RIP router's view, and who
+ * hears what each interface sends. Built from the live topology; the caller
+ * converges first (`runRipConvergence`) when it wants `learnedByNetwork` to be
+ * the converged table.
+ */
+export interface RipTopology {
+  routers: RipRouterView[];
+  viewOf(deviceId: string): RipRouterView | undefined;
+  neighboursOn(view: RipRouterView, mine: RipIface): RipNeighbour[];
+}
+
+export function ripTopology(): RipTopology {
+  const ripRouters = ripSpeakers();
+  const views = new Map<string, RipRouterView>();
+  for (const device of ripRouters) views.set(device.id, buildRipRouterView(device));
+  const viewFor = (device: Device): RipRouterView => views.get(device.id)!;
+  const speaking = new Set(ripRouters.map(r => r.id));
+  const neighbours = new Map<RipIface, RipNeighbour[]>();
+  return {
+    routers: [...views.values()],
+    viewOf: (deviceId) => views.get(deviceId),
+    neighboursOn(view, mine) {
+      let list = neighbours.get(mine);
+      if (!list) neighbours.set(mine, list = ripNeighboursOn(view.device, mine, ripRouters, speaking, viewFor));
+      return list;
+    },
+  };
+}
+
 export function runRipConvergence(): { iterations: number; routesExchanged: number } {
-  const ripRouters = state.devices.filter(d => d.type === "router" && !d.hidden && !d.poweredOff && d.config?.rip?.enabled);
+  const ripRouters = ripSpeakers();
   if (ripRouters.length === 0) return { iterations: 0, routesExchanged: 0 };
 
   // Learned routes are derived state (like STP's port roles): recompute from
@@ -376,25 +429,18 @@ export function runRipConvergence(): { iterations: number; routesExchanged: numb
       const rip = router.config.rip!;  // ripRouters filter guarantees rip.enabled
       const advertisements = buildRipAdvertisements(view, rip.learnedRoutes || []);
 
-      // Send advertisements to each RIP-enabled neighbor
-      const passiveInterfaces: string[] = rip.passiveInterfaces || [];
-      // RIP runs on an interface only when a `network` statement covers its
-      // address (FRR's `network` enables the protocol on matching interfaces;
-      // it is not merely a list of what to advertise). Both ends must be
-      // active for an exchange. Before this, `networks` shaped only what was
-      // advertised, so a router with an EMPTY network list still learned routes
-      // and a transit interface left out of RIP still carried them.
+      // Send advertisements to each RIP-enabled neighbor. Both ends must be
+      // active for an exchange (ripSendsOn / ripListensOn). Before this,
+      // `networks` shaped only what was advertised, so a router with an EMPTY
+      // network list still learned routes and a transit interface left out of
+      // RIP still carried them.
       for (const mine of view.ripIfaces) {
-        const { iface, ripActive } = mine;
-        if (!iface.peer || !ripActive || iface.link?.shutdown) continue;
-        if (passiveInterfaces.includes(iface.name)) continue;
+        if (!ripSendsOn(view, mine)) continue;
+        const iface = mine.iface;
 
         for (const { view: neighborView, facing } of neighboursOn(router, mine)) {
-          if (!facing.iface.config?.ipv4Address || !facing.ripActive) continue;
+          if (!ripListensOn(neighborView, facing)) continue;
           const neighborIface = facing.iface;
-
-          const neighborPassive: string[] = neighborView.device.config.rip!.passiveInterfaces || [];
-          if (neighborPassive.includes(neighborIface.name)) continue;
 
           const result = applyRipUpdates(neighborView, neighborIface, advertisements, iface.name, iface.config.ipv4Address!);
           if (result.changed) changed = true;

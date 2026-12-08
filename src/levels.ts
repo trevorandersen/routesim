@@ -34,9 +34,9 @@ const RANK: Record<NetworkLevel, number> = { basic: 0, intermediate: 1, advanced
 
 /**
  * Whether a level starts with the routing protocols' own packets hidden
- * (Settings → Silent OSPF). At Basic a routing protocol is something that
+ * (Settings → Silent OSPF and Silent RIP). At Basic a routing protocol is something that
  * fills the routing table; from Intermediate up, how it does so — the Hellos,
- * the database exchange — is part of the lesson. This is the one thing a level
+ * the database exchange, the Requests and Responses — is part of the lesson. This is the one thing a level
  * sets beyond what is offered, and it is only a default: the switch stays the
  * learner's to flip.
  */

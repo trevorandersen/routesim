@@ -96,6 +96,7 @@ export const SETTING_GROUPS: SettingGroup[] = [
       { id: "optSilentWifi", title: "Silent WiFi association", body: "Skip the 802.11 probe / auth / association (and WPA2) frames when a laptop joins an access point." },
       { id: "optSilentStp", title: "Silent spanning tree", body: "Skip the BPDU frames when the spanning tree advertises. The tree still converges and blocks loops — only the control-plane animation is hidden." },
       { id: "optSilentOspf", title: "Silent OSPF", body: "Skip the OSPF packets — Hello, Database Description, Link State Request, Update and Acknowledgement — when the routers form their adjacencies (the console's ospf command, or clear ip ospf process in a router's terminal). The routes are the same either way: they are computed from the configuration. The learner level sets this switch when it changes — on at Basic, where routes simply appear, and off from Intermediate up, where the exchange is there to be watched — and it can be flipped by hand at any level." },
+      { id: "optSilentRip", title: "Silent RIP", body: "Skip the RIP packets — the Request a router sends when it starts, the Responses that answer it, and the triggered updates that carry each change one hop further (the console's rip command). The routes are the same either way: they are computed from the configuration. Like Silent OSPF, the learner level sets this switch when it changes — on at Basic, off from Intermediate up — and it can be flipped by hand at any level." },
     ],
   },
   {

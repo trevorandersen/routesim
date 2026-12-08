@@ -26,14 +26,15 @@ imported scenario is always listed. The engine never reads the level.
 
 ## One default it sets
 
-The level also chooses the starting position of one switch: **Silent OSPF**
-(Settings → Silent protocols). A Basic class meets OSPF as "the routers work out
-the cheapest path", so the Hello and database packets start hidden; from
-Intermediate up they start shown. `routingPacketsSilentAt(level)` is the rule;
+The level also chooses the starting position of the two routing-protocol
+switches: **Silent OSPF** and **Silent RIP** (Settings → Silent protocols). A
+Basic class meets a routing protocol as "the routers work out the path", so
+their packets start hidden; from Intermediate up they start shown. `routingPacketsSilentAt(level)` is the rule;
 `ui.setLearnerLevel` applies it when the level actually changes (choosing the
 same level again leaves a hand-set switch alone), and `app.ts` applies it at
-boot unless the URL says otherwise. It is a default, not a lock — the switch can
-be flipped at any level, and the engine reads the switch, never the level.
+boot unless the URL says otherwise. It is a default, not a lock — each switch can
+be flipped at any level, independently of the other, and the engine reads the
+switches, never the level.
 
 ## The model
 

@@ -24,6 +24,7 @@ import { attackCtx, processAtComputer, processAtServer } from "./handlers/host";
 import { processAtSwitch, processAtHub, processAtIds } from "./handlers/switch";
 import { processAtInternet, processAtRouter } from "./handlers/router";
 import { ospfExchangeOutcome, ospfOutcomeLines } from "./handlers/ospf";
+import { ripExchangeOutcome, ripOutcomeLines } from "./handlers/rip";
 
 // The per-device handlers live in handlers/; re-exported so existing imports
 // (terminal, scenarios, tests, benchmarks) keep working.
@@ -35,6 +36,7 @@ export { processAtComputer, processAtServer } from "./handlers/host";
 export { processAtSwitch, processAtHub, processAtIds } from "./handlers/switch";
 export { processAtInternet, processAtRouter } from "./handlers/router";
 export { buildOspfEvents, ospfExchangeOutcome, ospfOutcomeLines } from "./handlers/ospf";
+export { buildRipEvents, ripExchangeOutcome, ripOutcomeLines } from "./handlers/rip";
 
 // Re-exported so existing imports (terminal, tests, benchmarks) keep working.
 export { buildRoutingTable, routingLookup, runRipConvergence } from "./routing";
@@ -99,6 +101,7 @@ function runNoun(mode: SimMode): string {
     case "dot1x": return "an 802.1X login";
     case "stp": return "a spanning-tree run";
     case "ospf": return "an OSPF exchange";
+    case "rip": return "a RIP exchange";
     case "attack": return "an attack run";
   }
 }
@@ -213,6 +216,7 @@ function resetRunState(setup: PingSetup, originDeviceId: string, targetIp: strin
   sim.dot1xFailure = null;
   sim.wifiFailure = null;
   sim.ospfRun = setup.ospfRun ?? null;
+  sim.ripRun = setup.ripRun ?? null;
   sim.stormDetected = false;
   sim.diagnosis = [];
   sim.arpDrops = {};
@@ -249,6 +253,9 @@ function runLabel(mode: SimMode, target: string): string {
     case "ospf": return sim.ospfRun?.restart
       ? `OSPF: ${getDevice(sim.ospfRun.restart)?.name ?? "the router"} restarts and multicasts a Hello on each OSPF interface...`
       : "OSPF: every router multicasts a Hello on each OSPF interface to find its neighbours...";
+    case "rip": return sim.ripRun?.restart
+      ? `RIP: ${getDevice(sim.ripRun.restart)?.name ?? "the router"} restarts and asks its neighbours for their routing tables...`
+      : "RIP: every router multicasts a Request on each RIP interface, asking its neighbours for their routing tables...";
     case "attack": return "Red Team: launching attacks...";
     case "ping": return `Simulating ping to ${target}...`;
   }
@@ -266,6 +273,7 @@ function runSucceeded(mode: SimMode): boolean {
     case "dot1x": return sim.dot1xAuthorized;
     case "stp": return !sim.stormDetected;
     case "ospf": return !sim.stormDetected && (ospfExchangeOutcome()?.ok ?? false);
+    case "rip": return !sim.stormDetected && (ripExchangeOutcome()?.ok ?? false);
     case "attack": return sim.scanOpen.length > 0 || sim.sweepLive.length > 0 || sim.arpPoisoned.length > 0;
     case "ping": return sim.pingSuccess;
   }
@@ -701,6 +709,7 @@ export function isSilentFrame(frame: EthernetFrame): boolean {
     if (inner.type === "dhcp") return opt.silentDhcp;
     if (inner.type === "dns") return opt.silentDns;
     if (inner.type === "ospf") return opt.silentOspf;
+    if (inner.type === "rip") return opt.silentRip;
   }
   return false;
 }
@@ -989,7 +998,7 @@ function loopedBack(device: Device, link: Link, out: OutgoingFrame): boolean {
 // time.) Both paths go through settleStep, so animated and headless runs take
 // the same rounds in the same order.
 function runsInRounds(mode: SimMode): boolean {
-  return mode === "ospf";
+  return mode === "ospf" || mode === "rip";
 }
 
 // After a step: with no transits but events left, process the next event now
@@ -1094,6 +1103,7 @@ function captureLabel(): string {
     case "dot1x": verb = "802.1x"; mark = sim.dot1xAuthorized ? " ✓" : " ✗"; break;
     case "stp": verb = "stp"; break;
     case "ospf": verb = "ospf"; mark = ospfExchangeOutcome()?.ok ? " ✓" : " ✗"; break;
+    case "rip": verb = "rip"; mark = ripExchangeOutcome()?.ok ? " ✓" : " ✗"; break;
     case "attack": verb = "scan"; break;
     default: verb = "ping"; mark = sim.pingSuccess ? " ✓" : " ✗"; break;
   }
@@ -1330,6 +1340,18 @@ function finishSimulation(): void {
       if (!outcome.ok) sim.diagnosis.push(...outcome.problems);
       if (!sim.headless) {
         const lines = ospfOutcomeLines(outcome);
+        out(outcome.ok ? "" : "error", lines.join("\n"));
+        dom.modeLabel.textContent = lines[0];
+      }
+    }
+  } else if (sim.mode === "rip") {
+    // The same check for a RIP exchange: the tables the messages built,
+    // against the ones the configuration converges to.
+    const outcome = ripExchangeOutcome();
+    if (outcome) {
+      if (!outcome.ok) sim.diagnosis.push(...outcome.problems);
+      if (!sim.headless) {
+        const lines = ripOutcomeLines(outcome);
         out(outcome.ok ? "" : "error", lines.join("\n"));
         dom.modeLabel.textContent = lines[0];
       }

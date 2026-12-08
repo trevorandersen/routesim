@@ -20,6 +20,7 @@ import { natTranslateOutbound, natRestoreInbound, dnatInbound, dnatReturn } from
 import { allocateDhcpIp } from "./dhcp";
 import { attackCtx } from "./host";
 import { handleOspfPacket } from "./ospf";
+import { handleRipPacket } from "./rip";
 
 // ─── Red Team (attacker) processing ──────────────────────────────────────────
 
@@ -212,6 +213,7 @@ export function processAtRouter(device: Device, frame: EthernetFrame, fromDevice
     // A routing-protocol packet is for the routers on this segment: taken up
     // here (or ignored, with the reason), never routed onward.
     if (ipv4.payload.type === "ospf") return handleOspfPacket(device, frame, ipv4, ingressIface);
+    if (ipv4.payload.type === "rip") return handleRipPacket(device, frame, ipv4, ingressIface);
 
     // Handle broadcast DHCP messages before any routing
     if (ipv4.dstIp === "255.255.255.255" && ipv4.payload.type === "dhcp") {

@@ -5,7 +5,13 @@ that makes invisible network behaviour visible, faithfully and fast.* Each item
 notes rough effort and how it leverages what already exists. Nothing here is
 committed scope — it's a menu for "what next".
 
-> **Released:** [`v0.7.3-alpha`](https://github.com/trevorandersen/routesim/releases/tag/v0.7.3-alpha)
+> **Released:** [`v0.8.0-alpha`](https://github.com/trevorandersen/routesim/releases/tag/v0.8.0-alpha)
+> (2026-12) — **Routing protocols you can watch**: OSPF joins RIP as a second
+> internal routing protocol; both can be watched on the wire, packet by packet
+> (`ospf`, `rip` in the console); and a learner level in Settings scopes the
+> tools and scenarios offered to what a class has reached.
+>
+> **Earlier:** [`v0.7.3-alpha`](https://github.com/trevorandersen/routesim/releases/tag/v0.7.3-alpha)
 > (2026-12) — a maintenance release with no change in behaviour: the
 > per-device packet handlers move out of `engine.ts` into `src/handlers/`.
 >

@@ -5,7 +5,13 @@ that makes invisible network behaviour visible, faithfully and fast.* Each item
 notes rough effort and how it leverages what already exists. Nothing here is
 committed scope — it's a menu for "what next".
 
-> **Released:** [`v0.8.0-alpha`](https://github.com/trevorandersen/routesim/releases/tag/v0.8.0-alpha)
+> **Released:** [`v0.8.1-alpha`](https://github.com/trevorandersen/routesim/releases/tag/v0.8.1-alpha)
+> (2026-12) — each scenario states its own level and topic tags: the chooser
+> has a submenu per tag and lists a scenario under every tag it carries,
+> `scenario list` filters by level or tag, and an imported scenario can state
+> both.
+>
+> **Earlier:** [`v0.8.0-alpha`](https://github.com/trevorandersen/routesim/releases/tag/v0.8.0-alpha)
 > (2026-12) — **Routing protocols you can watch**: OSPF joins RIP as a second
 > internal routing protocol; both can be watched on the wire, packet by packet
 > (`ospf`, `rip` in the console); and a learner level in Settings scopes the

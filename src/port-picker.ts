@@ -23,6 +23,10 @@ export function openPortSelectionModal(fromId: string, toId: string): void {
   const { reject, wireless } = classifyLink(fromId, toId);
   if (reject || wireless) { dom.modeLabel.textContent = mutationText(addLink(fromId, toId)); return; }
 
+  // A workstation group takes the next free ports, one per workstation — there
+  // is no single port to pick.
+  if (fromDevice.type === "group" || toDevice.type === "group") { dom.modeLabel.textContent = mutationText(addLink(fromId, toId)); return; }
+
   const showFromPicker = !hasSingleNic(fromDevice.type);
   const showToPicker = !hasSingleNic(toDevice.type);
 

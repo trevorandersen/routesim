@@ -11,7 +11,7 @@ import {
   getDevice, isVisibleDevice, connectedIds, linkedPortsFor, linksFor, wifiLinkAuthenticated,
   linkName, isPhysicalLink,
   routerInterfacesWithNames, routerInterfaceFor, routerInterfaceForName, switchInterfacesWithNames,
-  deleteSelection, deleteLink, collapseLan, expandLan, configureDevice, hasHostname, applyHostname, deviceNameBlockReason,
+  deleteSelection, deleteLink, collapseLan, expandLan, ungroup, resizeGroup, groupMembers, groupOf, groupCabling, aggregateCables, linkPortName, isPoweredOff, GROUP_MAX_SIZE, configureDevice, hasHostname, applyHostname, deviceNameBlockReason,
   setLinkShutdown, setDevicePower, setSwitchManaged
 } from "./devices";
 import {
@@ -21,7 +21,7 @@ import {
   showFirewallRules, showNftRuleset, ruleLangOf, ruleToNft
 } from "./terminal";
 import { resizeCanvas } from "./canvas";
-import { startSimulation, animatedRunBlockReason } from "./engine";
+import { startSimulation, animatedRunBlockReason, startDhcpFor } from "./engine";
 import { syncSimLog } from "./simlog-view";
 import { buildAssociationEvents } from "./simulation";
 import { renderAttackerSection, bindAttackerControls } from "./security/offensive/inspector";
@@ -935,6 +935,8 @@ export function bindFirewallControls(device: Device, chains: string[]): void {
 
 // Renders the inspector panel for a selected link (frame history + clear).
 function renderLinkPanel(link: Link): void {
+  const bundle = aggregateCables(link);
+  if (bundle.length) { renderAggregatePanel(link, bundle); return; }
   const fromDev = getDevice(link.from);
   const toDev = getDevice(link.to);
   const history = link.frameHistory || [];
@@ -1280,6 +1282,105 @@ function bindPortCountField(selected: Device): void {
     }
 }
 
+// Show a device in the panel (a group's workstation is not on the canvas to click).
+function selectInPanel(id: string | null): void {
+  state.selectedId = id;
+  state.selectedLinkId = null;
+  state.configuringId = null;
+  syncPanel();
+  sync().render();
+}
+
+// A workstation group: how many PCs it stands for, what they are cabled to, the
+// DHCP request for all of them, and each workstation as a row that opens it.
+function renderGroupSection(group: Device): string {
+  const members = groupMembers(group);
+  const { peers, uncabled } = groupCabling(group);
+  const cabling = peers.map(({ peer, cables }) => `${escapeHtml(peer.name)} (${cables.length})`).join(", ");
+  return `
+      <p class="field-note">Stands for ${members.length} ordinary ${members.length === 1 ? "PC" : "PCs"}. Each has its own address, cable and terminal; connect the group to a switch to cable them all, one wire each.</p>
+      <div style="height: 10px"></div>
+      <div class="field">
+        <label for="groupSize">Workstations</label>
+        <input id="groupSize" type="number" min="1" max="${GROUP_MAX_SIZE}" step="1" value="${members.length}">
+      </div>
+      <p class="field-note" id="groupCabling">${peers.length ? `Cabled to ${cabling}.` : "Not cabled yet."}${uncabled.length ? ` ${uncabled.length} with no cable.` : ""}</p>
+      <div style="height: 10px"></div>
+      <button class="wide-button" id="groupDhcp" type="button">Request addresses (DHCP)</button>
+      <div style="height: 10px"></div>
+      <div class="field">
+        <label id="groupMembersLabel">Workstations in this group</label>
+        <div class="device-list" id="groupMemberList" role="group" aria-labelledby="groupMembersLabel">
+          ${members.map(member => `
+          <button class="device-row group-member-row" data-member-id="${escapeHtml(member.id)}" type="button">
+            <span class="device-name">${escapeHtml(member.name)}</span>
+            <span class="device-type">${member.poweredOff ? "Off" : member.config?.ipv4Address ? `${escapeHtml(member.config.ipv4Address)}/${prefixOf(member.config)}${member.config.ipSource && member.config.ipSource !== "static" ? ` · ${escapeHtml(member.config.ipSource)}` : ""}` : "unassigned"}</span>
+          </button>`).join("")}
+        </div>
+      </div>
+    `;
+}
+
+function bindGroupControls(group: Device): void {
+  const size = document.getElementById("groupSize") as HTMLInputElement | null;
+  size?.addEventListener("change", () => {
+    const result = resizeGroup(group, Number(size.value));
+    dom.modeLabel.textContent = mutationText(result);
+    if (!result.ok) syncPanel();   // put the real count back
+  });
+  size?.addEventListener("keydown", (event) => { if (event.key === "Enter") size.blur(); });
+  document.getElementById("groupDhcp")?.addEventListener("click", () => {
+    const busy = animatedRunBlockReason();
+    if (busy) { dom.modeLabel.textContent = busy; return; }
+    const members = groupMembers(group);
+    const queued = startDhcpFor(members);
+    dom.modeLabel.textContent = queued
+      ? `DHCP started for ${queued} ${queued === 1 ? "workstation" : "workstations"} in ${group.name}, one after another.`
+      : members.every(member => member.config?.ipv4Address)
+        ? `Every workstation in ${group.name} already has an address.`
+        : `No workstation in ${group.name} can ask for an address — each needs a cable and to be powered on.`;
+  });
+  document.querySelectorAll<HTMLElement>(".group-member-row").forEach(row => {
+    row.addEventListener("click", () => selectInPanel(row.dataset.memberId ?? null));
+  });
+}
+
+// The panel for a workstation group's aggregate line: what it stands for, each
+// real cable behind it, and removing them all.
+function renderAggregatePanel(link: Link, cables: Link[]): void {
+  const a = getDevice(link.from), b = getDevice(link.to);
+  const group = a?.type === "group" ? a : b;
+  const peer = group === a ? b : a;
+  if (!group || !peer) return;
+  const members = new Set(group.config?.members ?? []);
+  dom.detailsPanel.innerHTML = `
+    ${panelHeading("Link")}
+    <p class="field-note">${escapeHtml(group.name)} ↔ ${escapeHtml(peer.name)}: one line for ${cables.length} ${cables.length === 1 ? "cable" : "cables"}, one per workstation. Each is a real cable with its own port on ${escapeHtml(peer.name)}.</p>
+    <div style="height: 10px"></div>
+    <div class="field">
+      <label id="aggregateCablesLabel">Cables</label>
+      <div class="device-list" id="aggregateCableList" role="group" aria-labelledby="aggregateCablesLabel">
+        ${cables.map(cable => {
+          const member = getDevice(members.has(cable.from) ? cable.from : cable.to);
+          return `
+        <button class="device-row aggregate-cable-row" data-member-id="${escapeHtml(member?.id ?? "")}" type="button">
+          <span class="device-name">${escapeHtml(member?.name ?? "?")}</span>
+          <span class="device-type">${escapeHtml(peer.name)} ${escapeHtml(linkPortName(cable, peer.id) ?? "")}${cable.shutdown ? " · down" : ""}</span>
+        </button>`;
+        }).join("")}
+      </div>
+    </div>
+    <button class="wide-button danger" id="deleteSelectedLink" type="button">Remove all ${cables.length} ${cables.length === 1 ? "cable" : "cables"}</button>
+  `;
+  document.querySelectorAll<HTMLElement>(".aggregate-cable-row").forEach(row => {
+    row.addEventListener("click", () => selectInPanel(row.dataset.memberId || null));
+  });
+  document.getElementById("deleteSelectedLink")?.addEventListener("click", () => {
+    deleteLink(link.id);
+    dom.modeLabel.textContent = `Removed ${cables.length} ${cables.length === 1 ? "cable" : "cables"} between ${group.name} and ${peer.name}.`;
+  });
+}
+
 export const INSPECTOR_SECTIONS: InspectorSection[] = [
   {
     id: "identity",
@@ -1360,11 +1461,18 @@ export const INSPECTOR_SECTIONS: InspectorSection[] = [
         </button>
         <div style="height: 10px"></div>
       ` : ""}
+      ${selected.type === "group" ? `
+        <button class="wide-button" id="ungroupSelected">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h16"></path><path d="M7 6l-3 3l3 3"></path><path d="M17 6l3 3l-3 3"></path><path d="M8 17h8"></path></svg>
+          Ungroup into PCs
+        </button>
+        <div style="height: 10px"></div>
+      ` : ""}
       ${selected.type !== "lan" ? `
         <div class="button-row">
-          <button class="row-button ${selected.poweredOff ? "" : "danger"}" id="togglePower">
+          <button class="row-button ${isPoweredOff(selected) ? "" : "danger"}" id="togglePower">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 6a7.75 7.75 0 1 0 10 0"></path><path d="M12 2v6"></path></svg>
-            ${selected.poweredOff ? "Power On" : "Power Off"}
+            ${isPoweredOff(selected) ? "Power On" : "Power Off"}
           </button>
           <button class="row-button danger" id="deleteSelected">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18"></path><path d="M8 6V4h8v2"></path><path d="M19 6l-1 14H6L5 6"></path></svg>
@@ -1379,8 +1487,10 @@ export const INSPECTOR_SECTIONS: InspectorSection[] = [
       if (terminalButton) terminalButton.addEventListener("click", () => openTerminalFor(selected));
       const powerButton = document.getElementById("togglePower");
       if (powerButton) powerButton.addEventListener("click", () => {
-        dom.modeLabel.textContent = mutationText(setDevicePower(selected, !!selected.poweredOff));
+        dom.modeLabel.textContent = mutationText(setDevicePower(selected, isPoweredOff(selected)));
       });
+      const ungroupButton = document.getElementById("ungroupSelected");
+      if (ungroupButton) ungroupButton.addEventListener("click", () => { dom.modeLabel.textContent = mutationText(ungroup(selected)); });
       const collapseButton = document.getElementById("collapseSelectedLan");
       if (collapseButton) collapseButton.addEventListener("click", () => { dom.modeLabel.textContent = mutationText(collapseLan(selected)); });
       const expandButton = document.getElementById("expandSelectedLan");
@@ -1646,6 +1756,24 @@ export const INSPECTOR_SECTIONS: InspectorSection[] = [
     bind: bindAttackerControls,
   },
   {
+    id: "group-member",   // a workstation inside a group: say so, and lead back to it
+    applies: device => !!groupOf(device),
+    render: selected => `
+      <p class="field-note">One of the workstations in ${escapeHtml(groupOf(selected)?.name ?? "")}.</p>
+      <button class="wide-button" id="backToGroup" type="button">Back to ${escapeHtml(groupOf(selected)?.name ?? "the group")}</button>
+      <div style="height: 10px"></div>
+    `,
+    bind(selected) {
+      document.getElementById("backToGroup")?.addEventListener("click", () => selectInPanel(groupOf(selected)?.id ?? null));
+    },
+  },
+  {
+    id: "group",
+    applies: device => device.type === "group",
+    render: renderGroupSection,
+    bind: bindGroupControls,
+  },
+  {
     id: "hub",
     applies: device => device.type === "hub",
     render: selected => `
@@ -1751,12 +1879,13 @@ export function syncDeviceList(): void {
   // Cables, listed under the devices: a link could only be selected by clicking
   // it on the canvas, so its inspector (name, shut, bandwidth, delete) had no
   // keyboard path at all. Each row selects its link, as the canvas click does.
-  const cables = state.links.filter(link => isPhysicalLink(link) && !link.hidden);
+  // A workstation group's aggregate line is listed too (its cables are hidden).
+  const cables = state.links.filter(link => !link.hidden && (isPhysicalLink(link) || aggregateCables(link).length > 0));
   if (cables.length) {
     dom.deviceList.innerHTML += `<p class="device-list-heading" id="linkListHeading">Cables</p>` + cables.map(link => `
     <button class="device-row link-row ${link.id === state.selectedLinkId ? "active" : ""}" data-link-id="${escapeHtml(link.id)}" type="button" aria-pressed="${link.id === state.selectedLinkId}">
       <span class="device-name">${escapeHtml(linkName(link))}</span>
-      <span class="device-type">${link.shutdown ? "Down" : link.wireless ? "Wireless" : "Cable"}</span>
+      <span class="device-type">${link.proxy ? `${aggregateCables(link).length} cables` : link.shutdown ? "Down" : link.wireless ? "Wireless" : "Cable"}</span>
     </button>`).join("");
   }
   [...dom.deviceList.querySelectorAll<HTMLElement>(".link-row")].forEach((row) => {

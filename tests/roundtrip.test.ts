@@ -17,7 +17,7 @@ import { runConsoleScript, runConsoleCommand as exec, exportTopologyScript } fro
 import { applyConfigWithoutUndo, buildConfigPayload } from "../src/config";
 import { normaliseConfig } from "../src/normalise";
 import { collapseLan, moveDevice, macsecState } from "../src/devices";
-import { USER_ADDABLE_TYPES } from "../src/device-registry";
+import { USER_ADDABLE_TYPES, isContainer } from "../src/device-registry";
 import { SCENARIOS } from "../src/scenarios";
 import { registerNoopCallbacks, resetState } from "./helpers";
 
@@ -378,7 +378,9 @@ describe("export → replay: the awkward corners", () => {
 // or internet cloud lost its key on save, and a must-secure link then came
 // back `failed`, dropping all data.
 describe("MACsec keys survive a save and a replay on every device type (R30)", () => {
-  for (const type of USER_ADDABLE_TYPES) {
+  // A workstation group is not a cable end — its workstations are, and they are
+  // `computer`s, covered below.
+  for (const type of USER_ADDABLE_TYPES.filter(t => !isContainer(t))) {
     it(`${type}: a must-secure link is still secured after a JSON reload and a script replay`, () => {
       const peerType = type === "laptop" ? "access-point" : "switch";   // a laptop only associates to an AP
       expect(runConsoleScript(`

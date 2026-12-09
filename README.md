@@ -43,7 +43,7 @@ routesim/
     ├── normalise.ts    # Defensive config normalisation + per-type defaults
     ├── device-registry.ts # Per-type device spec (label, icon, palette, defaults, capability roles)
     ├── state.ts        # Global state singleton, undo/redo, callback registry
-    ├── devices.ts      # Device/link CRUD, LAN collapse/expand
+    ├── devices.ts      # Device/link CRUD, LAN collapse/expand, workstation groups
     ├── engine.ts       # Simulation engine: the run loop, link admission, capture
     ├── handlers/       # Per-device frame processing: host, switch, router, NAT, firewall, DHCP
     ├── routing.ts      # Routing table, longest-prefix match, RIP convergence
@@ -175,6 +175,7 @@ sync().render();
 - **WiFi** — a WiFi-only **laptop** that associates to an **access point** (a transparent L2 bridge) over a matching **SSID** (with an optional password); the wireless link is drawn dotted, and ARP/DHCP/IP work through the AP onto the wired LAN. `associate <laptop>` animates the real **802.11 join** — probe / authentication / association, plus the WPA2 4-way (EAPOL) key handshake on a secured network. A **wrong password** still associates but fails the key handshake (the AP deauthenticates), leaving the link unauthenticated and carrying no data until the password is fixed
 - **URL settings** — share a pre-configured link, e.g. `?theme=dark&names=0&autodhcp=on&silentarp=1&speed=400` (see [docs/scripting.md](docs/scripting.md#url-settings))
 - **Dark/light theme** — toggle via toolbar, implemented with CSS custom properties
+- **Workstation groups** — one element standing for a set of client PCs (Computer tool group, `G`). Each workstation is a real PC with its own address, cable and terminal; connecting the group to a switch cables them all, drawn as a single line marked with the count, and a second switch takes whatever the first had no port for. Its panel sets the count, requests DHCP for every workstation, opens any one of them, and ungroups it
 - **LAN grouping** — collapse multiple devices into a LAN cloud (a view only: routing, forwarding and pings across it behave exactly as when expanded)
 
 ## Licence

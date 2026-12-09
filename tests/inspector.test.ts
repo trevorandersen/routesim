@@ -823,6 +823,7 @@ describe("the device panel is a registry of sections (R108)", () => {
     const expected: Record<string, string[]> = {
       computer: ["identity", "actions", "host", "summary"],
       laptop: ["identity", "actions", "host", "summary"],
+      group: ["identity", "actions", "group", "summary"],
       server: ["identity", "actions", "host", "summary"],
       kali: ["identity", "actions", "host", "summary"],
       attacker: ["identity", "actions", "host", "red-team", "summary"],
@@ -851,7 +852,7 @@ describe("the device panel is a registry of sections (R108)", () => {
     const marker: Record<string, string> = {
       computer: "selectedIpv4", laptop: "selectedSsid", server: "dhcpRangeStart", kali: "selectedIpv4", attacker: "selectedAttackTarget",
       switch: "selectedManaged", hub: "selectedPorts", "access-point": "selectedSsid", router: "routerInterfaceList",
-      firewall: "selectedFwPorts", ids: "selectedIdsRules", internet: "selectedName",
+      firewall: "selectedFwPorts", ids: "selectedIdsRules", internet: "selectedName", group: "groupSize",
     };
     for (const type of USER_ADDABLE_TYPES) {
       const device = addDevice(type, 100, 100);

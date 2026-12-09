@@ -2671,6 +2671,7 @@
             <button class="tool-caret" type="button" aria-label="Choose computer type" aria-haspopup="true" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6l6 -6"></path></svg></button>
             <div class="tool-menu" hidden>
               <button class="tool-menu-item active" data-tool="computer" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5a1 1 0 0 1 1 -1h16a1 1 0 0 1 1 1v10a1 1 0 0 1 -1 1h-16a1 1 0 0 1 -1 -1v-10"></path><path d="M7 20h10"></path><path d="M9 16v4"></path><path d="M15 16v4"></path></svg><span>Client PC</span></button>
+              <button class="tool-menu-item" data-tool="group" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h13a1 1 0 0 1 1 1v9"></path><path d="M3 8a1 1 0 0 1 1 -1h13a1 1 0 0 1 1 1v8a1 1 0 0 1 -1 1h-13a1 1 0 0 1 -1 -1z"></path><path d="M7 21h7"></path><path d="M10.5 17v4"></path></svg><span>Workstation group</span></button>
               <button class="tool-menu-item" data-tool="laptop" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19l18 0"></path><path d="M5 5h14a1 1 0 0 1 1 1v9a1 1 0 0 1 -1 1h-14a1 1 0 0 1 -1 -1v-9a1 1 0 0 1 1 -1z"></path></svg><span>Laptop</span></button>
               <button class="tool-menu-item" data-tool="kali" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5a1 1 0 0 1 1 -1h16a1 1 0 0 1 1 1v10a1 1 0 0 1 -1 1h-16a1 1 0 0 1 -1 -1v-10"></path><path d="M7 20h10"></path><path d="M9 16v4"></path><path d="M15 16v4"></path><path d="M6.5 8l2 2l-2 2"></path><path d="M11 12h3.5"></path></svg><span>Kali PC</span></button>
             </div>
@@ -3580,6 +3581,27 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         "M8 20h8"
       ],
       defaultConfig: () => ({ members: [] })
+    },
+    // A workstation group: one canvas element standing for a set of ordinary PCs
+    // (its `members` — real, hidden `computer` devices, each with its own NIC,
+    // address and cable). It is a presentation node like the LAN cloud: it holds
+    // no address, takes no frames and has no shell — its workstations do.
+    group: {
+      label: "Workstation group",
+      namePrefix: "WG",
+      width: 92,
+      height: 72,
+      paletteVar: "pc",
+      iconRadius: 10,
+      userAddable: true,
+      roles: NO_ROLES,
+      iconPaths: [
+        "M7 4h13a1 1 0 0 1 1 1v9",
+        "M3 8a1 1 0 0 1 1 -1h13a1 1 0 0 1 1 1v8a1 1 0 0 1 -1 1h-13a1 1 0 0 1 -1 -1z",
+        "M7 21h7",
+        "M10.5 17v4"
+      ],
+      defaultConfig: () => ({ members: [] })
     }
   };
   var DEVICE_TYPES = Object.keys(DEVICE_SPECS);
@@ -3606,6 +3628,9 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   }
   function isDot1xSupplicant(type) {
     return !!type && DEVICE_SPECS[type]?.roles.dot1xSupplicant === true;
+  }
+  function isContainer(type) {
+    return type === "lan" || type === "group";
   }
   function gateHolds(gate2, device) {
     return gate2 === "managed" ? !!device.config?.managed : gate2 === true;
@@ -3997,6 +4022,9 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         attackLog: []
       };
     }
+    if (device.type === "group") {
+      return { members: Array.isArray(device.config?.members) ? device.config.members.map((id) => String(id)) : [] };
+    }
     if (device.type === "lan") {
       return {
         anchorId: String(device.config?.anchorId || device.anchorId || ""),
@@ -4327,6 +4355,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   var toolCopy = {
     select: ["Select and move devices", "Drag devices to arrange the network."],
     computer: ["Add client PC", "Click the canvas to place a client PC."],
+    group: ["Add workstation group", "Click the canvas to place a group of PCs as one element, then connect it to a switch to cable them all."],
     laptop: ["Add laptop", "Click the canvas to place a WiFi laptop (associate it to an access point)."],
     kali: ["Add Kali PC", "Click the canvas to place a Kali Linux workstation \u2014 drive nmap / arpspoof by hand from its terminal."],
     server: ["Add server", "Click the canvas to place a server (DNS/DHCP via dnsmasq)."],
@@ -5020,6 +5049,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     if (isHost(type)) device.config.macAddress = randomMac();
     if (type === "switch") device.config.macAddress = freeBridgeMac(device.name);
     state.devices.push(device);
+    if (type === "group") for (let n = 0; n < GROUP_DEFAULT_SIZE; n++) addGroupMember(device);
     state.selectedId = device.id;
     sync().syncPanel();
     sync().render();
@@ -5243,6 +5273,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const from = getDevice(fromId), to = getDevice(toId);
     if (fromId === toId) return { ok: false, error: "Cannot link a device to itself.", warnings: [], created: false };
     if (!from || !to) return { ok: false, error: "No such device.", warnings: [], created: false };
+    if (from.type === "group" || to.type === "group") return connectGroup(from, to);
     const existing = state.links.find(
       (link2) => link2.from === fromId && link2.to === toId || link2.from === toId && link2.to === fromId
     );
@@ -5281,6 +5312,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       ...wireless ? { wireless: true } : {}
     };
     state.links.push(link);
+    syncGroups();
     const kept = [adoptUncabledRouterPort(from, to, link), adoptUncabledRouterPort(to, from, link)].filter(Boolean).join(" ");
     const warnings = [];
     const landed = (device) => `${device.name} ${linkPortName(link, device.id) ?? "the next free port"}`;
@@ -5437,9 +5469,19 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   function deleteLink(linkId) {
     const gone = state.links.find((l) => l.id === linkId);
     if (!gone) return false;
+    const bundle = aggregateCables(gone);
+    if (bundle.length) {
+      pushUndo();
+      asOneChange(() => bundle.forEach((cable) => deleteLink(cable.id)));
+      if (state.selectedLinkId === linkId) state.selectedLinkId = null;
+      sync().syncPanel();
+      sync().render();
+      return true;
+    }
     pushUndo();
     const release = releaseRouterPorts([gone]);
     state.links = state.links.filter((l) => l.id !== linkId);
+    syncGroups();
     forgetArpEntries(/* @__PURE__ */ new Set([...orphanedIfaceMacs(gone.from, gone.to), ...orphanedIfaceMacs(gone.to, gone.from)]));
     release();
     if (state.selectedLinkId === linkId) state.selectedLinkId = null;
@@ -5469,6 +5511,16 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     return link;
   }
   function setDevicePower(device, on) {
+    if (device.type === "group") {
+      const changing = groupMembers(device).filter((member) => !member.poweredOff !== on);
+      if (!changing.length) return { ok: true, message: `Every workstation in ${device.name} is already powered ${on ? "on" : "off"}.`, warnings: [] };
+      pushUndo();
+      for (const member of changing) member.poweredOff = !on;
+      sync().recomputeStp();
+      sync().syncPanel();
+      sync().syncTerminal();
+      return { ok: true, message: `${changing.length} ${plural(changing.length, "workstation")} in ${device.name} powered ${on ? "on" : "off"}.`, warnings: [] };
+    }
     if (!device.poweredOff === on) return { ok: true, message: `${device.name} is already powered ${on ? "on" : "off"}.`, warnings: [] };
     pushUndo();
     device.poweredOff = !on;
@@ -5501,24 +5553,34 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     }
     pushUndo();
     const id = state.selectedId;
-    const leaving = state.links.filter((link) => link.from === id || link.to === id);
-    const neighbours = leaving.map((link) => link.from === id ? link.to : link.from);
-    const release = releaseRouterPorts(leaving);
-    state.links = state.links.filter((link) => link.from !== id && link.to !== id);
-    if (selected) {
-      const gone = new Set(macsOwnedBy(selected));
-      for (const peer of neighbours) for (const mac of orphanedIfaceMacs(peer, selected.id)) gone.add(mac);
-      forgetArpEntries(gone, selected.id);
-    }
-    state.devices = state.devices.filter((device) => device.id !== id);
-    release();
+    const ids = selected?.type === "group" ? [id, ...groupMembers(selected).map((member) => member.id)] : [id];
+    const neighbours = removeDevices(ids);
     state.selectedId = null;
     state.configuringId = null;
     state.linkStartId = null;
-    if (id) dropTerminalSessions([id]);
+    dropTerminalSessions(ids);
     sync().syncPanel();
     sync().syncTerminal();
     linksChanged(neighbours);
+  }
+  function removeDevices(ids) {
+    const gone = new Set(ids);
+    const leaving = state.links.filter((link) => gone.has(link.from) || gone.has(link.to));
+    const neighbours = [...new Set(leaving.flatMap((link) => [link.from, link.to]).filter((peer) => !gone.has(peer)))];
+    const release = releaseRouterPorts(leaving);
+    state.links = state.links.filter((link) => !gone.has(link.from) && !gone.has(link.to));
+    const macs = /* @__PURE__ */ new Set();
+    for (const id of ids) {
+      const device = getDevice(id);
+      if (!device) continue;
+      for (const mac of macsOwnedBy(device)) macs.add(mac);
+      for (const peer of neighbours) for (const mac of orphanedIfaceMacs(peer, id)) macs.add(mac);
+    }
+    forgetArpEntries(macs, ids[0]);
+    state.devices = state.devices.filter((device) => !gone.has(device.id));
+    release();
+    syncGroups();
+    return neighbours;
   }
   function macsOwnedBy(device) {
     const macs = [deriveMac(device.id)];
@@ -5824,6 +5886,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       });
     });
     state.devices.push(lan);
+    syncGroups();
     state.selectedId = lanId;
     state.configuringId = null;
     state.linkStartId = null;
@@ -5833,6 +5896,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   }
   function expandLan(lan) {
     if (!lan) return { ok: false, error: "No such device.", warnings: [] };
+    if (lan.type === "group") return ungroup(lan);
     if (lan.type !== "lan") return { ok: false, error: `${lan.name} is not a collapsed LAN \u2014 there is nothing to expand.`, warnings: [] };
     pushUndo();
     const lanId = lan.id;
@@ -5856,12 +5920,265 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       }
     });
     state.devices = state.devices.filter((device) => device.id !== lanId);
+    syncGroups();
     state.selectedId = lan.config?.anchorId || null;
     state.configuringId = null;
     state.linkStartId = null;
     sync().syncPanel();
     sync().render();
     return { ok: true, message: `Expanded ${lan.name}.`, warnings: [] };
+  }
+  var GROUP_DEFAULT_SIZE = 8;
+  var GROUP_MAX_SIZE = 48;
+  var newId = () => crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
+  function asOneChange(run2) {
+    const was = state.isApplyingCompositeChange;
+    state.isApplyingCompositeChange = true;
+    try {
+      run2();
+    } finally {
+      state.isApplyingCompositeChange = was;
+    }
+  }
+  function groupMembers(group) {
+    if (group?.type !== "group") return [];
+    return (group.config?.members ?? []).map((id) => getDevice(id)).filter((device) => !!device);
+  }
+  function isPoweredOff(device) {
+    if (device.type !== "group") return !!device.poweredOff;
+    const members = groupMembers(device);
+    return members.length > 0 && members.every((member) => member.poweredOff);
+  }
+  function groupOf(device) {
+    if (!device?.collapsedBy) return void 0;
+    const holder = getDevice(device.collapsedBy);
+    return holder?.type === "group" ? holder : void 0;
+  }
+  function addGroupMember(group) {
+    const size = deviceSize("computer");
+    const pc = {
+      id: newId(),
+      type: "computer",
+      name: nextName("computer"),
+      x: group.x,
+      y: group.y,
+      width: size.width,
+      height: size.height,
+      config: defaultDeviceConfig("computer"),
+      hidden: true,
+      collapsedBy: group.id
+    };
+    pc.config.macAddress = randomMac();
+    state.devices.push(pc);
+    ensureConfig(group).members = [...group.config.members ?? [], pc.id];
+    return pc;
+  }
+  function aggregateCables(link) {
+    if (!link?.proxy) return [];
+    const a = getDevice(link.from), b = getDevice(link.to);
+    const group = a?.type === "group" ? a : b?.type === "group" ? b : void 0;
+    const peer = group === a ? b : a;
+    if (!group || !peer) return [];
+    const members = new Set(group.config?.members ?? []);
+    return linksFor(peer.id).filter((cable) => !cable.proxy && members.has(cable.from === peer.id ? cable.to : cable.from));
+  }
+  function groupCabling(group) {
+    const byPeer = /* @__PURE__ */ new Map();
+    const uncabled = [];
+    for (const member of groupMembers(group)) {
+      const cable = linksFor(member.id).find((link) => !link.proxy);
+      if (!cable) {
+        uncabled.push(member);
+        continue;
+      }
+      const peer = getDevice(cable.from === member.id ? cable.to : cable.from);
+      if (!peer) continue;
+      const entry = byPeer.get(peer.id);
+      if (entry) entry.cables.push(cable);
+      else byPeer.set(peer.id, { peer, cables: [cable] });
+    }
+    return { peers: [...byPeer.values()], uncabled };
+  }
+  function freeEthernetPorts(device) {
+    return Math.max(0, portCapacity(device, "ethernet") - occupiedPorts(device.id, "ethernet").size);
+  }
+  function connectGroup(a, b) {
+    state.linkStartId = null;
+    const refuse = (error) => {
+      sync().render();
+      return { ok: false, error, warnings: [], created: false };
+    };
+    if (a.type === "group" && b.type === "group") return refuse("Two workstation groups cannot be cabled to each other \u2014 connect each to a switch.");
+    const group = a.type === "group" ? a : b;
+    const peer = group === a ? b : a;
+    if (peer.type === "lan") return refuse(`${peer.name} is a collapsed LAN \u2014 expand it and connect ${group.name} to its switch.`);
+    if (hasSingleNic(peer.type)) return refuse(`${peer.name} has a single NIC \u2014 connect ${group.name} to a switch, which takes one cable per workstation.`);
+    const { peers, uncabled } = groupCabling(group);
+    const already = peers.find((entry) => entry.peer.id === peer.id)?.cables.length ?? 0;
+    const proxy = () => state.links.find((link) => link.proxy && aggregateCables(link).length > 0 && (link.from === group.id || link.to === group.id) && (link.from === peer.id || link.to === peer.id));
+    if (!uncabled.length) {
+      if (already) return { ok: true, message: `${group.name} \u2194 ${peer.name} are already linked (${already} ${plural(already, "cable")}).`, warnings: [], link: proxy(), created: false };
+      return refuse(`Every workstation in ${group.name} is already cabled \u2014 remove that connection first to move it.`);
+    }
+    const reason = linkBlockReason(uncabled[0].id, peer.id);
+    if (reason) return refuse(reason);
+    const free = freeEthernetPorts(peer);
+    if (!free) return refuse(`${peer.name} has no free port \u2014 give it more ports, or connect ${group.name} to another switch.`);
+    const taking = uncabled.slice(0, free);
+    pushUndo();
+    asOneChange(() => taking.forEach((member) => addLink(member.id, peer.id)));
+    const left = uncabled.length - taking.length;
+    const warnings = left ? [`${peer.name} had ${free} free ${plural(free, "port")}, so ${left} ${plural(left, "workstation")} in ${group.name} ${left === 1 ? "has" : "have"} no cable yet \u2014 connect ${group.name} to another switch, or give ${peer.name} more ports.`] : [];
+    state.selectedId = group.id;
+    sync().syncPanel();
+    sync().render();
+    return { ok: true, message: `Cabled ${taking.length} ${plural(taking.length, "workstation")} in ${group.name} to ${peer.name}, one cable each.`, warnings, link: proxy(), created: true };
+  }
+  var plural = (n, word) => n === 1 ? word : `${word}s`;
+  function resizeGroup(group, count) {
+    if (group?.type !== "group") return { ok: false, error: `${group?.name ?? "That"} is not a workstation group.`, warnings: [] };
+    if (!Number.isInteger(count) || count < 1 || count > GROUP_MAX_SIZE) {
+      return { ok: false, error: `A workstation group holds 1 to ${GROUP_MAX_SIZE} workstations.`, warnings: [] };
+    }
+    const members = groupMembers(group);
+    if (count === members.length) return { ok: true, message: `${group.name} already holds ${count} ${plural(count, "workstation")}.`, warnings: [] };
+    pushUndo();
+    const warnings = [];
+    if (count < members.length) {
+      const leaving = members.slice(count).map((member) => member.id);
+      const neighbours = removeDevices(leaving);
+      dropTerminalSessions(leaving);
+      linksChanged(neighbours);
+    } else {
+      const { peers } = groupCabling(group);
+      const added = [];
+      for (let n = members.length; n < count; n++) added.push(addGroupMember(group));
+      if (peers.length === 1) {
+        const peer = peers[0].peer;
+        const taking = added.slice(0, freeEthernetPorts(peer));
+        asOneChange(() => taking.forEach((member) => addLink(member.id, peer.id)));
+        const left = added.length - taking.length;
+        if (left) warnings.push(`${peer.name} has no free port for ${left} of the new ${plural(added.length, "workstation")} \u2014 connect ${group.name} to another switch, or give ${peer.name} more ports.`);
+      } else if (peers.length > 1) {
+        warnings.push(`${group.name} is cabled to ${peers.length} devices, so the new ${plural(added.length, "workstation")} ${added.length === 1 ? "has" : "have"} no cable yet \u2014 connect ${group.name} to the one that should take them.`);
+      }
+    }
+    syncGroups();
+    sync().syncPanel();
+    sync().syncTerminal();
+    sync().render();
+    return { ok: true, message: `${group.name} now holds ${count} ${plural(count, "workstation")}.`, warnings };
+  }
+  function gatherGroup(members, name) {
+    const fail2 = (error) => ({ ok: false, error, warnings: [] });
+    if (!members.length) return fail2("A workstation group needs at least one PC.");
+    if (members.length > GROUP_MAX_SIZE) return fail2(`A workstation group holds at most ${GROUP_MAX_SIZE} workstations.`);
+    if (new Set(members.map((member) => member.id)).size !== members.length) return fail2("Each PC can be named once.");
+    for (const member of members) {
+      if (member.type !== "computer") return fail2(`${member.name} is not a client PC \u2014 a workstation group holds client PCs.`);
+      if (member.hidden) return fail2(`${member.name} is already inside ${getDevice(member.collapsedBy ?? null)?.name ?? "a group"}.`);
+    }
+    const groupName = (name ?? "").trim();
+    if (groupName) {
+      const taken = deviceNameBlockReason(groupName);
+      if (taken) return fail2(taken);
+    }
+    pushUndo();
+    const size = deviceSize("group");
+    const group = {
+      id: newId(),
+      type: "group",
+      name: groupName || nextName("group"),
+      x: Math.round(members.reduce((sum, member) => sum + member.x, 0) / members.length),
+      y: Math.round(members.reduce((sum, member) => sum + member.y, 0) / members.length),
+      width: size.width,
+      height: size.height,
+      config: { members: members.map((member) => member.id) }
+    };
+    for (const member of members) {
+      member.hidden = true;
+      member.collapsedBy = group.id;
+    }
+    state.devices.push(group);
+    syncGroups();
+    state.selectedId = group.id;
+    state.configuringId = null;
+    state.linkStartId = null;
+    sync().syncPanel();
+    sync().render();
+    return { ok: true, message: `Grouped ${members.length} ${plural(members.length, "PC")} as ${group.name}.`, warnings: [], group };
+  }
+  function ungroup(group) {
+    if (group?.type !== "group") return { ok: false, error: `${group?.name ?? "That"} is not a workstation group.`, warnings: [] };
+    if (group.hidden) return { ok: false, error: `${group.name} is inside a collapsed LAN \u2014 expand the LAN first.`, warnings: [] };
+    pushUndo();
+    const members = groupMembers(group);
+    const ids = new Set(members.map((member) => member.id));
+    const columns = Math.ceil(Math.sqrt(members.length));
+    const rows = Math.ceil(members.length / columns);
+    members.forEach((member, index) => {
+      member.hidden = false;
+      delete member.collapsedBy;
+      member.x = Math.round(group.x + (index % columns - (columns - 1) / 2) * 150);
+      member.y = Math.round(group.y + (Math.floor(index / columns) - (rows - 1) / 2) * 160);
+    });
+    state.links = state.links.filter((link) => !(link.proxy && (link.from === group.id || link.to === group.id)));
+    for (const link of state.links) {
+      if (!ids.has(link.from) && !ids.has(link.to)) continue;
+      link.hidden = false;
+      delete link.collapsedBy;
+    }
+    state.devices = state.devices.filter((device) => device.id !== group.id);
+    state.selectedId = null;
+    state.configuringId = null;
+    state.linkStartId = null;
+    sync().syncPanel();
+    sync().render();
+    return { ok: true, message: `Ungrouped ${group.name} into ${members.length} ${plural(members.length, "PC")}.`, warnings: [] };
+  }
+  function syncGroups() {
+    const groups = state.devices.filter((device) => device.type === "group");
+    if (!groups.length) return;
+    const emptied = /* @__PURE__ */ new Set();
+    const wanted = /* @__PURE__ */ new Map();
+    for (const group of groups) {
+      const members = groupMembers(group).filter((member) => member.collapsedBy === group.id);
+      ensureConfig(group).members = members.map((member) => member.id);
+      if (!members.length) {
+        emptied.add(group.id);
+        continue;
+      }
+      if (group.hidden) continue;
+      const ids = new Set(group.config.members);
+      const peers = /* @__PURE__ */ new Set();
+      for (const link of state.links) {
+        if (link.proxy) continue;
+        const fromIn = ids.has(link.from), toIn = ids.has(link.to);
+        if (!fromIn && !toIn) continue;
+        link.hidden = true;
+        link.collapsedBy = group.id;
+        const peer = fromIn && toIn ? void 0 : getDevice(fromIn ? link.to : link.from);
+        if (peer && !peer.hidden) peers.add(peer.id);
+      }
+      wanted.set(group.id, peers);
+    }
+    const kept = state.links.filter((link) => {
+      if (!link.proxy) return true;
+      if (emptied.has(link.from) || emptied.has(link.to)) return false;
+      const groupId = wanted.has(link.from) ? link.from : wanted.has(link.to) ? link.to : null;
+      if (!groupId) return true;
+      const peers = wanted.get(groupId);
+      const peerId = link.from === groupId ? link.to : link.from;
+      return peers.delete(peerId);
+    });
+    for (const [groupId, peers] of wanted) {
+      for (const peerId of peers) kept.push({ id: newId(), from: groupId, to: peerId, proxy: true, collapsedBy: groupId });
+    }
+    if (kept.length !== state.links.length || kept.some((link, index) => link !== state.links[index])) state.links = kept;
+    if (emptied.size) {
+      state.devices = state.devices.filter((device) => !emptied.has(device.id));
+      if (state.selectedId && emptied.has(state.selectedId)) state.selectedId = null;
+    }
   }
   function routerInterfaceFor(router, peerId, vlanTag) {
     const config = ensureConfig(router);
@@ -7303,6 +7620,18 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     if (statusText) parts.push(statusText);
     return parts.join(" \xB7 ");
   }
+  function aggregateLabel(cables) {
+    return `\xD7${cables} ${cables === 1 ? "cable" : "cables"}`;
+  }
+  function groupLabelLines(group, showAddresses) {
+    const members = groupMembers(group);
+    const lines = [`${members.length} ${members.length === 1 ? "workstation" : "workstations"}`];
+    if (showAddresses) {
+      const addressed = members.filter((member) => member.config?.ipv4Address).length;
+      lines.push(addressed === 0 ? "unassigned" : addressed === members.length ? "all addressed" : `${addressed} of ${members.length} addressed`);
+    }
+    return lines;
+  }
   var roundForLabel = (n) => String(Math.round(n * 100) / 100);
   var LABEL_HEIGHT = 12;
   var LABEL_LIFT = 8;
@@ -7356,6 +7685,10 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       lines += 13;
       wide = true;
     }
+    if (device.type === "group") {
+      lines += 15 * groupLabelLines(device, state.options.showIpAddresses).length;
+      wide = true;
+    }
     if (!lines) return [icon];
     const width = wide ? Math.max(device.width + 10, 108) : device.width + 10;
     return [icon, { x: device.x - width / 2, y: device.y + device.height / 2 + 10, w: width, h: lines }];
@@ -7391,14 +7724,15 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     if (!isVisibleDevice(from) || !isVisibleDevice(to) || link.hidden) return;
     const linkSelected = state.selectedLinkId === link.id;
     const active2 = linkSelected || state.selectedId === from.id || state.selectedId === to.id || state.linkStartId === from.id || state.linkStartId === to.id;
-    const captureLink = state.inspectedCapture?.linkId === link.id;
-    const shut = !!link.shutdown;
+    const bundle = aggregateCables(link);
+    const captureLink = state.inspectedCapture?.linkId === link.id || bundle.some((cable) => cable.id === state.inspectedCapture?.linkId);
+    const shut = bundle.length ? bundle.every((cable) => cable.shutdown) : !!link.shutdown;
     const wireless = !!link.wireless;
     const unauth = wireless && !wifiLinkAuthenticated(link);
     const blocked = !!link.stpBlocked && !shut && !unauth;
     const macsec = macsecState(link);
     const linkColor = captureLink ? colors.selected : active2 ? cssColor("--link-active") : shut || unauth || macsec === "failed" ? cssColor("--danger") : blocked ? cssColor("--stp-block") : macsec === "secured" ? "#14b8a6" : linkColorFor(from, to);
-    const dimmed = from.poweredOff || to.poweredOff;
+    const dimmed = isPoweredOff(from) || isPoweredOff(to);
     const trunk = isTrunkLink(from, to);
     ctx.save();
     if (dimmed) ctx.globalAlpha = 0.3;
@@ -7414,7 +7748,20 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     if (shut) ctx.setLineDash([6, 5]);
     else if (blocked) ctx.setLineDash([11, 5]);
     else if (wireless) ctx.setLineDash([2, 6]);
-    if (trunk) {
+    if (bundle.length) {
+      const dx = to.x - from.x;
+      const dy = to.y - from.y;
+      const len = Math.hypot(dx, dy) || 1;
+      ctx.lineWidth = captureLink ? 2.5 : active2 ? 2 : 1.5;
+      for (const offset of [-4, 0, 4]) {
+        const nx = -dy / len * offset;
+        const ny = dx / len * offset;
+        ctx.beginPath();
+        ctx.moveTo(from.x + nx, from.y + ny);
+        ctx.lineTo(to.x + nx, to.y + ny);
+        ctx.stroke();
+      }
+    } else if (trunk) {
       const dx = to.x - from.x;
       const dy = to.y - from.y;
       const len = Math.hypot(dx, dy) || 1;
@@ -7445,7 +7792,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     ctx.fill();
     ctx.stroke();
     const status = linkStatusLabel({ shut, unauth, blocked, macsec });
-    const label = linkLabelText(link, status?.text ?? null);
+    const label = bundle.length ? [aggregateLabel(bundle.length), status?.text].filter(Boolean).join(" \xB7 ") : linkLabelText(link, status?.text ?? null);
     if (label) {
       ctx.globalAlpha = 1;
       ctx.font = FONT_SMALL;
@@ -7566,10 +7913,10 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const selected = state.selectedId === device.id;
     const linking = state.linkStartId === device.id;
     const cap = state.inspectedCapture;
-    const captureEndpoint = !!cap && (cap.fromDeviceId === device.id || cap.toDeviceId === device.id);
+    const captureEndpoint = !!cap && (drawnDevice(getDevice(cap.fromDeviceId)) === device || drawnDevice(getDevice(cap.toDeviceId)) === device);
     const palette = devicePalette(device.type);
     ctx.save();
-    if (device.poweredOff) ctx.globalAlpha = 0.35;
+    if (isPoweredOff(device)) ctx.globalAlpha = 0.35;
     if (selected || linking || captureEndpoint) {
       ctx.strokeStyle = selected || captureEndpoint ? colors.selected : cssColor("--link-active");
       ctx.lineWidth = 4;
@@ -7586,12 +7933,33 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     if (device.type === "switch" && device.config?.managed) drawManagedBadge(device, palette);
     if (device.type === "switch" && isRootBridge(device)) drawRootBridgeBadge(device);
     if (device.type === "router" && device.config?.role === "border") drawBorderBadge(device);
+    if (device.type === "group") drawGroupBadge(device);
+    ctx.restore();
+  }
+  function drawGroupBadge(device) {
+    const count = device.id ? groupMembers(device).length : GROUP_DEFAULT_SIZE;
+    const text = `\xD7${count}`;
+    ctx.save();
+    ctx.font = "bold 11px system-ui, sans-serif";
+    const w = Math.max(22, ctx.measureText(text).width + 10);
+    const x = device.x + device.width / 2 - w / 2 - 4;
+    const y = device.y - device.height / 2 + 13;
+    ctx.fillStyle = cssColor("--pc-stroke");
+    ctx.strokeStyle = cssColor("--panel");
+    ctx.lineWidth = 1.6;
+    roundRect(x - w / 2, y - 9, w, 18, 9);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = cssColor("--panel");
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(text, x, y + 0.5);
     ctx.restore();
   }
   function drawDevice(device) {
     if (device.hidden) return;
     ctx.save();
-    if (device.poweredOff) ctx.globalAlpha = 0.35;
+    if (isPoweredOff(device)) ctx.globalAlpha = 0.35;
     ctx.textAlign = "center";
     ctx.textBaseline = "top";
     let labelY = device.y + device.height / 2 + 10;
@@ -7601,6 +7969,14 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       const label = clampText(device.name, device.width + 10);
       ctx.fillText(label, device.x, labelY);
       labelY += 17;
+    }
+    if (device.type === "group") {
+      ctx.font = FONT_SECONDARY;
+      ctx.fillStyle = cssColor("--muted");
+      for (const line of groupLabelLines(device, state.options.showIpAddresses)) {
+        ctx.fillText(line, device.x, labelY);
+        labelY += 15;
+      }
     }
     if (isHost(device.type) && state.options.showIpAddresses) {
       ctx.font = FONT_SECONDARY;
@@ -10329,7 +10705,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   var STATE_RANK = { init: 1, "2-way": 2, exstart: 3, exchange: 4, loading: 5, full: 6 };
   var STATE_TEXT = { init: "Init", "2-way": "2-Way", exstart: "ExStart", exchange: "Exchange", loading: "Loading", full: "Full" };
   var synchronising = (n) => STATE_RANK[n.state] >= STATE_RANK.exchange;
-  var plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
+  var plural2 = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
   var headerOf = (lsa) => ({ kind: lsa.kind, id: lsa.id, advRouter: lsa.advRouter, area: lsa.area, seq: lsa.seq });
   var neighbourKey = (ifaceName2, routerId) => `${ifaceName2}|${routerId}`;
   function speaks(iface) {
@@ -10567,7 +10943,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     stillWanted(ctx2.me, n);
     if (n.wanted.length) {
       n.state = "loading";
-      logStep(ctx2.device, "sim-ospf", `Database descriptions exchanged with ${n.name}: it holds ${plural(n.wanted.length, "LSA")} this router lacks (${namesOf(n.wanted)}) \u2014 requesting ${n.wanted.length === 1 ? "it" : "them"} (Loading)`);
+      logStep(ctx2.device, "sim-ospf", `Database descriptions exchanged with ${n.name}: it holds ${plural2(n.wanted.length, "LSA")} this router lacks (${namesOf(n.wanted)}) \u2014 requesting ${n.wanted.length === 1 ? "it" : "them"} (Loading)`);
       out.push(unicast(ctx2.router, ctx2.iface, n, { packet: "lsr", headers: n.wanted.map(headerOf) }));
     } else {
       n.state = "full";
@@ -10593,7 +10969,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         n.seq = p.seq ?? 0;
         n.state = "exchange";
         const headers = describe(me, iface);
-        logStep(device, "sim-ospf", `${sender.device.name} has the higher router id (${sender.routerIdText} > ${router.routerIdText}), so it is master: adopting its sequence number ${n.seq} and describing this router's database \u2014 ${plural(headers.length, "LSA header")} (Exchange)`);
+        logStep(device, "sim-ospf", `${sender.device.name} has the higher router id (${sender.routerIdText} > ${router.routerIdText}), so it is master: adopting its sequence number ${n.seq} and describing this router's database \u2014 ${plural2(headers.length, "LSA header")} (Exchange)`);
         out.push(unicast(router, iface, n, { packet: "dbd", init: false, more: false, master: false, seq: n.seq, headers }));
         return out;
       }
@@ -10603,7 +10979,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         const fresh = noteWanted(me, n, p.headers);
         n.seq++;
         const headers = describe(me, iface);
-        logStep(device, "sim-ospf", `${sender.device.name} follows as slave and describes its database: ${plural(p.headers?.length ?? 0, "LSA header")}, ${fresh} new here. Describing this router's in return \u2014 ${plural(headers.length, "LSA header")}, sequence ${n.seq} (Exchange)`);
+        logStep(device, "sim-ospf", `${sender.device.name} follows as slave and describes its database: ${plural2(p.headers?.length ?? 0, "LSA header")}, ${fresh} new here. Describing this router's in return \u2014 ${plural2(headers.length, "LSA header")}, sequence ${n.seq} (Exchange)`);
         out.push(unicast(router, iface, n, { packet: "dbd", init: false, more: false, master: true, seq: n.seq, headers }));
         return out;
       }
@@ -10611,7 +10987,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       if (!n.master && p.master && p.seq === n.seq + 1) {
         n.seq = p.seq;
         const fresh = noteWanted(me, n, p.headers);
-        logStep(device, "sim-ospf", `The master ${sender.device.name} describes its database: ${plural(p.headers?.length ?? 0, "LSA header")}, ${fresh} new here. Echoing sequence ${n.seq} to acknowledge it`);
+        logStep(device, "sim-ospf", `The master ${sender.device.name} describes its database: ${plural2(p.headers?.length ?? 0, "LSA header")}, ${fresh} new here. Echoing sequence ${n.seq} to acknowledge it`);
         out.push(unicast(router, iface, n, { packet: "dbd", init: false, more: false, master: false, seq: n.seq, headers: [] }));
         finishExchange(ctx2, n, out);
         return out;
@@ -10641,7 +11017,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       logStep(device, "sim-drop", `Link State Request from ${sender.device.name} names LSAs this router does not hold \u2014 nothing to send`);
       return [];
     }
-    logStep(device, "sim-ospf", `${sender.device.name} requests ${plural(lsas.length, "LSA")} (${namesOf(lsas)}) \u2014 sending ${lsas.length === 1 ? "it" : "them"} whole in a Link State Update`);
+    logStep(device, "sim-ospf", `${sender.device.name} requests ${plural2(lsas.length, "LSA")} (${namesOf(lsas)}) \u2014 sending ${lsas.length === 1 ? "it" : "them"} whole in a Link State Update`);
     return [unicast(router, iface, n, { packet: "lsu", lsas })];
   }
   function onLsu(ctx2) {
@@ -10664,8 +11040,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       me.lsdb[key] = lsa;
       fresh.push(lsa);
     }
-    const already = held ? `${fresh.length ? "; " : ""}${plural(held, "LSA")} already held, so not flooded again` : "";
-    logStep(device, fresh.length ? "sim-ospf" : "sim-learn", `Link State Update from ${sender.device.name}: ${fresh.length ? `installed ${plural(fresh.length, "new LSA")} (${namesOf(fresh)})` : ""}${already} \u2014 acknowledging`);
+    const already = held ? `${fresh.length ? "; " : ""}${plural2(held, "LSA")} already held, so not flooded again` : "";
+    logStep(device, fresh.length ? "sim-ospf" : "sim-learn", `Link State Update from ${sender.device.name}: ${fresh.length ? `installed ${plural2(fresh.length, "new LSA")} (${namesOf(fresh)})` : ""}${already} \u2014 acknowledging`);
     out.push(unicast(router, iface, n, { packet: "lsack", headers: (p.lsas ?? []).map(headerOf) }));
     if (fresh.length) {
       for (const other of Object.values(me.neighbours)) {
@@ -10693,13 +11069,13 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       if (to.length === 0) continue;
       const designated = !!roles && roles.mine === "DROther";
       const why = arrival ? `back out ${iface.name} as the designated router, so the rest of the segment gets ${scoped.length === 1 ? "it" : "them"}` : `out ${iface.name}`;
-      logStep(device, "sim-forward", `Flooding ${plural(scoped.length, "new LSA")} ${why} to ${to.map((n) => n.name).join(", ")}${designated ? ` (to the designated routers, ${OSPF_DESIGNATED_IP})` : ""}`);
+      logStep(device, "sim-forward", `Flooding ${plural2(scoped.length, "new LSA")} ${why} to ${to.map((n) => n.name).join(", ")}${designated ? ` (to the designated routers, ${OSPF_DESIGNATED_IP})` : ""}`);
       out.push(send(router, iface, designated ? OSPF_DESIGNATED_MAC : OSPF_ALL_ROUTERS_MAC, designated ? OSPF_DESIGNATED_IP : OSPF_ALL_ROUTERS_IP, { packet: "lsu", lsas: scoped }));
     }
   }
   function onLsAck(ctx2) {
     const count = ctx2.p.headers?.length ?? 0;
-    logStep(ctx2.device, "sim-learn", `${ctx2.sender.device.name} acknowledges ${plural(count, "LSA")} \u2014 no need to send ${count === 1 ? "it" : "them"} again`);
+    logStep(ctx2.device, "sim-learn", `${ctx2.sender.device.name} acknowledges ${plural2(count, "LSA")} \u2014 no need to send ${count === 1 ? "it" : "them"} again`);
     return [];
   }
   function ospfExchangeOutcome() {
@@ -10731,7 +11107,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       }
       if (missing2.length) {
         const named = model.lsas.filter((lsa) => missing2.includes(ospfLsaKey(lsa)));
-        problems.push(`${router.device.name}: its link-state database lacks ${plural(missing2.length, "LSA")} it should hold (${namesOf(named)})`);
+        problems.push(`${router.device.name}: its link-state database lacks ${plural2(missing2.length, "LSA")} it should hold (${namesOf(named)})`);
       }
       for (const note of ospfAdjacencyNotes(router.device, model.topology)) {
         if (notes.length < 8 && !notes.includes(`${router.device.name}: ${note}`)) notes.push(`${router.device.name}: ${note}`);
@@ -10743,9 +11119,9 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const adjacencies = `${outcome.full} of ${outcome.expected} ${outcome.expected === 1 ? "adjacency" : "adjacencies"} Full`;
     const lines = [];
     if (outcome.ok) {
-      lines.push(outcome.expected === 0 ? `OSPF: ${plural(outcome.routers, "router")} sent Hellos, but no two are neighbours \u2014 no adjacency to form.` : `OSPF converged: ${plural(outcome.routers, "router")}, ${adjacencies}, every link-state database synchronised (${plural(outcome.lsas, "LSA")}).`);
+      lines.push(outcome.expected === 0 ? `OSPF: ${plural2(outcome.routers, "router")} sent Hellos, but no two are neighbours \u2014 no adjacency to form.` : `OSPF converged: ${plural2(outcome.routers, "router")}, ${adjacencies}, every link-state database synchronised (${plural2(outcome.lsas, "LSA")}).`);
     } else {
-      lines.push(`OSPF exchange incomplete: ${plural(outcome.routers, "router")}, ${adjacencies}.`);
+      lines.push(`OSPF exchange incomplete: ${plural2(outcome.routers, "router")}, ${adjacencies}.`);
       for (const problem of outcome.problems.slice(0, 8)) lines.push(`  ${problem}`);
       if (outcome.problems.length > 8) lines.push(`  \u2026 and ${outcome.problems.length - 8} more`);
       lines.push("  The routing table is computed from the configuration, not from these packets, so `show ip route` still lists the OSPF routes: find what stopped the packets (the Sim Log names each drop).");
@@ -10776,7 +11152,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     if (!model) MODELS2.set(run2, model = buildModel());
     return model;
   }
-  var plural2 = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
+  var plural3 = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
   var networkText = (network) => network === DEFAULT_ROUTE ? "the default route" : network;
   function namesOf2(networks) {
     const shown = networks.slice(0, 4).map(networkText).join(", ");
@@ -10909,8 +11285,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       logStep(device, "sim-learn", `Request from ${sender.device.name} on ${facing.iface.name}: this router has no route to offer there \u2014 nothing to answer`);
       return [];
     }
-    const withheld = ad.splitHorizon ? `; ${plural2(ad.splitHorizon, "route")} learned on ${facing.iface.name} itself ${ad.splitHorizon === 1 ? "is" : "are"} left out (split horizon: a route is never advertised back the way it came)` : "";
-    logStep(device, "sim-rip", `Request from ${sender.device.name} (${ipv4.srcIp}) on ${facing.iface.name}: it asks for the whole routing table \u2014 answering it directly with ${plural2(ad.entries.length, "route")} (${namesOf2(ad.entries.map((e) => e.network))})${withheld}`);
+    const withheld = ad.splitHorizon ? `; ${plural3(ad.splitHorizon, "route")} learned on ${facing.iface.name} itself ${ad.splitHorizon === 1 ? "is" : "are"} left out (split horizon: a route is never advertised back the way it came)` : "";
+    logStep(device, "sim-rip", `Request from ${sender.device.name} (${ipv4.srcIp}) on ${facing.iface.name}: it asks for the whole routing table \u2014 answering it directly with ${plural3(ad.entries.length, "route")} (${namesOf2(ad.entries.map((e) => e.network))})${withheld}`);
     return [send2(facing, frame.srcMac, ipv4.srcIp, { command: "response", routes: ad.entries })];
   }
   function onResponse(ctx2) {
@@ -10945,11 +11321,11 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const parts = [];
     if (installed.length) parts.push(`installed ${installed.join(", ")} via ${ipv4.srcIp}`);
     if (improved.length) parts.push(`a shorter path to ${improved.join(", ")} via ${ipv4.srcIp}`);
-    if (known2) parts.push(`${plural2(known2, "route")} already known at an equal or better metric`);
-    if (connected) parts.push(`${plural2(connected, "network")} directly connected here, so not learned`);
+    if (known2) parts.push(`${plural3(known2, "route")} already known at an equal or better metric`);
+    if (connected) parts.push(`${plural3(connected, "network")} directly connected here, so not learned`);
     if (ownDefault) parts.push("the default route ignored \u2014 this router has its own way out to the internet");
     const what = p.triggered ? "Triggered update" : "Response";
-    logStep(device, changed.length ? "sim-rip" : "sim-learn", `${what} from ${sender.device.name} on ${facing.iface.name} (${plural2(p.routes.length, "route")}): ${parts.join("; ") || "nothing in it"}${changed.length ? "" : " \u2014 the table is unchanged, so there is nothing to pass on"}`);
+    logStep(device, changed.length ? "sim-rip" : "sim-learn", `${what} from ${sender.device.name} on ${facing.iface.name} (${plural3(p.routes.length, "route")}): ${parts.join("; ") || "nothing in it"}${changed.length ? "" : " \u2014 the table is unchanged, so there is nothing to pass on"}`);
     if (changed.length === 0) return [];
     const only = new Set(changed.map((route) => route.network));
     const out = [];
@@ -10965,7 +11341,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       out.push(send2(iface, RIP_GROUP_MAC, RIP_GROUP_IP, { command: "response", routes: ad.entries, triggered: true }));
     }
     if (out.length) {
-      logStep(device, "sim-forward", `The table changed, so ${device.name} tells its neighbours at once (a triggered update, to ${RIP_GROUP_IP}): ${plural2(only.size, "changed route")} out ${sentOn.join(", ")}, each one hop further${quiet.map((q) => `; ${q}`).join("")}`);
+      logStep(device, "sim-forward", `The table changed, so ${device.name} tells its neighbours at once (a triggered update, to ${RIP_GROUP_IP}): ${plural3(only.size, "changed route")} out ${sentOn.join(", ")}, each one hop further${quiet.map((q) => `; ${q}`).join("")}`);
     } else {
       logStep(device, "sim-learn", `The table changed, but ${device.name} has nobody to tell: ${quiet.join("; ") || "no interface sends RIP"}`);
     }
@@ -10995,7 +11371,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       const name = view.device.name;
       if (missing2.length) {
         const blocked = view.ripIfaces.map((i) => i.iface.link ? linkDataBlockReason(i.iface.link) : null).find((reason) => !!reason);
-        problems.push(`${name}: never learned ${plural2(missing2.length, "route")} it should (${namesOf2(missing2)})${blocked ? `. ${blocked}` : ""}`);
+        problems.push(`${name}: never learned ${plural3(missing2.length, "route")} it should (${namesOf2(missing2)})${blocked ? `. ${blocked}` : ""}`);
       }
       if (longer.length) problems.push(`${name}: holds ${longer.slice(0, 4).join(", ")}${longer.length > 4 ? ", \u2026" : ""} \u2014 the update carrying the shorter path never arrived`);
       if (odd.length) problems.push(`${name}: learned ${odd.slice(0, 4).join(", ")}${odd.length > 4 ? ", \u2026" : ""}`);
@@ -11005,9 +11381,9 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   function ripOutcomeLines(outcome) {
     const lines = [];
     if (outcome.ok) {
-      lines.push(outcome.expected === 0 ? `RIP: ${plural2(outcome.routers, "router")} asked for routes, and none had anything to learn \u2014 no two RIP routers exchange routes here.` : `RIP converged: ${plural2(outcome.routers, "router")}, ${plural2(outcome.learned, "route")} learned \u2014 every routing table matches the one computed from the configuration.`);
+      lines.push(outcome.expected === 0 ? `RIP: ${plural3(outcome.routers, "router")} asked for routes, and none had anything to learn \u2014 no two RIP routers exchange routes here.` : `RIP converged: ${plural3(outcome.routers, "router")}, ${plural3(outcome.learned, "route")} learned \u2014 every routing table matches the one computed from the configuration.`);
     } else {
-      lines.push(`RIP exchange incomplete: ${plural2(outcome.routers, "router")}, ${outcome.learned} of ${plural2(outcome.expected, "route")} learned.`);
+      lines.push(`RIP exchange incomplete: ${plural3(outcome.routers, "router")}, ${outcome.learned} of ${plural3(outcome.expected, "route")} learned.`);
       for (const problem of outcome.problems.slice(0, 8)) lines.push(`  ${problem}`);
       if (outcome.problems.length > 8) lines.push(`  \u2026 and ${outcome.problems.length - 8} more`);
       lines.push("  The routing table is computed from the configuration, not from these packets, so `show ip route` still lists the RIP routes: find what stopped the packets (the Sim Log names each drop).");
@@ -11729,15 +12105,26 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   var pendingBootRun = false;
   var bootRunActive = false;
   var bootUndoPending = false;
+  var bootForceDhcp = false;
   function hostNeedsBoot(device) {
     return !!device && isBootable(device.type) && !device.poweredOff && !device.config?.ipv4Address && state.links.some((l) => isPhysicalLink(l) && !l.shutdown && (l.from === device.id || l.to === device.id));
   }
   function unconfiguredBootableHosts() {
     return state.devices.filter(hostNeedsBoot);
   }
+  function startDhcpFor(hosts) {
+    const queued = hosts.filter(hostNeedsBoot);
+    if (!queued.length) return 0;
+    bootQueue = queued.map((host) => host.id);
+    bootForceDhcp = true;
+    bootUndoPending = true;
+    bootNextHost();
+    return queued.length;
+  }
   function startNetworkBoot() {
     const sim = state.simulation;
     if (sim.status === "running" || sim.status === "paused") return false;
+    bootForceDhcp = false;
     if (!state.options.autoDhcp && !state.options.apipaFallback) {
       dom.modeLabel.textContent = "Auto-DHCP and APIPA fallback are both off \u2014 hosts won't self-configure (set a static IP, or run dhcp).";
       return false;
@@ -11756,7 +12143,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     while (bootQueue.length) {
       const device = getDevice(bootQueue.shift());
       if (!hostNeedsBoot(device)) continue;
-      if (state.options.autoDhcp) {
+      if (state.options.autoDhcp || bootForceDhcp) {
         const setup = buildDhcpEvents(device);
         if (typeof setup === "string") continue;
         dom.modeLabel.textContent = `Booting ${device.name} via DHCP...`;
@@ -17482,6 +17869,11 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     });
   }
   function renderLinkPanel(link) {
+    const bundle = aggregateCables(link);
+    if (bundle.length) {
+      renderAggregatePanel(link, bundle);
+      return;
+    }
     const fromDev = getDevice(link.from);
     const toDev = getDevice(link.to);
     const history = link.frameHistory || [];
@@ -17801,6 +18193,97 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       });
     }
   }
+  function selectInPanel(id) {
+    state.selectedId = id;
+    state.selectedLinkId = null;
+    state.configuringId = null;
+    syncPanel();
+    sync().render();
+  }
+  function renderGroupSection(group) {
+    const members = groupMembers(group);
+    const { peers, uncabled } = groupCabling(group);
+    const cabling = peers.map(({ peer, cables }) => `${escapeHtml(peer.name)} (${cables.length})`).join(", ");
+    return `
+      <p class="field-note">Stands for ${members.length} ordinary ${members.length === 1 ? "PC" : "PCs"}. Each has its own address, cable and terminal; connect the group to a switch to cable them all, one wire each.</p>
+      <div style="height: 10px"></div>
+      <div class="field">
+        <label for="groupSize">Workstations</label>
+        <input id="groupSize" type="number" min="1" max="${GROUP_MAX_SIZE}" step="1" value="${members.length}">
+      </div>
+      <p class="field-note" id="groupCabling">${peers.length ? `Cabled to ${cabling}.` : "Not cabled yet."}${uncabled.length ? ` ${uncabled.length} with no cable.` : ""}</p>
+      <div style="height: 10px"></div>
+      <button class="wide-button" id="groupDhcp" type="button">Request addresses (DHCP)</button>
+      <div style="height: 10px"></div>
+      <div class="field">
+        <label id="groupMembersLabel">Workstations in this group</label>
+        <div class="device-list" id="groupMemberList" role="group" aria-labelledby="groupMembersLabel">
+          ${members.map((member) => `
+          <button class="device-row group-member-row" data-member-id="${escapeHtml(member.id)}" type="button">
+            <span class="device-name">${escapeHtml(member.name)}</span>
+            <span class="device-type">${member.poweredOff ? "Off" : member.config?.ipv4Address ? `${escapeHtml(member.config.ipv4Address)}/${prefixOf(member.config)}${member.config.ipSource && member.config.ipSource !== "static" ? ` \xB7 ${escapeHtml(member.config.ipSource)}` : ""}` : "unassigned"}</span>
+          </button>`).join("")}
+        </div>
+      </div>
+    `;
+  }
+  function bindGroupControls(group) {
+    const size = document.getElementById("groupSize");
+    size?.addEventListener("change", () => {
+      const result = resizeGroup(group, Number(size.value));
+      dom.modeLabel.textContent = mutationText(result);
+      if (!result.ok) syncPanel();
+    });
+    size?.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") size.blur();
+    });
+    document.getElementById("groupDhcp")?.addEventListener("click", () => {
+      const busy = animatedRunBlockReason();
+      if (busy) {
+        dom.modeLabel.textContent = busy;
+        return;
+      }
+      const members = groupMembers(group);
+      const queued = startDhcpFor(members);
+      dom.modeLabel.textContent = queued ? `DHCP started for ${queued} ${queued === 1 ? "workstation" : "workstations"} in ${group.name}, one after another.` : members.every((member) => member.config?.ipv4Address) ? `Every workstation in ${group.name} already has an address.` : `No workstation in ${group.name} can ask for an address \u2014 each needs a cable and to be powered on.`;
+    });
+    document.querySelectorAll(".group-member-row").forEach((row) => {
+      row.addEventListener("click", () => selectInPanel(row.dataset.memberId ?? null));
+    });
+  }
+  function renderAggregatePanel(link, cables) {
+    const a = getDevice(link.from), b = getDevice(link.to);
+    const group = a?.type === "group" ? a : b;
+    const peer = group === a ? b : a;
+    if (!group || !peer) return;
+    const members = new Set(group.config?.members ?? []);
+    dom.detailsPanel.innerHTML = `
+    ${panelHeading("Link")}
+    <p class="field-note">${escapeHtml(group.name)} \u2194 ${escapeHtml(peer.name)}: one line for ${cables.length} ${cables.length === 1 ? "cable" : "cables"}, one per workstation. Each is a real cable with its own port on ${escapeHtml(peer.name)}.</p>
+    <div style="height: 10px"></div>
+    <div class="field">
+      <label id="aggregateCablesLabel">Cables</label>
+      <div class="device-list" id="aggregateCableList" role="group" aria-labelledby="aggregateCablesLabel">
+        ${cables.map((cable) => {
+      const member = getDevice(members.has(cable.from) ? cable.from : cable.to);
+      return `
+        <button class="device-row aggregate-cable-row" data-member-id="${escapeHtml(member?.id ?? "")}" type="button">
+          <span class="device-name">${escapeHtml(member?.name ?? "?")}</span>
+          <span class="device-type">${escapeHtml(peer.name)} ${escapeHtml(linkPortName(cable, peer.id) ?? "")}${cable.shutdown ? " \xB7 down" : ""}</span>
+        </button>`;
+    }).join("")}
+      </div>
+    </div>
+    <button class="wide-button danger" id="deleteSelectedLink" type="button">Remove all ${cables.length} ${cables.length === 1 ? "cable" : "cables"}</button>
+  `;
+    document.querySelectorAll(".aggregate-cable-row").forEach((row) => {
+      row.addEventListener("click", () => selectInPanel(row.dataset.memberId || null));
+    });
+    document.getElementById("deleteSelectedLink")?.addEventListener("click", () => {
+      deleteLink(link.id);
+      dom.modeLabel.textContent = `Removed ${cables.length} ${cables.length === 1 ? "cable" : "cables"} between ${group.name} and ${peer.name}.`;
+    });
+  }
   var INSPECTOR_SECTIONS = [
     {
       id: "identity",
@@ -17874,11 +18357,18 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
         </button>
         <div style="height: 10px"></div>
       ` : ""}
+      ${selected.type === "group" ? `
+        <button class="wide-button" id="ungroupSelected">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h16"></path><path d="M7 6l-3 3l3 3"></path><path d="M17 6l3 3l-3 3"></path><path d="M8 17h8"></path></svg>
+          Ungroup into PCs
+        </button>
+        <div style="height: 10px"></div>
+      ` : ""}
       ${selected.type !== "lan" ? `
         <div class="button-row">
-          <button class="row-button ${selected.poweredOff ? "" : "danger"}" id="togglePower">
+          <button class="row-button ${isPoweredOff(selected) ? "" : "danger"}" id="togglePower">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 6a7.75 7.75 0 1 0 10 0"></path><path d="M12 2v6"></path></svg>
-            ${selected.poweredOff ? "Power On" : "Power Off"}
+            ${isPoweredOff(selected) ? "Power On" : "Power Off"}
           </button>
           <button class="row-button danger" id="deleteSelected">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18"></path><path d="M8 6V4h8v2"></path><path d="M19 6l-1 14H6L5 6"></path></svg>
@@ -17893,7 +18383,11 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
         if (terminalButton) terminalButton.addEventListener("click", () => openTerminalFor(selected));
         const powerButton = document.getElementById("togglePower");
         if (powerButton) powerButton.addEventListener("click", () => {
-          dom.modeLabel.textContent = mutationText(setDevicePower(selected, !!selected.poweredOff));
+          dom.modeLabel.textContent = mutationText(setDevicePower(selected, isPoweredOff(selected)));
+        });
+        const ungroupButton = document.getElementById("ungroupSelected");
+        if (ungroupButton) ungroupButton.addEventListener("click", () => {
+          dom.modeLabel.textContent = mutationText(ungroup(selected));
         });
         const collapseButton = document.getElementById("collapseSelectedLan");
         if (collapseButton) collapseButton.addEventListener("click", () => {
@@ -18166,6 +18660,25 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       bind: bindAttackerControls
     },
     {
+      id: "group-member",
+      // a workstation inside a group: say so, and lead back to it
+      applies: (device) => !!groupOf(device),
+      render: (selected) => `
+      <p class="field-note">One of the workstations in ${escapeHtml(groupOf(selected)?.name ?? "")}.</p>
+      <button class="wide-button" id="backToGroup" type="button">Back to ${escapeHtml(groupOf(selected)?.name ?? "the group")}</button>
+      <div style="height: 10px"></div>
+    `,
+      bind(selected) {
+        document.getElementById("backToGroup")?.addEventListener("click", () => selectInPanel(groupOf(selected)?.id ?? null));
+      }
+    },
+    {
+      id: "group",
+      applies: (device) => device.type === "group",
+      render: renderGroupSection,
+      bind: bindGroupControls
+    },
+    {
       id: "hub",
       applies: (device) => device.type === "hub",
       render: (selected) => `
@@ -18256,12 +18769,12 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       <span class="device-type">${DEVICE_SPECS[device.type]?.label ?? "Device"}</span>
     </button>
   `).join("");
-    const cables = state.links.filter((link) => isPhysicalLink(link) && !link.hidden);
+    const cables = state.links.filter((link) => !link.hidden && (isPhysicalLink(link) || aggregateCables(link).length > 0));
     if (cables.length) {
       dom.deviceList.innerHTML += `<p class="device-list-heading" id="linkListHeading">Cables</p>` + cables.map((link) => `
     <button class="device-row link-row ${link.id === state.selectedLinkId ? "active" : ""}" data-link-id="${escapeHtml(link.id)}" type="button" aria-pressed="${link.id === state.selectedLinkId}">
       <span class="device-name">${escapeHtml(linkName(link))}</span>
-      <span class="device-type">${link.shutdown ? "Down" : link.wireless ? "Wireless" : "Cable"}</span>
+      <span class="device-type">${link.proxy ? `${aggregateCables(link).length} cables` : link.shutdown ? "Down" : link.wireless ? "Wireless" : "Cable"}</span>
     </button>`).join("");
     }
     [...dom.deviceList.querySelectorAll(".link-row")].forEach((row) => {
@@ -18327,6 +18840,10 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     if (!fromDevice || !toDevice) return;
     const { reject, wireless } = classifyLink(fromId, toId);
     if (reject || wireless) {
+      dom.modeLabel.textContent = mutationText(addLink(fromId, toId));
+      return;
+    }
+    if (fromDevice.type === "group" || toDevice.type === "group") {
       dom.modeLabel.textContent = mutationText(addLink(fromId, toId));
       return;
     }
@@ -18420,6 +18937,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   // src/help.ts
   var DEVICE_DOCS = [
     { type: "computer", body: "A general-purpose host with a single NIC. Give it an IP, gateway and DNS from the inspector or its Linux terminal (`ip addr`, `ip route`, `/etc/resolv.conf`), then run `ping`, `arp -n`, `nslookup`, `curl`, `nc`, and `traceroute`. In the terminal, Tab completes a command, a file path or a device name (press it twice to list the choices); on an empty line Tab moves on as usual." },
+    { type: "group", body: "One element standing for a set of client PCs \u2014 a room of workstations without a screen full of icons. Each workstation is a real PC with its own address, cable and terminal; the group only draws them as one. Connect the group to a switch and every workstation gets its own cable, drawn as a single line marked with the count. If the switch runs out of free ports the rest stay uncabled, so connect the group to a second switch. Workstations start with no address: Request addresses (DHCP) in the group's panel asks for a lease on each in turn. Change the count there, open any workstation from the list, or ungroup it back into separate PCs." },
     { type: "laptop", body: "A WiFi-only host. Instead of a cable it associates to an access point whose SSID (and password, if secured) matches \u2014 otherwise it behaves exactly like a client PC on the wired LAN it reaches through the AP." },
     { type: "kali", body: "A hand-driven pentest workstation. Its terminal is an ordinary Linux shell plus `nmap -sS` (SYN port scan), `nmap -sn` (ping sweep) and `arpspoof` \u2014 you launch the attacks yourself, one command at a time. With `sysctl -w net.ipv4.ip_forward=1` it becomes a transparent man-in-the-middle: a poisoned victim's traffic is relayed on to its real destination instead of dropped, so the connection keeps working while you watch it." },
     { type: "server", body: "A host that also runs dnsmasq \u2014 DNS A-records and a DHCP pool \u2014 and can serve HTTP. The DNS / DHCP / RADIUS / Web tool variants are the same device with a different service switched on; enable more from the inspector." },
@@ -20486,7 +21004,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     if (canOpenTerminal(device)) items.push({ label: "Terminal", action: () => openTerminalFor(device) });
     if (device.type !== "lan") {
       items.push({ label: "Configure", action: () => configureDevice(device) });
-      items.push({ label: device.poweredOff ? "Power on" : "Power off", action: () => toggleDevicePower(device) });
+      items.push({ label: isPoweredOff(device) ? "Power on" : "Power off", action: () => toggleDevicePower(device) });
     }
     items.push({ label: "Delete", danger: true, action: () => {
       state.selectedId = device.id;
@@ -20501,7 +21019,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     dom.contextMenu.style.top = `${Math.min(clientY, window.innerHeight - h - 8)}px`;
   }
   function toggleDevicePower(device) {
-    dom.modeLabel.textContent = mutationText(setDevicePower(device, !!device.poweredOff));
+    dom.modeLabel.textContent = mutationText(setDevicePower(device, isPoweredOff(device)));
   }
   function clearLogFilter() {
     state.dock.logFilter = { protocols: [], device: "", link: "", expr: "" };
@@ -20698,6 +21216,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     if (event.key.toLowerCase() === "i") armTool("ids");
     if (event.key.toLowerCase() === "a") armTool("attacker");
     if (event.key.toLowerCase() === "k") armTool("kali");
+    if (event.key.toLowerCase() === "g") armTool("group");
     if (event.key.toLowerCase() === "h") armTool("hub");
     if (event.key.toLowerCase() === "l") setTool("connect");
     if (event.key.toLowerCase() === "w") setTool("configure");
@@ -21292,6 +21811,9 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
             members: Array.isArray(config?.members) ? config.members : [],
             absorbedLans: Array.isArray(config?.absorbedLans) ? config.absorbedLans : []
           }
+        } : {},
+        ...type === "group" ? {
+          config: { members: Array.isArray(config?.members) ? config.members : [] }
         } : {}
       })),
       links: state.links.map(({ from, to, name, wireless, shutdown, bandwidth, latency, loss, fromPort, toPort, hidden, collapsedBy, proxy }) => ({
@@ -21319,7 +21841,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     };
   }
   function withMacsec(type, config, entry) {
-    const keys = type === "lan" ? {} : macsecPayload(config);
+    const keys = type === "lan" || type === "group" ? {} : macsecPayload(config);
     return keys.macsec ? { ...entry, config: { ...keys, ...entry.config || {} } } : entry;
   }
   function macsecPayload(config) {
@@ -21512,7 +22034,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     return [devices[firstIndex], devices[(firstIndex + offset) % devices.length]];
   }
   function nextCommand(app, step, random) {
-    const devices = app.devices.filter((device) => device.type !== "lan");
+    const devices = app.devices.filter((device) => device.type !== "lan" && device.type !== "group");
     const hosts = devices.filter((device) => isHost(device.type));
     const switches = devices.filter((device) => device.type === "switch");
     const visibleLinks = app.links.filter((link) => !link.hidden);
@@ -21602,7 +22124,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     return `No device named "${ref2}".`;
   }
   function spawnPosition() {
-    const n = state.devices.filter((d) => d.type !== "lan").length;
+    const n = state.devices.filter((d) => !isContainer(d.type) && !d.hidden).length;
     return { x: 120 + n % 6 * 130, y: 120 + Math.floor(n / 6) * 120 };
   }
   function targetIpFor(ref2) {
@@ -21628,6 +22150,10 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     const taken = name ? deviceNameBlockReason(name) : null;
     if (taken) return err(`add: ${taken}`);
     const device = addDevice(type, pos.x, pos.y, name);
+    if (device.type === "group") {
+      const members = groupMembers(device);
+      return ok(`Added workstation group ${device.name} at ${Math.round(device.x)},${Math.round(device.y)}: ${members.length} PCs, ${members[0].name} to ${members[members.length - 1].name}.`);
+    }
     return ok(`Added ${type} ${device.name} at ${Math.round(device.x)},${Math.round(device.y)}.`);
   }
   function cmdRemove(args) {
@@ -21749,6 +22275,24 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     const device = resolveDevice(args[0]);
     if (typeof device === "string") return err(device);
     const result = expandLan(device);
+    return result.ok ? ok(mutationText(result)) : err(mutationText(result));
+  }
+  function cmdGroup(args) {
+    if (args.length < 2) return err("Usage: group <name> <pc> [<pc>\u2026]");
+    const members = [];
+    for (const ref2 of args.slice(1)) {
+      const device = resolveDevice(ref2);
+      if (typeof device === "string") return err(device);
+      members.push(device);
+    }
+    const result = gatherGroup(members, args[0]);
+    return result.ok ? ok(mutationText(result)) : err(mutationText(result));
+  }
+  function cmdGroupSize(args) {
+    const device = resolveDevice(args[0]);
+    if (typeof device === "string") return err(device);
+    if (!/^\d+$/.test(args[1] || "")) return err("Usage: groupsize <group> <n>");
+    const result = resizeGroup(device, Number(args[1]));
     return result.ok ? ok(mutationText(result)) : err(mutationText(result));
   }
   function hostMutator(args, fn) {
@@ -21908,6 +22452,13 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     if (typeof host === "string") return err(host);
     const busy = animatedRunBlockReason();
     if (busy) return err(busy);
+    if (host.type === "group") {
+      const members = groupMembers(host);
+      const queued = startDhcpFor(members);
+      if (queued) return ok(`DHCP started for ${queued} ${queued === 1 ? "workstation" : "workstations"} in ${host.name}, one after another.`);
+      const addressed = members.filter((member) => member.config?.ipv4Address).length;
+      return err(addressed === members.length ? `Every workstation in ${host.name} already has an address.` : `No workstation in ${host.name} can ask for an address \u2014 each needs a cable and to be powered on (${addressed} of ${members.length} already have an address).`);
+    }
     const setup = buildDhcpEvents(host);
     if (typeof setup === "string") return refused(host, setup, "", "dhcp");
     startSimulation(setup, host.id, "", "dhcp");
@@ -21988,6 +22539,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     if (typeof peer === "string") return err(peer);
     const key = args[2];
     if (!key) return err("Usage: macsec <device> <peer> <key|dot1x> [must|should]  (key 'off' clears)");
+    const group = dev.type === "group" ? dev : peer.type === "group" ? peer : null;
+    if (group) return err(`${group.name} is a workstation group \u2014 set MACsec on a workstation's own cable (${groupMembers(group).map((member) => member.name).slice(0, 2).join(", ")}, \u2026).`);
     pushUndo();
     ensureConfig(dev);
     const cfg = dev.config;
@@ -22677,6 +23230,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     clear: cmdClear,
     collapse: cmdCollapse,
     expand: cmdExpand,
+    group: cmdGroup,
+    groupsize: cmdGroupSize,
     ip: cmdIp,
     gateway: cmdGateway,
     nameserver: cmdNameserver,
@@ -22753,7 +23308,9 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     rename: "rename <device> <name>",
     clear: "remove all devices",
     collapse: "collapse <switch> [as <name>] \u2014 into a LAN node",
-    expand: "expand <lan>",
+    expand: "expand <lan|group> \u2014 a LAN back into its devices, a workstation group into its PCs",
+    group: "group <name> <pc> [<pc>\u2026] \u2014 gather client PCs into a workstation group (add group places a new one)",
+    groupsize: "groupsize <group> <n> \u2014 how many workstations the group holds",
     ip: "ip <host> <addr/prefix>",
     gateway: "gateway <host> <ip>",
     nameserver: "nameserver <host> <ip>",
@@ -22875,11 +23432,11 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     const idToName = new Map(payload.devices.map((d) => [d.id, quoteArg(d.name)]));
     const lines = ["clear", ...renamed];
     for (const d of payload.devices) {
-      if (d.type === "lan") continue;
+      if (isContainer(d.type)) continue;
       lines.push(`add ${d.type} ${quoteArg(d.name)} at ${Math.round(d.x)} ${Math.round(d.y)}`);
     }
     for (const d of payload.devices) {
-      if (d.type === "lan") continue;
+      if (isContainer(d.type)) continue;
       const c = d.config || {};
       const defaultPorts = defaultPortCount(d.type);
       if (defaultPorts > 0 && c.ethernetPorts != null && c.ethernetPorts !== defaultPorts) lines.push(`portcount ${quoteArg(d.name)} ${c.ethernetPorts}`);
@@ -23029,6 +23586,13 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       }
     }
     for (const d of payload.devices) {
+      if (d.type !== "group") continue;
+      const members = (d.config?.members || []).map((id) => idToName.get(id)).filter(Boolean);
+      if (!members.length) continue;
+      lines.push(`group ${quoteArg(d.name)} ${members.join(" ")}`);
+      lines.push(`move ${quoteArg(d.name)} ${Math.round(d.x)} ${Math.round(d.y)}`);
+    }
+    for (const d of payload.devices) {
       if (d.type !== "lan") continue;
       const anchor = idToName.get(d.config?.anchorId);
       const anchorDevice = payload.devices.find((x) => x.id === d.config?.anchorId);
@@ -23037,7 +23601,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       lines.push(`move ${quoteArg(d.name)} ${Math.round(d.x)} ${Math.round(d.y)}`);
     }
     for (const d of payload.devices) {
-      if (d.type !== "lan" && d.poweredOff) lines.push(`power ${quoteArg(d.name)} off`);
+      if (!isContainer(d.type) && d.poweredOff) lines.push(`power ${quoteArg(d.name)} off`);
     }
     return lines.join("\n");
   }

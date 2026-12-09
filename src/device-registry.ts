@@ -242,6 +242,21 @@ export const DEVICE_SPECS: Record<DeviceType, DeviceSpec> = {
     ],
     defaultConfig: () => ({ members: [] })
   },
+  // A workstation group: one canvas element standing for a set of ordinary PCs
+  // (its `members` — real, hidden `computer` devices, each with its own NIC,
+  // address and cable). It is a presentation node like the LAN cloud: it holds
+  // no address, takes no frames and has no shell — its workstations do.
+  group: {
+    label: "Workstation group", namePrefix: "WG", width: 92, height: 72,
+    paletteVar: "pc", iconRadius: 10, userAddable: true, roles: NO_ROLES,
+    iconPaths: [
+      "M7 4h13a1 1 0 0 1 1 1v9",
+      "M3 8a1 1 0 0 1 1 -1h13a1 1 0 0 1 1 1v8a1 1 0 0 1 -1 1h-13a1 1 0 0 1 -1 -1z",
+      "M7 21h7",
+      "M10.5 17v4"
+    ],
+    defaultConfig: () => ({ members: [] })
+  },
 };
 
 export const DEVICE_TYPES = Object.keys(DEVICE_SPECS) as DeviceType[];
@@ -282,6 +297,13 @@ export function isBootable(type: DeviceType | undefined): boolean {
 
 export function isDot1xSupplicant(type: DeviceType | undefined): boolean {
   return !!type && DEVICE_SPECS[type]?.roles.dot1xSupplicant === true;
+}
+
+// A container stands on the canvas for devices it hides: a collapsed LAN (made
+// by Collapse LAN) or a workstation group (placed as one). It is not a network
+// device — counts, exports and the simulation deal with what it contains.
+export function isContainer(type: DeviceType | undefined): boolean {
+  return type === "lan" || type === "group";
 }
 
 type GatedDevice = { type: DeviceType; config?: DeviceConfig };

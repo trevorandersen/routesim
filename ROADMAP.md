@@ -314,6 +314,16 @@ so an outside client reaches an inside web server through the router — the
 `port-forward` scenario pairs it with the HTTP service. **Still to do:** upstream
 DNS forwarding. Effort: low–moderate.
 
+### Workstation groups — shipped (2026-12)
+One canvas element standing for a set of client PCs (Computer tool group, `G`).
+It is a stamp: each workstation is a real PC with its own address, cable and
+terminal, drawn as one node, and its cables to a switch as one line marked with
+the count. Connecting takes the switch's free ports and a second switch takes
+the rest. **Later:** a static address range for the whole group (today a
+workstation is addressed by DHCP or one at a time); a true aggregate that
+stands in for hundreds of hosts without simulating each, which belongs with
+the *streams* mode above.
+
 ### Multi-NIC hosts
 Hosts currently model a single NIC (eth0) and so take one cable. Allow
 multiple interfaces on a computer/server (eth0/eth1/…, each with its own

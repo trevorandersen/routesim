@@ -486,6 +486,9 @@ export function normaliseDeviceConfig(device: any): DeviceConfig {
       attackLog: [],
     };
   }
+  if (device.type === "group") {
+    return { members: Array.isArray(device.config?.members) ? device.config.members.map((id: unknown) => String(id)) : [] };
+  }
   if (device.type === "lan") {
     return {
       anchorId: String(device.config?.anchorId || device.anchorId || ""),

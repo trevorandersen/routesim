@@ -50,7 +50,7 @@ function differentPair(devices: Device[], random: () => number): [Device, Device
 }
 
 function nextCommand(app: AppState, step: number, random: () => number): string {
-  const devices = app.devices.filter(device => device.type !== "lan");
+  const devices = app.devices.filter(device => device.type !== "lan" && device.type !== "group");
   const hosts = devices.filter(device => isHost(device.type));
   const switches = devices.filter(device => device.type === "switch");
   const visibleLinks = app.links.filter(link => !link.hidden);

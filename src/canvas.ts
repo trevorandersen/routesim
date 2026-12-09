@@ -3,7 +3,7 @@ import { state, colors } from "./state";
 import { dom } from "./dom";
 import { cssColor, prefixOf } from "./utils";
 import { DEVICE_SPECS, isHost } from "./device-registry";
-import { getDevice, isVisibleDevice, routerInterfacesWithNames, linkedPortsFor, wifiLinkAuthenticated, macsecState, placementPreview, findDeviceAt } from "./devices";
+import { getDevice, isVisibleDevice, routerInterfacesWithNames, linkedPortsFor, wifiLinkAuthenticated, macsecState, placementPreview, findDeviceAt, aggregateCables, groupMembers, isPoweredOff, GROUP_DEFAULT_SIZE } from "./devices";
 import { isRootBridge } from "./stp";
 import { memoPortModes } from "./normalise";
 import { getVlanForDevice } from "./simulation";
@@ -140,6 +140,23 @@ export function linkLabelText(link: Pick<Link, "name" | "latency" | "loss">, sta
   return parts.join(" · ");
 }
 
+// The text on a workstation group's aggregate line: how many cables it is.
+export function aggregateLabel(cables: number): string {
+  return `×${cables} ${cables === 1 ? "cable" : "cables"}`;
+}
+
+// The lines under a workstation group's name: how many workstations it stands
+// for, and — when addresses are shown — where they are with theirs.
+export function groupLabelLines(group: Device, showAddresses: boolean): string[] {
+  const members = groupMembers(group);
+  const lines = [`${members.length} ${members.length === 1 ? "workstation" : "workstations"}`];
+  if (showAddresses) {
+    const addressed = members.filter(member => member.config?.ipv4Address).length;
+    lines.push(addressed === 0 ? "unassigned" : addressed === members.length ? "all addressed" : `${addressed} of ${members.length} addressed`);
+  }
+  return lines;
+}
+
 // At most two decimals: a typed 2.5 ms stays 2.5, a float artefact does not show.
 const roundForLabel = (n: number): string => String(Math.round(n * 100) / 100);
 
@@ -210,6 +227,7 @@ export function deviceFootprint(device: Device): Box[] {
   if (state.options.showDeviceNames) lines += 17;
   if (host && state.options.showIpAddresses) { lines += 15; wide = true; }
   if (host && state.options.showMacAddresses && device.config?.macAddress) { lines += 13; wide = true; }
+  if (device.type === "group") { lines += 15 * groupLabelLines(device, state.options.showIpAddresses).length; wide = true; }
   if (!lines) return [icon];
   const width = wide ? Math.max(device.width + 10, 108) : device.width + 10;
   return [icon, { x: device.x - width / 2, y: device.y + device.height / 2 + 10, w: width, h: lines }];
@@ -260,8 +278,13 @@ export function drawLink(link: Link): void {
   const active = linkSelected || state.selectedId === from.id || state.selectedId === to.id || state.linkStartId === from.id || state.linkStartId === to.id;
   // Cross-link: a selected packet-list row glows its wire amber (matches the
   // inspected-frame transit dot), so the row and the canvas point at each other.
-  const captureLink = state.inspectedCapture?.linkId === link.id;
-  const shut = !!link.shutdown;
+  // A workstation group's aggregate line stands for one real cable per
+  // workstation: it is drawn as three parallel strands and labelled with the
+  // count, glows for a packet captured on any of them, and reads "down" only
+  // when every one of them is shut.
+  const bundle = aggregateCables(link);
+  const captureLink = state.inspectedCapture?.linkId === link.id || bundle.some(cable => cable.id === state.inspectedCapture?.linkId);
+  const shut = bundle.length ? bundle.every(cable => cable.shutdown) : !!link.shutdown;
   const wireless = !!link.wireless;
   // A wireless association with a wrong password never authenticates — draw it
   // red/dotted so it's clearly not a working link.
@@ -276,7 +299,7 @@ export function drawLink(link: Link): void {
     : blocked ? cssColor("--stp-block")
     : macsec === "secured" ? "#14b8a6"
     : linkColorFor(from, to);
-  const dimmed = from.poweredOff || to.poweredOff;
+  const dimmed = isPoweredOff(from) || isPoweredOff(to);
   const trunk = isTrunkLink(from, to);
 
   ctx.save();
@@ -291,7 +314,21 @@ export function drawLink(link: Link): void {
   else if (blocked) ctx.setLineDash([11, 5]); // dashed, distinct from shut's tighter pattern
   else if (wireless) ctx.setLineDash([2, 6]); // a WiFi association — dotted, not a cable
 
-  if (trunk) {
+  if (bundle.length) {
+    // Three strands for an aggregate line: many cables, drawn as one.
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const len = Math.hypot(dx, dy) || 1;
+    ctx.lineWidth = captureLink ? 2.5 : active ? 2 : 1.5;
+    for (const offset of [-4, 0, 4]) {
+      const nx = -dy / len * offset;
+      const ny = dx / len * offset;
+      ctx.beginPath();
+      ctx.moveTo(from.x + nx, from.y + ny);
+      ctx.lineTo(to.x + nx, to.y + ny);
+      ctx.stroke();
+    }
+  } else if (trunk) {
     // Double line for trunk links
     const dx = to.x - from.x;
     const dy = to.y - from.y;
@@ -330,7 +367,9 @@ export function drawLink(link: Link): void {
   // blocked" always were — so selecting an endpoint (which repaints the wire
   // the active colour) can no longer hide the cue.
   const status = linkStatusLabel({ shut, unauth, blocked, macsec });
-  const label = linkLabelText(link, status?.text ?? null);
+  const label = bundle.length
+    ? [aggregateLabel(bundle.length), status?.text].filter(Boolean).join(" · ")
+    : linkLabelText(link, status?.text ?? null);
   if (label) {
     ctx.globalAlpha = 1;
     ctx.font = FONT_SMALL;
@@ -472,11 +511,12 @@ function drawDeviceIcon(device: Device): void {
   const selected = state.selectedId === device.id;
   const linking = state.linkStartId === device.id;
   const cap = state.inspectedCapture;
-  const captureEndpoint = !!cap && (cap.fromDeviceId === device.id || cap.toDeviceId === device.id);
+  // A packet end hidden inside a container (a grouped workstation) glows the container.
+  const captureEndpoint = !!cap && (drawnDevice(getDevice(cap.fromDeviceId)) === device || drawnDevice(getDevice(cap.toDeviceId)) === device);
   const palette = devicePalette(device.type);
 
   ctx.save();
-  if (device.poweredOff) ctx.globalAlpha = 0.35;
+  if (isPoweredOff(device)) ctx.globalAlpha = 0.35;
   if (selected || linking || captureEndpoint) {
     // captureEndpoint (a cross-linked packet's wire end) glows amber like the wire.
     ctx.strokeStyle = (selected || captureEndpoint) ? colors.selected : cssColor("--link-active");
@@ -492,6 +532,31 @@ function drawDeviceIcon(device: Device): void {
   if (device.type === "switch" && device.config?.managed) drawManagedBadge(device, palette);
   if (device.type === "switch" && isRootBridge(device)) drawRootBridgeBadge(device);
   if (device.type === "router" && device.config?.role === "border") drawBorderBadge(device);
+  if (device.type === "group") drawGroupBadge(device);
+  ctx.restore();
+}
+
+// A workstation group carries its count (top-right), so one icon is never
+// mistaken for one PC — also when names are hidden. The ghost under the cursor
+// shows the count a placed group starts with.
+function drawGroupBadge(device: Device): void {
+  const count = device.id ? groupMembers(device).length : GROUP_DEFAULT_SIZE;
+  const text = `×${count}`;
+  ctx.save();
+  ctx.font = "bold 11px system-ui, sans-serif";
+  const w = Math.max(22, ctx.measureText(text).width + 10);
+  const x = device.x + device.width / 2 - w / 2 - 4;
+  const y = device.y - device.height / 2 + 13;
+  ctx.fillStyle = cssColor("--pc-stroke");
+  ctx.strokeStyle = cssColor("--panel");
+  ctx.lineWidth = 1.6;
+  roundRect(x - w / 2, y - 9, w, 18, 9);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = cssColor("--panel");
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(text, x, y + 0.5);
   ctx.restore();
 }
 
@@ -499,7 +564,7 @@ export function drawDevice(device: Device): void {
   if (device.hidden) return;
 
   ctx.save();
-  if (device.poweredOff) ctx.globalAlpha = 0.35;
+  if (isPoweredOff(device)) ctx.globalAlpha = 0.35;
 
   ctx.textAlign = "center";
   ctx.textBaseline = "top";
@@ -510,6 +575,14 @@ export function drawDevice(device: Device): void {
     const label = clampText(device.name, device.width + 10);
     ctx.fillText(label, device.x, labelY);
     labelY += 17;
+  }
+  if (device.type === "group") {
+    ctx.font = FONT_SECONDARY;
+    ctx.fillStyle = cssColor("--muted");
+    for (const line of groupLabelLines(device, state.options.showIpAddresses)) {
+      ctx.fillText(line, device.x, labelY);
+      labelY += 15;
+    }
   }
   if (isHost(device.type) && state.options.showIpAddresses) {
     ctx.font = FONT_SECONDARY;

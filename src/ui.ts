@@ -1,7 +1,7 @@
 import { state, sync, toolCopy, networkSnapshot, pushUndoSnapshot, pushUndo, undo, redo, undoBlockReason, THEMES, DEFAULT_THEME } from "./state";
 import type { DisplayOptions, Device } from "./types";
 import { dom } from "./dom";
-import { addLink, deleteSelection, clearNetwork, findDeviceAt, findLinkAt, getDevice, configureDevice, placeToolDevice, PLACEMENT_TOOLS, toggleLinkShutdown, setDevicePower, linkName } from "./devices";
+import { addLink, deleteSelection, clearNetwork, findDeviceAt, findLinkAt, getDevice, configureDevice, placeToolDevice, PLACEMENT_TOOLS, toggleLinkShutdown, setDevicePower, linkName, isPoweredOff } from "./devices";
 import { openPortSelectionModal, confirmPortSelection, cancelPortSelection } from "./port-picker";
 import { showDialog, hideDialog } from "./dialog";
 import { render, resizeCanvas, screenToWorld, setZoom, syncZoomLevel, fitNetwork, findTransitAt } from "./canvas";
@@ -172,7 +172,7 @@ function openDeviceContextMenu(device: Device, clientX: number, clientY: number)
   if (canOpenTerminal(device)) items.push({ label: "Terminal", action: () => openTerminalFor(device) });
   if (device.type !== "lan") {
     items.push({ label: "Configure", action: () => configureDevice(device) });
-    items.push({ label: device.poweredOff ? "Power on" : "Power off", action: () => toggleDevicePower(device) });
+    items.push({ label: isPoweredOff(device) ? "Power on" : "Power off", action: () => toggleDevicePower(device) });
   }
   items.push({ label: "Delete", danger: true, action: () => { state.selectedId = device.id; state.selectedLinkId = null; deleteSelection(); } });
   contextActions = items.map(it => it.action);
@@ -186,7 +186,7 @@ function openDeviceContextMenu(device: Device, clientX: number, clientY: number)
 }
 
 function toggleDevicePower(device: Device): void {
-  dom.modeLabel.textContent = mutationText(setDevicePower(device, !!device.poweredOff));
+  dom.modeLabel.textContent = mutationText(setDevicePower(device, isPoweredOff(device)));
 }
 
 // Reset every dimension of the sim-log packet-list display filter.
@@ -441,6 +441,7 @@ export function handleGlobalKeydown(event: KeyboardEvent): void {
   if (event.key.toLowerCase() === "i") armTool("ids");
   if (event.key.toLowerCase() === "a") armTool("attacker");
   if (event.key.toLowerCase() === "k") armTool("kali");
+  if (event.key.toLowerCase() === "g") armTool("group");
   if (event.key.toLowerCase() === "h") armTool("hub");
   if (event.key.toLowerCase() === "l") setTool("connect");
   if (event.key.toLowerCase() === "w") setTool("configure");

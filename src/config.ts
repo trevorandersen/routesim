@@ -146,6 +146,9 @@ export function buildConfigPayload(): SerialisedTopology {
           members: Array.isArray(config?.members) ? config.members : [],
           absorbedLans: Array.isArray(config?.absorbedLans) ? config.absorbedLans : []
         }
+      } : {}),
+      ...(type === "group" ? {
+        config: { members: Array.isArray(config?.members) ? config.members : [] }
       } : {})
     })),
     links: state.links.map(({ from, to, name, wireless, shutdown, bandwidth, latency, loss, fromPort, toPort, hidden, collapsedBy, proxy }) => ({
@@ -184,7 +187,7 @@ function wifiConfigForPayload(config: DeviceConfig | undefined): { ssid: string;
 // link came back `failed` after a reload (review R30). A LAN node is a view,
 // not a cable end.
 function withMacsec<T extends { config?: unknown }>(type: string, config: unknown, entry: T): T {
-  const keys = type === "lan" ? {} : macsecPayload(config);
+  const keys = type === "lan" || type === "group" ? {} : macsecPayload(config);
   return keys.macsec ? { ...entry, config: { ...keys, ...(entry.config || {}) } } : entry;
 }
 

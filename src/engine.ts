@@ -526,6 +526,9 @@ let bootRunActive = false;
 // it actually changes something (a boot run or an APIPA assignment) — so a press
 // that boots nothing leaves the undo/redo stacks alone.
 let bootUndoPending = false;
+// The queue was started by `dhcp` on a set of hosts (startDhcpFor): run DHCP
+// for each even with Auto-DHCP off. Set whenever the queue is filled.
+let bootForceDhcp = false;
 
 function hostNeedsBoot(device: Device | undefined): boolean {
   return !!device && isBootable(device.type)
@@ -545,9 +548,25 @@ export function unconfiguredBootableHosts(): Device[] {
 // Autonomous Red Team: when Play is pressed and there's nothing to boot, launch
 // the first ready attacker's enabled attacks. Returns whether one launched.
 
+// Ask for a DHCP lease on each of `hosts` in turn — the `dhcp` command for a
+// set of hosts (a workstation group), animated one exchange after another like
+// a network boot, but run whatever the Auto-DHCP switch says, as the manual
+// `dhcp` command always is. Hosts that already have an address, are powered
+// off or have no cable are left alone. Returns how many were queued.
+export function startDhcpFor(hosts: readonly Device[]): number {
+  const queued = hosts.filter(hostNeedsBoot);
+  if (!queued.length) return 0;
+  bootQueue = queued.map(host => host.id);
+  bootForceDhcp = true;
+  bootUndoPending = true;
+  bootNextHost();
+  return queued.length;
+}
+
 export function startNetworkBoot(): boolean {
   const sim = state.simulation;
   if (sim.status === "running" || sim.status === "paused") return false;
+  bootForceDhcp = false;
   if (!state.options.autoDhcp && !state.options.apipaFallback) {
     dom.modeLabel.textContent = "Auto-DHCP and APIPA fallback are both off — hosts won't self-configure (set a static IP, or run dhcp).";
     return false;
@@ -576,7 +595,7 @@ function bootNextHost(): boolean {
   while (bootQueue.length) {
     const device = getDevice(bootQueue.shift()!);
     if (!hostNeedsBoot(device)) continue; // skip any already addressed by a prior boot
-    if (state.options.autoDhcp) {
+    if (state.options.autoDhcp || bootForceDhcp) {
       const setup = buildDhcpEvents(device!);
       if (typeof setup === "string") continue;
       dom.modeLabel.textContent = `Booting ${device!.name} via DHCP...`;

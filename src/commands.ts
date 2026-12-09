@@ -8,14 +8,14 @@
  */
 import type { Device, DeviceType, SerialisedLink } from "./types";
 import { state, undo, redo, undoBlockReason, sync, pushUndo, pushUndoSnapshot, networkSnapshot, THEMES, linksChanged } from "./state";
-import { USER_ADDABLE_TYPES, isHost, isDot1xSupplicant, defaultPortCount } from "./device-registry";
+import { USER_ADDABLE_TYPES, isHost, isDot1xSupplicant, defaultPortCount, isContainer } from "./device-registry";
 import { dom } from "./dom";
 import {
-  addDevice, addLink, deleteLink, deleteSelection, clearNetwork, collapseLan, expandLan,
+  addDevice, addLink, deleteLink, deleteSelection, clearNetwork, collapseLan, expandLan, gatherGroup, resizeGroup, groupMembers,
   getDevice, moveDevice, linkName, deviceNameBlockReason, routerInterfacesWithNames, isPhysicalLink, linkedPortsFor, linkPortName, setLinkShutdown, setDevicePower, setSwitchManaged } from "./devices";
 import {
   startSimulation, stopSimulation, pauseSimulation, resumeSimulation, stepOnce, animatedRunBlockReason, takePreemptionNote,
-  runSimulationHeadless, runTraceroute, STORM_DIAGNOSIS, captureEntriesFor,
+  runSimulationHeadless, runTraceroute, STORM_DIAGNOSIS, captureEntriesFor, startDhcpFor,
   buildOspfEvents, ospfExchangeOutcome, ospfOutcomeLines,
   buildRipEvents, ripExchangeOutcome, ripOutcomeLines,
 } from "./engine";
@@ -84,7 +84,7 @@ function resolveDevice(ref: string): Device | string {
 }
 
 function spawnPosition(): { x: number; y: number } {
-  const n = state.devices.filter(d => d.type !== "lan").length;
+  const n = state.devices.filter(d => !isContainer(d.type) && !d.hidden).length;
   return { x: 120 + (n % 6) * 130, y: 120 + Math.floor(n / 6) * 120 };
 }
 
@@ -119,6 +119,10 @@ function cmdAdd(args: string[]): CommandResult {
   const taken = name ? deviceNameBlockReason(name) : null;
   if (taken) return err(`add: ${taken}`);
   const device = addDevice(type as DeviceType, pos.x, pos.y, name);
+  if (device.type === "group") {
+    const members = groupMembers(device);
+    return ok(`Added workstation group ${device.name} at ${Math.round(device.x)},${Math.round(device.y)}: ${members.length} PCs, ${members[0].name} to ${members[members.length - 1].name}.`);
+  }
   return ok(`Added ${type} ${device.name} at ${Math.round(device.x)},${Math.round(device.y)}.`);
 }
 
@@ -256,6 +260,30 @@ function cmdExpand(args: string[]): CommandResult {
   const device = resolveDevice(args[0]);
   if (typeof device === "string") return err(device);
   const result = expandLan(device);
+  return result.ok ? ok(mutationText(result)) : err(mutationText(result));
+}
+
+// group <name> <pc> [<pc>…] — gather existing client PCs into a workstation
+// group named <name>. (`add group` places a new group with new PCs; this is the
+// form the script export writes, so each workstation keeps its name and config.)
+function cmdGroup(args: string[]): CommandResult {
+  if (args.length < 2) return err("Usage: group <name> <pc> [<pc>…]");
+  const members: Device[] = [];
+  for (const ref of args.slice(1)) {
+    const device = resolveDevice(ref);
+    if (typeof device === "string") return err(device);
+    members.push(device);
+  }
+  const result = gatherGroup(members, args[0]);
+  return result.ok ? ok(mutationText(result)) : err(mutationText(result));
+}
+
+// groupsize <group> <n> — how many workstations the group holds.
+function cmdGroupSize(args: string[]): CommandResult {
+  const device = resolveDevice(args[0]);
+  if (typeof device === "string") return err(device);
+  if (!/^\d+$/.test(args[1] || "")) return err("Usage: groupsize <group> <n>");
+  const result = resizeGroup(device, Number(args[1]));
   return result.ok ? ok(mutationText(result)) : err(mutationText(result));
 }
 
@@ -449,6 +477,16 @@ function cmdDhcp(args: string[]): CommandResult {
   const host = resolveDevice(args[0]);
   if (typeof host === "string") return err(host);
   const busy = animatedRunBlockReason(); if (busy) return err(busy);
+  if (host.type === "group") {
+    // Every workstation that still needs an address asks in turn.
+    const members = groupMembers(host);
+    const queued = startDhcpFor(members);
+    if (queued) return ok(`DHCP started for ${queued} ${queued === 1 ? "workstation" : "workstations"} in ${host.name}, one after another.`);
+    const addressed = members.filter(member => member.config?.ipv4Address).length;
+    return err(addressed === members.length
+      ? `Every workstation in ${host.name} already has an address.`
+      : `No workstation in ${host.name} can ask for an address — each needs a cable and to be powered on (${addressed} of ${members.length} already have an address).`);
+  }
   const setup = buildDhcpEvents(host);
   if (typeof setup === "string") return refused(host, setup, "", "dhcp");
   startSimulation(setup, host.id, "", "dhcp");
@@ -548,6 +586,9 @@ function cmdMacsec(args: string[]): CommandResult {
   if (typeof peer === "string") return err(peer);
   const key = args[2];
   if (!key) return err("Usage: macsec <device> <peer> <key|dot1x> [must|should]  (key 'off' clears)");
+  // A group is not a cable end: each workstation has its own cable and key.
+  const group = dev.type === "group" ? dev : peer.type === "group" ? peer : null;
+  if (group) return err(`${group.name} is a workstation group — set MACsec on a workstation's own cable (${groupMembers(group).map(member => member.name).slice(0, 2).join(", ")}, …).`);
   pushUndo();
   ensureConfig(dev);
   const cfg = dev.config;
@@ -1316,7 +1357,7 @@ type Handler = (args: string[], rest: string, tail: (n: number) => string) => Co
 const COMMANDS: Record<string, Handler> = {
   add: cmdAdd, remove: cmdRemove, delete: cmdRemove, link: cmdLink, unlink: cmdUnlink, linkset: cmdLinkSet,
   shut: cmdShut, noshut: cmdNoShut,
-  move: cmdMove, rename: cmdRename, clear: cmdClear, collapse: cmdCollapse, expand: cmdExpand,
+  move: cmdMove, rename: cmdRename, clear: cmdClear, collapse: cmdCollapse, expand: cmdExpand, group: cmdGroup, groupsize: cmdGroupSize,
   ip: cmdIp, gateway: cmdGateway, nameserver: cmdNameserver, mac: cmdMac, ssid: cmdSsid, interface: cmdInterface, route: cmdRoute,
   supplicant: cmdSupplicant, portauth: cmdPortAuth, radius: cmdRadius, ports: cmdPorts, dot1x: cmdDot1x, macsec: cmdMacsec,
   vlan: cmdVlan, port: cmdPort, managed: cmdManaged, role: cmdRole, rulelang: cmdRuleLang, stp: cmdStp, ospf: cmdOspf, rip: cmdRip, mirror: cmdMirror, web: cmdWeb, idsrule: cmdIdsRule, attack: cmdAttack, redteam: cmdRedteam, cli: cmdCli,
@@ -1338,7 +1379,9 @@ const HELP: Record<string, string> = {
   linkset: "linkset <a> <b> name|bandwidth|latency|loss <value> (0 clears a number)",
   shut: "shut <a> <b> (administratively down the link)", noshut: "noshut <a> <b> (bring the link up)",
   move: "move <device> <x> <y>", rename: "rename <device> <name>", clear: "remove all devices",
-  collapse: "collapse <switch> [as <name>] — into a LAN node", expand: "expand <lan>",
+  collapse: "collapse <switch> [as <name>] — into a LAN node", expand: "expand <lan|group> — a LAN back into its devices, a workstation group into its PCs",
+  group: "group <name> <pc> [<pc>…] — gather client PCs into a workstation group (add group places a new one)",
+  groupsize: "groupsize <group> <n> — how many workstations the group holds",
   ip: "ip <host> <addr/prefix>", gateway: "gateway <host> <ip>", nameserver: "nameserver <host> <ip>", mac: "mac <host|switch> <addr>",
   ssid: "ssid <laptop|access-point> <name> [password] (omit password = open; \"\" clears the name)",
   supplicant: "supplicant <host> <identity> <password> (set 802.1X credentials)",
@@ -1478,14 +1521,14 @@ export function exportTopologyScript(): string {
   const lines: string[] = ["clear", ...renamed];
 
   for (const d of payload.devices) {
-    if (d.type === "lan") continue;
+    if (isContainer(d.type)) continue;   // a view over devices added here: `collapse` / `group` rebuild it (below)
     lines.push(`add ${d.type} ${quoteArg(d.name)} at ${Math.round(d.x)} ${Math.round(d.y)}`);
   }
   // Non-default port capacities — previously unrepresentable, so a
   // saved-then-replayed topology silently came back with default port counts.
   // (Power state is written last: see the end of this function.)
   for (const d of payload.devices) {
-    if (d.type === "lan") continue;
+    if (isContainer(d.type)) continue;
     const c = d.config || {};
     const defaultPorts = defaultPortCount(d.type);
     if (defaultPorts > 0 && c.ethernetPorts != null && c.ethernetPorts !== defaultPorts) lines.push(`portcount ${quoteArg(d.name)} ${c.ethernetPorts}`);
@@ -1682,6 +1725,17 @@ export function exportTopologyScript(): string {
     }
   }
 
+  // Workstation groups, once their PCs are built, addressed and cabled: gather
+  // them by name, so each workstation keeps its name, MAC, address and cable.
+  // Before the LANs, so a LAN collapsed around a group's switch takes the group in.
+  for (const d of payload.devices) {
+    if (d.type !== "group") continue;
+    const members = (d.config?.members || []).map((id: string) => idToName.get(id)).filter(Boolean);
+    if (!members.length) continue;
+    lines.push(`group ${quoteArg(d.name)} ${members.join(" ")}`);
+    lines.push(`move ${quoteArg(d.name)} ${Math.round(d.x)} ${Math.round(d.y)}`);
+  }
+
   // Collapsed LANs last, once everything inside them is built: collapse each
   // around its switch (inner LANs first — payload order is creation order),
   // then restore a name or position the learner gave the LAN node. The LAN
@@ -1700,7 +1754,7 @@ export function exportTopologyScript(): string {
   // Power state goes last: a powered-off device refuses its shell, so every
   // `cli` line above must run while it is still on.
   for (const d of payload.devices) {
-    if (d.type !== "lan" && d.poweredOff) lines.push(`power ${quoteArg(d.name)} off`);
+    if (!isContainer(d.type) && d.poweredOff) lines.push(`power ${quoteArg(d.name)} off`);
   }
 
   return lines.join("\n");

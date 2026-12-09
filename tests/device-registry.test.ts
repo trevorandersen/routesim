@@ -95,6 +95,7 @@ describe("device registry — behaviour agrees with the spec for every addable t
       const b = addDevice("switch", 200, 200, "SW2");
       addLink(d.id, a.id);
       if (t === "laptop") continue;   // a laptop associates to an AP, never cables to a switch
+      if (t === "group") continue;    // a group is cabled one wire per workstation (tests/groups.test.ts)
       const before = state.links.length;
       addLink(d.id, b.id);
       expect(state.links.length - before).toBe(hasSingleNic(t) ? 0 : 1);

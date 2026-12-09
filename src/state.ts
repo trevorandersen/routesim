@@ -252,6 +252,7 @@ export function dropTerminalSessions(deviceIds: string[] | null = null): void {
 export const toolCopy: Record<string, [string, string]> = {
   select: ["Select and move devices", "Drag devices to arrange the network."],
   computer: ["Add client PC", "Click the canvas to place a client PC."],
+  group: ["Add workstation group", "Click the canvas to place a group of PCs as one element, then connect it to a switch to cable them all."],
   laptop: ["Add laptop", "Click the canvas to place a WiFi laptop (associate it to an access point)."],
   kali: ["Add Kali PC", "Click the canvas to place a Kali Linux workstation — drive nmap / arpspoof by hand from its terminal."],
   server: ["Add server", "Click the canvas to place a server (DNS/DHCP via dnsmasq)."],

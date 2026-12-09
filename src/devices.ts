@@ -76,6 +76,8 @@ export function addDevice(type: DeviceType, x: number, y: number, name?: string)
   // same tree. A name reused after a rename takes the next free variant.
   if (type === "switch") device.config.macAddress = freeBridgeMac(device.name);
   state.devices.push(device);
+  // A workstation group arrives with its workstations (inside this undo point).
+  if (type === "group") for (let n = 0; n < GROUP_DEFAULT_SIZE; n++) addGroupMember(device);
   state.selectedId = device.id;
   sync().syncPanel();
   sync().render();
@@ -452,6 +454,8 @@ export function addLink(fromId: string, toId: string, fromPort?: number, toPort?
   const from = getDevice(fromId), to = getDevice(toId);
   if (fromId === toId) return { ok: false, error: "Cannot link a device to itself.", warnings: [], created: false };
   if (!from || !to) return { ok: false, error: "No such device.", warnings: [], created: false };
+  // A workstation group is cabled one wire per workstation (connectGroup).
+  if (from.type === "group" || to.type === "group") return connectGroup(from, to);
   const existing = state.links.find(link =>
     (link.from === fromId && link.to === toId) || (link.from === toId && link.to === fromId)
   );
@@ -499,6 +503,7 @@ export function addLink(fromId: string, toId: string, fromPort?: number, toPort?
     ...(wireless ? { wireless: true } : {})
   };
   state.links.push(link);
+  syncGroups();   // a grouped workstation's cable is drawn as part of its group's aggregate line
   // A router port configured before it was cabled keeps that configuration.
   const kept = [adoptUncabledRouterPort(from, to, link), adoptUncabledRouterPort(to, from, link)].filter(Boolean).join(" ");
   const warnings: string[] = [];
@@ -744,9 +749,21 @@ export function linkPortName(link: Link, deviceId: string): string | null {
 export function deleteLink(linkId: string): boolean {
   const gone = state.links.find(l => l.id === linkId);
   if (!gone) return false;
+  // A group's aggregate line stands for one cable per workstation: removing it
+  // unplugs them all, as one undo point.
+  const bundle = aggregateCables(gone);
+  if (bundle.length) {
+    pushUndo();
+    asOneChange(() => bundle.forEach(cable => deleteLink(cable.id)));
+    if (state.selectedLinkId === linkId) state.selectedLinkId = null;
+    sync().syncPanel();
+    sync().render();
+    return true;
+  }
   pushUndo();
   const release = releaseRouterPorts([gone]);
   state.links = state.links.filter(l => l.id !== linkId);
+  syncGroups();   // the last cable of an aggregate line takes the line with it
   forgetArpEntries(new Set([...orphanedIfaceMacs(gone.from, gone.to), ...orphanedIfaceMacs(gone.to, gone.from)]));
   release();   // a router port keeps its configuration when its cable goes
   if (state.selectedLinkId === linkId) state.selectedLinkId = null;
@@ -798,6 +815,17 @@ export function toggleLinkShutdown(linkId: string): Link | null {
 // Power state only: an unconfigured host stays "unassigned" until the
 // simulation is started (Play boots it via animated DHCP).
 export function setDevicePower(device: Device, on: boolean): MutationResult {
+  if (device.type === "group") {
+    // A group has no power of its own: the switch is thrown on every workstation.
+    const changing = groupMembers(device).filter(member => !member.poweredOff !== on);
+    if (!changing.length) return { ok: true, message: `Every workstation in ${device.name} is already powered ${on ? "on" : "off"}.`, warnings: [] };
+    pushUndo();
+    for (const member of changing) member.poweredOff = !on;
+    sync().recomputeStp();
+    sync().syncPanel();
+    sync().syncTerminal();
+    return { ok: true, message: `${changing.length} ${plural(changing.length, "workstation")} in ${device.name} powered ${on ? "on" : "off"}.`, warnings: [] };
+  }
   if (!device.poweredOff === on) return { ok: true, message: `${device.name} is already powered ${on ? "on" : "off"}.`, warnings: [] };
   pushUndo();
   device.poweredOff = !on;
@@ -835,27 +863,43 @@ export function deleteSelection(): void {
   }
   pushUndo();
   const id = state.selectedId;
-  // Its neighbours lose a cable each — their learnt MACs are invalidated below.
-  const leaving = state.links.filter(link => link.from === id || link.to === id);
-  const neighbours = leaving.map(link => link.from === id ? link.to : link.from);
-  const release = releaseRouterPorts(leaving);
-  state.links = state.links.filter(link => link.from !== id && link.to !== id);
-  if (selected) {
-    // The device's own MACs leave the wire, and so does each neighbouring
-    // router interface that was cabled to it.
-    const gone = new Set(macsOwnedBy(selected));
-    for (const peer of neighbours) for (const mac of orphanedIfaceMacs(peer, selected.id)) gone.add(mac);
-    forgetArpEntries(gone, selected.id);
-  }
-  state.devices = state.devices.filter(device => device.id !== id);
-  release();   // each neighbouring router's port keeps its configuration
+  // A workstation group is deleted with the workstations it stands for.
+  const ids = selected?.type === "group" ? [id, ...groupMembers(selected).map(member => member.id)] : [id];
+  const neighbours = removeDevices(ids);
   state.selectedId = null;
   state.configuringId = null;
   state.linkStartId = null;
-  if (id) dropTerminalSessions([id]); // a deleted device's session tab goes with it
+  dropTerminalSessions(ids); // a deleted device's session tab goes with it
   sync().syncPanel();
   sync().syncTerminal();
   linksChanged(neighbours);   // renumbered ports; removing a switch/link can change which ports block
+}
+
+// Take devices and their cables out of the network: the shared body of Delete
+// (one device, or a workstation group with its members) and of shrinking a
+// group. No undo point and no view sync — the caller owns both. Returns the
+// surviving devices that lost a cable.
+function removeDevices(ids: readonly string[]): string[] {
+  const gone = new Set(ids);
+  // Their neighbours lose a cable each — their learnt MACs are invalidated by the caller.
+  const leaving = state.links.filter(link => gone.has(link.from) || gone.has(link.to));
+  const neighbours = [...new Set(leaving.flatMap(link => [link.from, link.to]).filter(peer => !gone.has(peer)))];
+  const release = releaseRouterPorts(leaving);
+  state.links = state.links.filter(link => !gone.has(link.from) && !gone.has(link.to));
+  // Each device's own MACs leave the wire, and so does each neighbouring
+  // router interface that was cabled to it.
+  const macs = new Set<string>();
+  for (const id of ids) {
+    const device = getDevice(id);
+    if (!device) continue;
+    for (const mac of macsOwnedBy(device)) macs.add(mac);
+    for (const peer of neighbours) for (const mac of orphanedIfaceMacs(peer, id)) macs.add(mac);
+  }
+  forgetArpEntries(macs, ids[0]);
+  state.devices = state.devices.filter(device => !gone.has(device.id));
+  release();   // each neighbouring router's port keeps its configuration
+  syncGroups();   // a deleted member leaves its group; a deleted switch takes the aggregate line
+  return neighbours;
 }
 
 // Every MAC address `device` answers to on the wire: its NIC, each router
@@ -1281,6 +1325,7 @@ export function collapseLan(anchor: Device | null | undefined, name?: string): M
     });
   });
   state.devices.push(lan);
+  syncGroups();
   state.selectedId = lanId;
   state.configuringId = null;
   state.linkStartId = null;
@@ -1296,6 +1341,7 @@ export function collapseLan(anchor: Device | null | undefined, name?: string): M
 // target is not a collapsed LAN).
 export function expandLan(lan: Device | null | undefined): MutationResult {
   if (!lan) return { ok: false, error: "No such device.", warnings: [] };
+  if (lan.type === "group") return ungroup(lan);
   if (lan.type !== "lan") return { ok: false, error: `${lan.name} is not a collapsed LAN — there is nothing to expand.`, warnings: [] };
   pushUndo();
   const lanId = lan.id;
@@ -1319,12 +1365,302 @@ export function expandLan(lan: Device | null | undefined): MutationResult {
     }
   });
   state.devices = state.devices.filter(device => device.id !== lanId);
+  syncGroups();   // a group that was inside the LAN hides its own workstations' cables again
   state.selectedId = lan.config?.anchorId || null;
   state.configuringId = null;
   state.linkStartId = null;
   sync().syncPanel();
   sync().render();   // presentation only, like collapse — the cabling never changed
   return { ok: true, message: `Expanded ${lan.name}.`, warnings: [] };
+}
+
+// ─── Workstation groups ───────────────────────────────────────────────────────
+// A workstation group is one canvas element standing for a set of ordinary PCs.
+// It is a STAMP, not an aggregate: every workstation is a real `computer` with
+// its own NIC, address, ARP cache, shell and cable — hidden (`hidden` +
+// `collapsedBy` = the group), exactly as a collapsed LAN hides its devices — so
+// the simulation, DHCP, the console and scenario checks deal with each one by
+// name and nothing in the engine knows a group exists.
+//
+// Cabling is one wire per workstation. On the canvas those wires are drawn as
+// ONE aggregate line from the group to each device they reach (a `proxy` link,
+// labelled with how many cables it stands for). The aggregate lines are derived
+// presentation: `syncGroups` rebuilds them from the real cables after every
+// change, so they are never trusted and cannot go stale.
+
+export const GROUP_DEFAULT_SIZE = 8;
+export const GROUP_MAX_SIZE = 48;   // two full 24-port switches
+
+const newId = (): string => crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
+
+// Run several mutations as one change: their own undo points are suppressed
+// (the caller took one), whatever composite change is already in progress.
+function asOneChange(run: () => void): void {
+  const was = state.isApplyingCompositeChange;
+  state.isApplyingCompositeChange = true;
+  try { run(); } finally { state.isApplyingCompositeChange = was; }
+}
+
+// The workstations a group stands for, in order.
+export function groupMembers(group: Device | null | undefined): Device[] {
+  if (group?.type !== "group") return [];
+  return (group.config?.members ?? []).map(id => getDevice(id)).filter((device): device is Device => !!device);
+}
+
+// Whether a device reads as powered off. A group has no power of its own: it
+// reads as off when every one of its workstations is.
+export function isPoweredOff(device: Device): boolean {
+  if (device.type !== "group") return !!device.poweredOff;
+  const members = groupMembers(device);
+  return members.length > 0 && members.every(member => member.poweredOff);
+}
+
+// The group a workstation belongs to, if any.
+export function groupOf(device: Device | null | undefined): Device | undefined {
+  if (!device?.collapsedBy) return undefined;
+  const holder = getDevice(device.collapsedBy);
+  return holder?.type === "group" ? holder : undefined;
+}
+
+// A new workstation in the group: an ordinary PC with the next free PC name.
+function addGroupMember(group: Device): Device {
+  const size = deviceSize("computer");
+  const pc: Device = {
+    id: newId(), type: "computer", name: nextName("computer"),
+    x: group.x, y: group.y, width: size.width, height: size.height,
+    config: defaultDeviceConfig("computer"), hidden: true, collapsedBy: group.id,
+  };
+  pc.config.macAddress = randomMac();
+  state.devices.push(pc);
+  ensureConfig(group).members = [...(group.config.members ?? []), pc.id];
+  return pc;
+}
+
+// The real cables an aggregate line stands for (empty for any other link):
+// every cable between a workstation of the group at one end and the device at
+// the other.
+export function aggregateCables(link: Link | null | undefined): Link[] {
+  if (!link?.proxy) return [];
+  const a = getDevice(link.from), b = getDevice(link.to);
+  const group = a?.type === "group" ? a : b?.type === "group" ? b : undefined;
+  const peer = group === a ? b : a;
+  if (!group || !peer) return [];
+  const members = new Set(group.config?.members ?? []);
+  return linksFor(peer.id).filter(cable => !cable.proxy && members.has(cable.from === peer.id ? cable.to : cable.from));
+}
+
+// What a group is cabled to: each device its workstations reach, with the
+// cables that go there, plus the workstations with no cable yet.
+export function groupCabling(group: Device): { peers: { peer: Device; cables: Link[] }[]; uncabled: Device[] } {
+  const byPeer = new Map<string, { peer: Device; cables: Link[] }>();
+  const uncabled: Device[] = [];
+  for (const member of groupMembers(group)) {
+    const cable = linksFor(member.id).find(link => !link.proxy);
+    if (!cable) { uncabled.push(member); continue; }
+    const peer = getDevice(cable.from === member.id ? cable.to : cable.from);
+    if (!peer) continue;
+    const entry = byPeer.get(peer.id);
+    if (entry) entry.cables.push(cable); else byPeer.set(peer.id, { peer, cables: [cable] });
+  }
+  return { peers: [...byPeer.values()], uncabled };
+}
+
+// How many more cables a device can take on its Ethernet ports.
+function freeEthernetPorts(device: Device): number {
+  return Math.max(0, portCapacity(device, "ethernet") - occupiedPorts(device.id, "ethernet").size);
+}
+
+// Cable a group to a device: one cable per workstation that has none yet, for
+// as many free ports as the device has. The rest stay uncabled — and the result
+// says so — which is how a group is spread over a set of switches: connect it
+// to the next one.
+function connectGroup(a: Device, b: Device): LinkResult {
+  state.linkStartId = null;
+  const refuse = (error: string): LinkResult => { sync().render(); return { ok: false, error, warnings: [], created: false }; };
+  if (a.type === "group" && b.type === "group") return refuse("Two workstation groups cannot be cabled to each other — connect each to a switch.");
+  const group = a.type === "group" ? a : b;
+  const peer = group === a ? b : a;
+  if (peer.type === "lan") return refuse(`${peer.name} is a collapsed LAN — expand it and connect ${group.name} to its switch.`);
+  if (hasSingleNic(peer.type)) return refuse(`${peer.name} has a single NIC — connect ${group.name} to a switch, which takes one cable per workstation.`);
+  const { peers, uncabled } = groupCabling(group);
+  const already = peers.find(entry => entry.peer.id === peer.id)?.cables.length ?? 0;
+  const proxy = () => state.links.find(link => link.proxy && aggregateCables(link).length > 0
+    && (link.from === group.id || link.to === group.id) && (link.from === peer.id || link.to === peer.id));
+  if (!uncabled.length) {
+    if (already) return { ok: true, message: `${group.name} ↔ ${peer.name} are already linked (${already} ${plural(already, "cable")}).`, warnings: [], link: proxy(), created: false };
+    return refuse(`Every workstation in ${group.name} is already cabled — remove that connection first to move it.`);
+  }
+  const reason = linkBlockReason(uncabled[0].id, peer.id);
+  if (reason) return refuse(reason);
+  const free = freeEthernetPorts(peer);
+  if (!free) return refuse(`${peer.name} has no free port — give it more ports, or connect ${group.name} to another switch.`);
+  const taking = uncabled.slice(0, free);
+  pushUndo();
+  asOneChange(() => taking.forEach(member => addLink(member.id, peer.id)));
+  const left = uncabled.length - taking.length;
+  const warnings = left
+    ? [`${peer.name} had ${free} free ${plural(free, "port")}, so ${left} ${plural(left, "workstation")} in ${group.name} ${left === 1 ? "has" : "have"} no cable yet — connect ${group.name} to another switch, or give ${peer.name} more ports.`]
+    : [];
+  state.selectedId = group.id;
+  sync().syncPanel();
+  sync().render();
+  return { ok: true, message: `Cabled ${taking.length} ${plural(taking.length, "workstation")} in ${group.name} to ${peer.name}, one cable each.`, warnings, link: proxy(), created: true };
+}
+
+const plural = (n: number, word: string): string => n === 1 ? word : `${word}s`;
+
+// Change how many workstations a group holds. New ones are ordinary PCs with
+// the next free names; when the group is cabled to exactly one device they are
+// cabled there too, for as many free ports as it has. Shrinking removes the
+// last workstations, with their cables.
+export function resizeGroup(group: Device | null | undefined, count: number): MutationResult {
+  if (group?.type !== "group") return { ok: false, error: `${group?.name ?? "That"} is not a workstation group.`, warnings: [] };
+  if (!Number.isInteger(count) || count < 1 || count > GROUP_MAX_SIZE) {
+    return { ok: false, error: `A workstation group holds 1 to ${GROUP_MAX_SIZE} workstations.`, warnings: [] };
+  }
+  const members = groupMembers(group);
+  if (count === members.length) return { ok: true, message: `${group.name} already holds ${count} ${plural(count, "workstation")}.`, warnings: [] };
+  pushUndo();
+  const warnings: string[] = [];
+  if (count < members.length) {
+    const leaving = members.slice(count).map(member => member.id);
+    const neighbours = removeDevices(leaving);
+    dropTerminalSessions(leaving);
+    linksChanged(neighbours);
+  } else {
+    const { peers } = groupCabling(group);
+    const added: Device[] = [];
+    for (let n = members.length; n < count; n++) added.push(addGroupMember(group));
+    if (peers.length === 1) {
+      const peer = peers[0].peer;
+      const taking = added.slice(0, freeEthernetPorts(peer));
+      asOneChange(() => taking.forEach(member => addLink(member.id, peer.id)));
+      const left = added.length - taking.length;
+      if (left) warnings.push(`${peer.name} has no free port for ${left} of the new ${plural(added.length, "workstation")} — connect ${group.name} to another switch, or give ${peer.name} more ports.`);
+    } else if (peers.length > 1) {
+      warnings.push(`${group.name} is cabled to ${peers.length} devices, so the new ${plural(added.length, "workstation")} ${added.length === 1 ? "has" : "have"} no cable yet — connect ${group.name} to the one that should take them.`);
+    }
+  }
+  syncGroups();
+  sync().syncPanel();
+  sync().syncTerminal();
+  sync().render();
+  return { ok: true, message: `${group.name} now holds ${count} ${plural(count, "workstation")}.`, warnings };
+}
+
+// Gather existing PCs into a new workstation group (what the script export
+// replays, so a group's workstations keep their names, addresses and cables).
+export function gatherGroup(members: readonly Device[], name?: string): MutationResult & { group?: Device } {
+  const fail = (error: string) => ({ ok: false, error, warnings: [] });
+  if (!members.length) return fail("A workstation group needs at least one PC.");
+  if (members.length > GROUP_MAX_SIZE) return fail(`A workstation group holds at most ${GROUP_MAX_SIZE} workstations.`);
+  if (new Set(members.map(member => member.id)).size !== members.length) return fail("Each PC can be named once.");
+  for (const member of members) {
+    if (member.type !== "computer") return fail(`${member.name} is not a client PC — a workstation group holds client PCs.`);
+    if (member.hidden) return fail(`${member.name} is already inside ${getDevice(member.collapsedBy ?? null)?.name ?? "a group"}.`);
+  }
+  const groupName = (name ?? "").trim();
+  if (groupName) {
+    const taken = deviceNameBlockReason(groupName);
+    if (taken) return fail(taken);
+  }
+  pushUndo();
+  const size = deviceSize("group");
+  const group: Device = {
+    id: newId(), type: "group", name: groupName || nextName("group"),
+    x: Math.round(members.reduce((sum, member) => sum + member.x, 0) / members.length),
+    y: Math.round(members.reduce((sum, member) => sum + member.y, 0) / members.length),
+    width: size.width, height: size.height,
+    config: { members: members.map(member => member.id) },
+  };
+  for (const member of members) { member.hidden = true; member.collapsedBy = group.id; }
+  state.devices.push(group);
+  syncGroups();
+  state.selectedId = group.id;
+  state.configuringId = null;
+  state.linkStartId = null;
+  sync().syncPanel();
+  sync().render();
+  return { ok: true, message: `Grouped ${members.length} ${plural(members.length, "PC")} as ${group.name}.`, warnings: [], group };
+}
+
+// Turn a group back into its workstations: they reappear as ordinary PCs, laid
+// out in a grid where the group stood, each still on its own cable.
+export function ungroup(group: Device | null | undefined): MutationResult {
+  if (group?.type !== "group") return { ok: false, error: `${group?.name ?? "That"} is not a workstation group.`, warnings: [] };
+  if (group.hidden) return { ok: false, error: `${group.name} is inside a collapsed LAN — expand the LAN first.`, warnings: [] };
+  pushUndo();
+  const members = groupMembers(group);
+  const ids = new Set(members.map(member => member.id));
+  const columns = Math.ceil(Math.sqrt(members.length));
+  const rows = Math.ceil(members.length / columns);
+  members.forEach((member, index) => {
+    member.hidden = false;
+    delete member.collapsedBy;
+    member.x = Math.round(group.x + ((index % columns) - (columns - 1) / 2) * 150);
+    member.y = Math.round(group.y + (Math.floor(index / columns) - (rows - 1) / 2) * 160);
+  });
+  state.links = state.links.filter(link => !(link.proxy && (link.from === group.id || link.to === group.id)));
+  for (const link of state.links) {
+    if (!ids.has(link.from) && !ids.has(link.to)) continue;
+    link.hidden = false;
+    delete link.collapsedBy;
+  }
+  state.devices = state.devices.filter(device => device.id !== group.id);
+  state.selectedId = null;
+  state.configuringId = null;
+  state.linkStartId = null;
+  sync().syncPanel();
+  sync().render();   // presentation only — no cable changed
+  return { ok: true, message: `Ungrouped ${group.name} into ${members.length} ${plural(members.length, "PC")}.`, warnings: [] };
+}
+
+// Rebuild what is derived about every group from the real network: its member
+// list (a workstation deleted by name leaves it; a group left empty goes), the
+// `hidden` mark on its workstations' cables, and ONE aggregate line to each
+// visible device those cables reach. Called after every change to devices or
+// cables; cheap when there are no groups. A group that is itself inside a
+// collapsed LAN is left as the LAN set it.
+export function syncGroups(): void {
+  const groups = state.devices.filter(device => device.type === "group");
+  if (!groups.length) return;
+  const emptied = new Set<string>();
+  const wanted = new Map<string, Set<string>>();   // visible group → the peers it needs a line to
+  for (const group of groups) {
+    const members = groupMembers(group).filter(member => member.collapsedBy === group.id);
+    ensureConfig(group).members = members.map(member => member.id);
+    if (!members.length) { emptied.add(group.id); continue; }
+    if (group.hidden) continue;
+    const ids = new Set(group.config.members);
+    const peers = new Set<string>();
+    for (const link of state.links) {
+      if (link.proxy) continue;
+      const fromIn = ids.has(link.from), toIn = ids.has(link.to);
+      if (!fromIn && !toIn) continue;
+      link.hidden = true;
+      link.collapsedBy = group.id;
+      const peer = fromIn && toIn ? undefined : getDevice(fromIn ? link.to : link.from);
+      if (peer && !peer.hidden) peers.add(peer.id);
+    }
+    wanted.set(group.id, peers);
+  }
+  const kept = state.links.filter(link => {
+    if (!link.proxy) return true;
+    if (emptied.has(link.from) || emptied.has(link.to)) return false;
+    const groupId = wanted.has(link.from) ? link.from : wanted.has(link.to) ? link.to : null;
+    if (!groupId) return true;   // a collapsed LAN's own line, or a group inside one
+    const peers = wanted.get(groupId)!;
+    const peerId = link.from === groupId ? link.to : link.from;
+    return peers.delete(peerId);   // keep the first line to each wanted peer, drop any other
+  });
+  for (const [groupId, peers] of wanted) {
+    for (const peerId of peers) kept.push({ id: newId(), from: groupId, to: peerId, proxy: true, collapsedBy: groupId });
+  }
+  if (kept.length !== state.links.length || kept.some((link, index) => link !== state.links[index])) state.links = kept;
+  if (emptied.size) {
+    state.devices = state.devices.filter(device => !emptied.has(device.id));
+    if (state.selectedId && emptied.has(state.selectedId)) state.selectedId = null;
+  }
 }
 
 // The config entry of the interface facing `peerId` (a cabled peer's id, so

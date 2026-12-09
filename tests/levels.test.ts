@@ -49,7 +49,7 @@ describe("levels — tools", () => {
   it("Basic without the track offers switching and basic routing, and nothing above", () => {
     state.level = "basic"; state.options.securityTrack = false;
     const offered = ribbonTools.filter(toolAvailable).sort();
-    expect(offered).toEqual(["computer", "configure", "connect", "hub", "router", "select", "server", "switch"]);
+    expect(offered).toEqual(["computer", "configure", "connect", "group", "hub", "router", "select", "server", "switch"]);
   });
 
   it("Intermediate adds VLANs, WiFi, NAT's border router and the service presets; Advanced adds the internet", () => {

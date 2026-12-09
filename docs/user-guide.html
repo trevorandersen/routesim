@@ -173,6 +173,7 @@ bun test-server.ts       # optional: serve on http://localhost:8767</code></pre>
   <tr><td>Client PC / Laptop</td><td>A host with one NIC. Set IP, gateway and DNS in the inspector or with Linux commands in its terminal. A laptop is WiFi-only and associates to an access point.</td></tr>
   <tr><td>Server</td><td>A host running <code>dnsmasq</code> (DNS records and a DHCP pool) that can also serve HTTP. The DNS, DHCP, RADIUS and Web tool variants are the same device with different services switched on.</td></tr>
   <tr><td>Switch</td><td>Learns MAC addresses per port and floods the unknown. The <em>basic</em> switch is unmanaged. The <em>managed</em> variant adds 802.1Q VLANs, a SONiC-style CLI, SPAN port mirroring and spanning tree.</td></tr>
+  <tr><td>Workstation group</td><td>One element that stands for a set of client PCs, so a room of workstations does not fill the canvas. Each workstation is still a real PC with its own address, cable and terminal. Connect the group to a switch and every workstation gets its own cable, drawn as one line marked with the count; if the switch runs out of free ports, connect the group to a second switch for the rest. Its panel sets the count, requests a DHCP lease for every workstation, opens any one of them, and ungroups it back into separate PCs.</td></tr>
   <tr><td>Router</td><td>Longest-prefix routing, static routes, the RIP and OSPF routing protocols, NAT/PAT and netfilter INPUT/FORWARD chains, through an FRRouting-style CLI. The <em>border</em> variant (a &ldquo;B&rdquo; badge) is the edge archetype.</td></tr>
   <tr><td>Internet</td><td>A cloud that stands in for the public internet. Cable several routers to it, each on its own public subnet, and it routes between them.</td></tr>
   <tr><td>Firewall</td><td>A transparent inline packet filter (the FORWARD chain). Rules can be written in <code>iptables</code> or <code>nftables</code> syntax; both shells parse either.</td></tr>
@@ -305,6 +306,7 @@ help           # every command; "help ping" for one</code></pre>
   <tr><td><kbd>E</kbd></td><td>Server</td><td><kbd>K</kbd></td><td>Kali PC</td></tr>
   <tr><td><kbd>S</kbd></td><td>Switch</td><td><kbd>A</kbd></td><td>Red Team actor</td></tr>
   <tr><td><kbd>R</kbd></td><td>Router</td><td><kbd>H</kbd></td><td>Hub</td></tr>
+  <tr><td><kbd>G</kbd></td><td>Workstation group</td><td></td><td></td></tr>
   <tr><td><kbd>L</kbd></td><td>Connect</td><td><kbd>W</kbd></td><td>Configure</td></tr>
   <tr><td><kbd>Del</kbd> / <kbd>Backspace</kbd></td><td>Delete selection</td><td><kbd>Esc</kbd></td><td>Cancel, back to Select</td></tr>
   <tr><td><kbd>Space</kbd></td><td>Pause / resume a run</td><td><kbd>Ctrl/Cmd+Z</kbd></td><td>Undo (add <kbd>Shift</kbd> to redo)</td></tr>

@@ -1,4 +1,4 @@
-export type DeviceType = "computer" | "laptop" | "kali" | "server" | "switch" | "router" | "firewall" | "hub" | "access-point" | "internet" | "ids" | "attacker" | "lan";
+export type DeviceType = "computer" | "laptop" | "kali" | "server" | "switch" | "router" | "firewall" | "hub" | "access-point" | "internet" | "ids" | "attacker" | "lan" | "group";
 export type PortMode = "access" | "trunk";
 
 export interface Point {
@@ -434,6 +434,11 @@ export interface LanConfig {
   members: string[];
   absorbedLans?: string[];
 }
+
+// A workstation group (`type: "group"`) reuses `members`: the ids of the
+// ordinary PCs it stands for on the canvas, in order. Nothing else is stored —
+// the aggregate line to each switch is derived from the members' real cables
+// (`syncGroups` in devices.ts).
 
 // A transparent inline firewall: a 2-port node that bridges ARP and filters
 // IPv4 on the FORWARD chain (first match wins, else the chain policy). Matches

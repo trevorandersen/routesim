@@ -7,6 +7,7 @@
  */
 import type { RouterInterface, Device } from "../types";
 import { state } from "../state";
+import { assignIpv4 } from "../devices";
 import { normaliseDhcpLeases } from "../normalise";
 import { prefixOf, isValidIpv4, ipv4ToInt, intToIpv4, normaliseMacAddress } from "../utils";
 import { simRandomInt } from "../prng";
@@ -111,7 +112,7 @@ export function generateApipaAddress(self?: Device): string {
 export function assignApipa(device: Device): string {
   const apipaIp = generateApipaAddress(device);
   if (device.config) {
-    device.config.ipv4Address = apipaIp;
+    assignIpv4(device.config, apipaIp);
     device.config.ipSource = "apipa";
     device.config.prefixLength = 16;
     device.config.gatewayIpv4Address = "";

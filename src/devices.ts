@@ -1,4 +1,4 @@
-import type { PortOption, Device, Link, DeviceType, DeviceConfig, NamedRouterIface, RouterInterface, LinkedPort, SwitchPort, MutationResult, LinkResult } from "./types";
+import type { ArpEntry, PortOption, Device, Link, DeviceType, DeviceConfig, NamedRouterIface, RouterInterface, LinkedPort, SwitchPort, MutationResult, LinkResult } from "./types";
 import { state, sync, pushUndo, networkSnapshot, dropTerminalSessions, resetCaptureState, linksChanged, appendSessionLine } from "./state";
 import { dom } from "./dom";
 import { deviceSize, defaultDeviceConfig, ensureConfig, normaliseRouterInterfaces, normalisePortVlans, normalisePortModes, normaliseTrunkAllowedVlans } from "./normalise";
@@ -919,15 +919,37 @@ export function setDevicePower(device: Device, on: boolean): MutationResult {
 // invalidates (below). A trunk carries any allowed VLAN (an empty allowed list
 // = all); an access port carries the one it is assigned to (default 1). An
 // unmanaged switch has no VLANs: every port carries everything.
-export function switchPortCarries(sw: Device, portName: string, vlan: number): boolean {
+//
+// The rule is `vlanViewCarries`, over a switch's VLAN settings read ONCE
+// (`switchVlanView`) — the forwarding path asks it for every port of every
+// frame, and re-reading the settings per port made a managed flood several
+// times slower. `switchPortCarries` is the one-off form.
+export interface SwitchVlanView {
+  managed: boolean;
+  portModes: ReturnType<typeof normalisePortModes>;
+  portVlans: ReturnType<typeof normalisePortVlans>;
+  trunkAllowed: ReturnType<typeof normaliseTrunkAllowedVlans>;
+}
+export function switchVlanView(sw: Device): SwitchVlanView {
   const config = sw.config;
-  if (!config?.managed) return true;
-  const mode = normalisePortModes(config.portModes || {})[portName] || "access";
-  if (mode === "trunk") {
-    const allowed = normaliseTrunkAllowedVlans(config.trunkAllowedVlans || {})[portName];
+  const managed = Boolean(config?.managed);
+  return {
+    managed,
+    portModes: managed ? normalisePortModes(config.portModes || {}) : {},
+    portVlans: managed ? normalisePortVlans(config.portVlans || {}) : {},
+    trunkAllowed: managed ? normaliseTrunkAllowedVlans(config.trunkAllowedVlans || {}) : {},
+  };
+}
+export function vlanViewCarries(view: SwitchVlanView, portName: string, vlan: number): boolean {
+  if (!view.managed) return true;
+  if ((view.portModes[portName] || "access") === "trunk") {
+    const allowed = view.trunkAllowed[portName];
     return !(allowed && allowed.length > 0 && !allowed.includes(vlan));
   }
-  return (normalisePortVlans(config.portVlans || {})[portName] || 1) === vlan;
+  return (view.portVlans[portName] || 1) === vlan;
+}
+export function switchPortCarries(sw: Device, portName: string, vlan: number): boolean {
+  return vlanViewCarries(switchVlanView(sw), portName, vlan);
 }
 
 // A port's VLAN membership, mode or trunk settings changed: what the switch had
@@ -944,10 +966,11 @@ export function switchPortCarries(sw: Device, portName: string, vlan: number): b
 export function forgetLearntMacs(sw: Device, port?: string | null): void {
   const table = sw.config?.macTable;
   if (!Array.isArray(table) || !table.length) return;
+  const view = switchVlanView(sw);
   sw.config.macTable = table.filter(entry => {
     if (entry.type === "STATIC") return true;
     if (port === undefined || entry.port === port) return false;
-    return !entry.vlan || switchPortCarries(sw, entry.port, Number(entry.vlan));
+    return !entry.vlan || vlanViewCarries(view, entry.port, Number(entry.vlan));
   });
 }
 
@@ -1073,6 +1096,32 @@ function forgetArpEntries(gone: Set<string>, skipId?: string): void {
   const keep = (entry: { macAddress: string }) => !gone.has(normaliseMacAddress(entry.macAddress));
   for (const device of state.devices) {
     if (device.id === skipId || !device.config) continue;
+    if (device.config.arpTable?.length) device.config.arpTable = device.config.arpTable.filter(keep);
+    for (const iface of device.config.interfaces ?? []) if (iface.arpTable?.length) iface.arpTable = iface.arpTable.filter(keep);
+  }
+}
+
+// An IPv4 address is put on (or taken off) a host's card or a router interface:
+// the ONE place it is — the shell's `ip addr`, the console's `ip` / `interface`,
+// the inspector fields, a DHCP lease, the APIPA fallback. When the address
+// CHANGES, the old address is no longer at that card, so every ARP entry on
+// another device that says it is goes with it (an entry for the same address
+// at a DIFFERENT card — a duplicate address elsewhere — is someone else's and
+// stays). Like setMacAddress and a deleted device, this stands in for ageing:
+// the simulation has no clock, so without it a neighbour kept reaching a
+// gateway at the address it USED to have — a router's interface renumbered
+// from .1 to .254 still routed for hosts pointing at .1, until their caches
+// were cleared by hand, when the same network suddenly stopped working. Found
+// by step 3's exit test (tests/warm-cold.test.ts: a warm network must behave as
+// the same network started cold). Model only — the caller owns the undo point.
+export function assignIpv4(holder: { ipv4Address?: string; macAddress?: string }, ip: string, mac: string | undefined = holder.macAddress): void {
+  const old = holder.ipv4Address || "";
+  holder.ipv4Address = ip;
+  const card = normaliseMacAddress(mac || "");
+  if (!old || old === ip || !card) return;
+  const keep = (entry: ArpEntry) => !(entry.ipv4Address === old && normaliseMacAddress(entry.macAddress) === card);
+  for (const device of state.devices) {
+    if (!device.config) continue;
     if (device.config.arpTable?.length) device.config.arpTable = device.config.arpTable.filter(keep);
     for (const iface of device.config.interfaces ?? []) if (iface.arpTable?.length) iface.arpTable = iface.arpTable.filter(keep);
   }

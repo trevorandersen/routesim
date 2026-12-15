@@ -8,7 +8,7 @@ import { isValidIpv4, isValidMac, normaliseMacAddress, parseIpv4Token, prefixOf,
 import { normaliseArpTable, ensureConfig } from "../normalise";
 import { buildPingEvents, buildDhcpEvents, buildConnectEvents, buildResolveEvents, buildHttpEvents, parseHttpTarget, findPingTarget, hostnameToIp } from "../simulation";
 import { startSimulation, runTraceroute, animatedRunBlockReason, STORM_DIAGNOSIS } from "../engine";
-import { applyHostname, setMacAddress } from "../devices";
+import { applyHostname, setMacAddress, assignIpv4 } from "../devices";
 import { isHost } from "../device-registry";
 import { terminalLine } from "./core";
 import { refusalHint, hintLine } from "../hints";
@@ -48,7 +48,7 @@ export function setHostIp(device: Device, address: string): string {
   if (!parsed) return `Invalid IPv4 address: ${address}`;
   pushUndo();
   ensureConfig(device);
-  device.config.ipv4Address = parsed.address;
+  assignIpv4(device.config, parsed.address);   // neighbours forget the address it had (devices.ts)
   device.config.ipSource = "static"; // hand-configured via the CLI
   if (parsed.prefixLength != null) device.config.prefixLength = clampPrefixLength(parsed.prefixLength);
   sync().syncPanel();
@@ -60,7 +60,7 @@ export function flushHostIp(device: Device): string {
   if (!device.config?.ipv4Address) return "No IPv4 address configured on eth0.";
   pushUndo();
   ensureConfig(device);
-  device.config.ipv4Address = "";
+  assignIpv4(device.config, "");
   delete device.config.ipSource; // unassigned again
   device.config.arpTable = [];
   sync().syncPanel();

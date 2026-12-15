@@ -5647,23 +5647,35 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     sync().syncTerminal();
     return { ok: true, message: `${device.name} powered ${on ? "on" : "off"}.`, warnings: [] };
   }
-  function switchPortCarries(sw, portName, vlan) {
+  function switchVlanView(sw) {
     const config = sw.config;
-    if (!config?.managed) return true;
-    const mode = normalisePortModes(config.portModes || {})[portName] || "access";
-    if (mode === "trunk") {
-      const allowed = normaliseTrunkAllowedVlans(config.trunkAllowedVlans || {})[portName];
+    const managed = Boolean(config?.managed);
+    return {
+      managed,
+      portModes: managed ? normalisePortModes(config.portModes || {}) : {},
+      portVlans: managed ? normalisePortVlans(config.portVlans || {}) : {},
+      trunkAllowed: managed ? normaliseTrunkAllowedVlans(config.trunkAllowedVlans || {}) : {}
+    };
+  }
+  function vlanViewCarries(view, portName, vlan) {
+    if (!view.managed) return true;
+    if ((view.portModes[portName] || "access") === "trunk") {
+      const allowed = view.trunkAllowed[portName];
       return !(allowed && allowed.length > 0 && !allowed.includes(vlan));
     }
-    return (normalisePortVlans(config.portVlans || {})[portName] || 1) === vlan;
+    return (view.portVlans[portName] || 1) === vlan;
+  }
+  function switchPortCarries(sw, portName, vlan) {
+    return vlanViewCarries(switchVlanView(sw), portName, vlan);
   }
   function forgetLearntMacs(sw, port) {
     const table = sw.config?.macTable;
     if (!Array.isArray(table) || !table.length) return;
+    const view = switchVlanView(sw);
     sw.config.macTable = table.filter((entry) => {
       if (entry.type === "STATIC") return true;
       if (port === void 0 || entry.port === port) return false;
-      return !entry.vlan || switchPortCarries(sw, entry.port, Number(entry.vlan));
+      return !entry.vlan || vlanViewCarries(view, entry.port, Number(entry.vlan));
     });
   }
   function setSwitchManaged(device, managed) {
@@ -5750,6 +5762,18 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const keep = (entry) => !gone.has(normaliseMacAddress(entry.macAddress));
     for (const device of state.devices) {
       if (device.id === skipId || !device.config) continue;
+      if (device.config.arpTable?.length) device.config.arpTable = device.config.arpTable.filter(keep);
+      for (const iface of device.config.interfaces ?? []) if (iface.arpTable?.length) iface.arpTable = iface.arpTable.filter(keep);
+    }
+  }
+  function assignIpv4(holder, ip, mac = holder.macAddress) {
+    const old = holder.ipv4Address || "";
+    holder.ipv4Address = ip;
+    const card = normaliseMacAddress(mac || "");
+    if (!old || old === ip || !card) return;
+    const keep = (entry) => !(entry.ipv4Address === old && normaliseMacAddress(entry.macAddress) === card);
+    for (const device of state.devices) {
+      if (!device.config) continue;
       if (device.config.arpTable?.length) device.config.arpTable = device.config.arpTable.filter(keep);
       for (const iface of device.config.interfaces ?? []) if (iface.arpTable?.length) iface.arpTable = iface.arpTable.filter(keep);
     }
@@ -10078,7 +10102,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   function assignApipa(device) {
     const apipaIp = generateApipaAddress(device);
     if (device.config) {
-      device.config.ipv4Address = apipaIp;
+      assignIpv4(device.config, apipaIp);
       device.config.ipSource = "apipa";
       device.config.prefixLength = 16;
       device.config.gatewayIpv4Address = "";
@@ -10496,7 +10520,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
           if (fromDeviceId) outgoing.push({ frame: request, toDeviceId: fromDeviceId });
         } else if (dhcp.messageType === "ack") {
           logStep(device, "sim-dhcp", `Received DHCP ACK: assigned ${dhcp.assignedIp}, gateway ${dhcp.gatewayIp}`);
-          config.ipv4Address = dhcp.assignedIp || "";
+          assignIpv4(config, dhcp.assignedIp || "");
           config.ipSource = "dhcp";
           if (dhcp.prefixLength != null) config.prefixLength = dhcp.prefixLength;
           config.gatewayIpv4Address = dhcp.gatewayIp || "";
@@ -10659,11 +10683,10 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const ports = linkedPortsFor(device.id);
     const ingressIdx = fromDeviceId ? ports.findIndex((p) => p?.peer?.id === fromDeviceId) : -1;
     const ingressPortName = ingressIdx >= 0 ? `Ethernet${ingressIdx + 1}` : null;
-    const managed = Boolean(config.managed);
-    const portVlans = managed ? normalisePortVlans(config.portVlans || {}) : {};
-    const portModes = managed ? normalisePortModes(config.portModes || {}) : {};
+    const vlanView = switchVlanView(device);
+    const managed = vlanView.managed;
+    const { portVlans, portModes, trunkAllowed: trunkAllowedVlans } = vlanView;
     const trunkNativeVlans = managed ? normalisePortVlans(config.trunkNativeVlans || {}) : {};
-    const trunkAllowedVlans = managed ? normaliseTrunkAllowedVlans(config.trunkAllowedVlans || {}) : {};
     let ingressVlan = null;
     if (managed && ingressPortName) {
       const mode = portModes[ingressPortName] || "access";
@@ -10699,7 +10722,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       }
       logStep(device, "sim-learn", `MAC learn ${frame.srcMac} \u2192 ${ingressPortName}${managed ? ` (VLAN ${ingressVlan})` : ""}`);
     }
-    const portCarriesVlan = (portName, vlan) => switchPortCarries(device, portName, vlan);
+    const portCarriesVlan = (portName, vlan) => vlanViewCarries(vlanView, portName, vlan);
     const isBroadcast = frame.dstMac === BROADCAST_MAC;
     let forwardPorts = [];
     const floodPorts = () => ports.map((_, idx) => idx).filter((idx) => idx !== ingressIdx).filter((idx) => ingressVlan == null || portCarriesVlan(`Ethernet${idx + 1}`, ingressVlan));
@@ -13129,7 +13152,7 @@ ${body}
     if (!parsed) return `Invalid IPv4 address: ${address}`;
     pushUndo();
     ensureConfig(device);
-    device.config.ipv4Address = parsed.address;
+    assignIpv4(device.config, parsed.address);
     device.config.ipSource = "static";
     if (parsed.prefixLength != null) device.config.prefixLength = clampPrefixLength(parsed.prefixLength);
     sync().syncPanel();
@@ -13140,7 +13163,7 @@ ${body}
     if (!device.config?.ipv4Address) return "No IPv4 address configured on eth0.";
     pushUndo();
     ensureConfig(device);
-    device.config.ipv4Address = "";
+    assignIpv4(device.config, "");
     delete device.config.ipSource;
     device.config.arpTable = [];
     sync().syncPanel();
@@ -14352,7 +14375,7 @@ No RIP routes.`;
     if (!parsed) return `Invalid IPv4 address: ${address}`;
     pushUndo();
     const iface = routerInterfaceFor(router, peerId, vlanTag);
-    iface.ipv4Address = parsed.address;
+    assignIpv4(iface, parsed.address);
     if (parsed.prefixLength != null) iface.prefixLength = clampPrefixLength(parsed.prefixLength);
     sync().syncPanel();
     sync().render();
@@ -14365,7 +14388,7 @@ No RIP routes.`;
     if (vlanTag != null && !routerInterfaceForName(router, name, vlanTag)) return `% ${name}.${vlanTag} no longer exists.`;
     pushUndo();
     const iface = routerInterfaceForName(router, name, vlanTag);
-    iface.ipv4Address = parsed ? parsed.address : "";
+    assignIpv4(iface, parsed ? parsed.address : "");
     if (parsed?.prefixLength != null) iface.prefixLength = clampPrefixLength(parsed.prefixLength);
     sync().syncPanel();
     sync().render();
@@ -14376,7 +14399,7 @@ No RIP routes.`;
     if (!set) return;
     pushUndo();
     const iface = routerInterfaceFor(router, peerId, vlanTag);
-    iface.ipv4Address = "";
+    assignIpv4(iface, "");
     sync().syncPanel();
     sync().render();
   }
@@ -18042,7 +18065,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       const vlanTag = input.dataset.vlanTag != null ? Number(input.dataset.vlanTag) : void 0;
       const iface = peerId ? routerInterfaceFor(device, peerId, vlanTag) : routerInterfaceForName(device, ifaceName2, vlanTag);
       if (!iface) return;
-      iface.ipv4Address = parsed ? parsed.address : "";
+      assignIpv4(iface, parsed ? parsed.address : "");
       if (parsed?.prefixLength != null) iface.prefixLength = parsed.prefixLength;
       input.title = iface.ipv4Address ? `Subnet: ${networkOf(iface.ipv4Address, prefixOf(iface))}` : "";
     });

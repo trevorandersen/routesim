@@ -8,7 +8,7 @@ import { state, sync, pushUndo } from "../state";
 import { isValidIpv4, parseIpv4Token, normaliseVlanId, prefixOf, clampPrefixLength, networkOf } from "../utils";
 import { normaliseArpTable, normaliseDhcpLeases, normaliseStaticRoutes, normaliseRipConfig, normaliseOspfConfig, isOspfCost } from "../normalise";
 import { buildOspfTopology, ospfNeighbours, ospfAdjacencyNotes, ospfAreaText, parseOspfArea, isOspfAbr, ospfDatabase, ospfLsaKey, OSPF_REFERENCE_MBPS } from "../ospf";
-import { routerInterfacesWithNames, routerInterfaceFor, routerInterfaceForName, routerInterfaceByName, uncabledSubInterfaceFor, applyHostname, linkedPortsFor } from "../devices";
+import { routerInterfacesWithNames, routerInterfaceFor, routerInterfaceForName, routerInterfaceByName, uncabledSubInterfaceFor, applyHostname, linkedPortsFor, assignIpv4 } from "../devices";
 import { buildRoutingTable, runRipConvergence, runOspfConvergence, buildOspfEvents, startSimulation, animatedRunBlockReason } from "../engine";
 import { terminalLine, terminalLineFor, closeSession } from "./core";
 import { runIptablesCommand } from "./iptables";
@@ -291,7 +291,7 @@ export function setRouterInterfaceIp(router: Device, peerId: string, address: st
   if (!parsed) return `Invalid IPv4 address: ${address}`;
   pushUndo();
   const iface = routerInterfaceFor(router, peerId, vlanTag);
-  iface.ipv4Address = parsed.address;
+  assignIpv4(iface, parsed.address);   // neighbours forget the address it had (devices.ts)
   if (parsed.prefixLength != null) iface.prefixLength = clampPrefixLength(parsed.prefixLength);
   sync().syncPanel();
   sync().render();
@@ -312,7 +312,7 @@ export function setUncabledRouterInterfaceIp(router: Device, name: string, addre
   // Found or made: an untagged port entry is created on demand, and a tagged
   // one was checked to exist just above.
   const iface = routerInterfaceForName(router, name, vlanTag)!;
-  iface.ipv4Address = parsed ? parsed.address : "";
+  assignIpv4(iface, parsed ? parsed.address : "");
   if (parsed?.prefixLength != null) iface.prefixLength = clampPrefixLength(parsed.prefixLength);
   sync().syncPanel();
   sync().render();
@@ -325,7 +325,7 @@ export function clearRouterInterfaceIp(router: Device, peerId: string, vlanTag?:
   if (!set) return;
   pushUndo();
   const iface = routerInterfaceFor(router, peerId, vlanTag);
-  iface.ipv4Address = "";
+  assignIpv4(iface, "");
   sync().syncPanel();
   sync().render();
 }

@@ -7,6 +7,7 @@
  */
 import type { EthernetFrame, ArpPayload, Ipv4Payload, DhcpPayload, TcpPayload, DnsPayload, Device, DeviceConfig } from "../types";
 import { state } from "../state";
+import { assignIpv4 } from "../devices";
 import { normaliseDhcpLeases } from "../normalise";
 import { sameSubnet, prefixOf, normaliseMacAddress } from "../utils";
 import { createArpRequest, createArpReply, createIcmpEchoRequest, createIcmpEchoReply, createIcmpDestUnreachable, icmpOriginalOf, createDhcpOffer, createDhcpRequest, createDhcpAck, createTcpSegment, createHttpRequest, createHttpResponse, createDnsResponse, BROADCAST_MAC, frameLabel } from "../frame";
@@ -258,7 +259,7 @@ export function processAtComputer(device: Device, frame: EthernetFrame, fromDevi
         if (fromDeviceId) outgoing.push({ frame: request, toDeviceId: fromDeviceId });
       } else if (dhcp.messageType === "ack") {
         logStep(device, "sim-dhcp", `Received DHCP ACK: assigned ${dhcp.assignedIp}, gateway ${dhcp.gatewayIp}`);
-        config.ipv4Address = dhcp.assignedIp || "";
+        assignIpv4(config, dhcp.assignedIp || "");   // a new lease: neighbours forget the address it had
         config.ipSource = "dhcp";
         if (dhcp.prefixLength != null) config.prefixLength = dhcp.prefixLength; // subnet-mask option
         config.gatewayIpv4Address = dhcp.gatewayIp || "";

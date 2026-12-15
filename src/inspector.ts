@@ -12,8 +12,7 @@ import {
   linkName, isPhysicalLink,
   routerInterfacesWithNames, routerInterfaceFor, routerInterfaceForName, switchInterfacesWithNames,
   deleteSelection, deleteLink, collapseLan, expandLan, ungroup, resizeGroup, groupMembers, groupOf, groupCabling, aggregateCables, linkTarget, cableEnds, type LinkTarget, linkPortName, isPoweredOff, GROUP_MAX_SIZE, configureDevice, hasHostname, applyHostname, deviceNameBlockReason,
-  setLinkShutdown, setDevicePower, setSwitchManaged
-} from "./devices";
+  setLinkShutdown, setDevicePower, setSwitchManaged, assignIpv4 } from "./devices";
 import {
   openTerminalFor, syncTerminal, runDeviceCommand, openDock,
   addSwitchVlan, removeSwitchVlan, setSwitchPortVlan, setSwitchPortMode, setSwitchTrunkNative, setSwitchStp, setSwitchMirror,
@@ -855,7 +854,7 @@ export function bindRouterInterfaceList(device: Device): void {
     // Connected ports key by peer; unconnected ports key by interface name.
     const iface = peerId ? routerInterfaceFor(device, peerId, vlanTag) : routerInterfaceForName(device, ifaceName!, vlanTag);
     if (!iface) return;   // a parked sub-interface that has since gone
-    iface.ipv4Address = parsed ? parsed.address : "";
+    assignIpv4(iface, parsed ? parsed.address : "");   // neighbours forget the address it had (devices.ts)
     if (parsed?.prefixLength != null) iface.prefixLength = parsed.prefixLength;
     input.title = iface.ipv4Address ? `Subnet: ${networkOf(iface.ipv4Address, prefixOf(iface))}` : "";
   });

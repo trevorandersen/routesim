@@ -6,7 +6,7 @@
  * engine.ts, so the engine stays out of every import cycle. See docs/src/engine.md.
  */
 import type { EthernetFrame, BpduPayload, Device } from "../types";
-import { linkedPortsFor, switchPortCarries } from "../devices";
+import { linkedPortsFor, switchVlanView, vlanViewCarries } from "../devices";
 import { normalisePortVlans, normalisePortModes, normaliseTrunkAllowedVlans, normaliseMacTable } from "../normalise";
 import { normaliseMacAddress, deriveMac } from "../utils";
 import { createBpduFrame, BROADCAST_MAC, frameLabel } from "../frame";
@@ -76,12 +76,11 @@ export function processAtSwitch(device: Device, frame: EthernetFrame, fromDevice
   const ingressIdx = fromDeviceId ? ports.findIndex(p => p?.peer?.id === fromDeviceId) : -1;
   const ingressPortName = ingressIdx >= 0 ? `Ethernet${ingressIdx + 1}` : null;
 
-  // Precompute VLAN config for managed switches
-  const managed = Boolean(config.managed);
-  const portVlans = managed ? normalisePortVlans(config.portVlans || {}) : {};
-  const portModes = managed ? normalisePortModes(config.portModes || {}) : {};
+  // The switch's VLAN settings, read once for this frame (switchVlanView).
+  const vlanView = switchVlanView(device);
+  const managed = vlanView.managed;
+  const { portVlans, portModes, trunkAllowed: trunkAllowedVlans } = vlanView;
   const trunkNativeVlans = managed ? normalisePortVlans(config.trunkNativeVlans || {}) : {};
-  const trunkAllowedVlans = managed ? normaliseTrunkAllowedVlans(config.trunkAllowedVlans || {}) : {};
 
   // 802.1Q ingress — determine VLAN for this frame
   let ingressVlan: number | null = null;
@@ -132,7 +131,7 @@ export function processAtSwitch(device: Device, frame: EthernetFrame, fromDevice
 
   // Can this egress port carry this VLAN? The one rule (devices.ts), asked on
   // EVERY forwarding path below — flooding and known unicast alike.
-  const portCarriesVlan = (portName: string, vlan: number): boolean => switchPortCarries(device, portName, vlan);
+  const portCarriesVlan = (portName: string, vlan: number): boolean => vlanViewCarries(vlanView, portName, vlan);
 
   // Forwarding decision
   const isBroadcast = frame.dstMac === BROADCAST_MAC;

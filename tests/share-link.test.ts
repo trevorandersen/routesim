@@ -46,7 +46,16 @@ describe("the codec", () => {
   });
 
   it("refuses a link that unpacks without bound", async () => {
-    const bomb = await encodeShare("0".repeat(SHARE_MAX_BYTES + 1024), true);
+    // A crafted link: the encoder no longer makes one this large (review D21),
+    // so it is packed by hand, as someone forging a link would.
+    const deflate = new CompressionStream("deflate-raw");
+    const writer = deflate.writable.getWriter();
+    void writer.write(new TextEncoder().encode("0".repeat(SHARE_MAX_BYTES + 1024)));
+    void writer.close();
+    const packed = await new Response(deflate.readable).arrayBuffer();
+    let binary = "";
+    for (const byte of new Uint8Array(packed)) binary += String.fromCharCode(byte);
+    const bomb = `z.${btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")}`;
     expect(bomb.length).toBeLessThan(20000);                                          // small on the wire…
     let reason = "";
     try { await decodeShare(bomb); } catch (e: any) { reason = e.message; }

@@ -484,8 +484,40 @@ export function addLink(fromId: string, toId: string, fromPort?: number, toPort?
     sync().render();
     return { ok: false, error: reason, warnings: [], created: false };
   }
-  const { wireless } = classifyLink(fromId, toId);
   pushUndo();
+  const { link, kept, warnings } = plugCable(from, to, fromPort, toPort);
+  state.linkStartId = null;
+  cablesChanged([fromId, toId], [link]);
+  sync().syncPanel();
+  return { ok: true, message: `Linked ${from.name} ↔ ${to.name}.${kept ? ` ${kept}` : ""}`, warnings, link, created: true };
+}
+
+// ─── One logical edit, one commit point ──────────────────────────────────────
+// An edit to the cabling has four parts, and the order matters:
+//
+//   1. plan      work out what will change and whether it may (the callers);
+//   2. refuse    or find nothing to do — before any undo point, so neither
+//                history stack is touched;
+//   3. apply     ONE undo point, then the primitives below, which change the
+//                model and nothing else: no undo point, no view hook, nothing
+//                derived recomputed;
+//   4. reconcile cablesChanged, ONCE, when the model is whole again.
+//
+// A workstation group's cables used to be made by calling the public addLink
+// once per workstation under a flag that suppressed only the undo point — so
+// each cable still flushed the switch tables, recomputed the spanning tree and
+// redrew the panel over a half-cabled group: 24 PCs, 24 tree runs, 24 partial
+// panels (review X2). Composite edits now use the same primitives a single
+// cable does, and reconcile once.
+
+// Plug one cable in: the model change only. The caller has validated the two
+// ends (linkBlockReason) and taken the undo point. Returns the cable, a
+// sentence when a router port carried its configuration onto it, and a warning
+// for each requested port that could not be honoured (which, why, and where
+// the cable went) and for a WiFi association that formed but cannot
+// authenticate.
+function plugCable(from: Device, to: Device, fromPort?: number, toPort?: number): { link: Link; kept: string; warnings: string[] } {
+  const { wireless } = classifyLink(from.id, to.id);
   // Persist a port number only when the caller CHOSE it and it can be
   // honoured (the picker or `link A B 4 1`) — portBlockReason is the one
   // answer to "is this port free?". An auto-assigned cable stays implicit —
@@ -493,18 +525,17 @@ export function addLink(fromId: string, toId: string, fromPort?: number, toPort?
   // Serial1, …) — whereas a chosen port is pinned to its number in every
   // view. Storing the auto slot made every cable "explicit" in one shared
   // numbering space, so a router's first serial cable came out as Serial2.
-  const refusedFrom = fromPort != null ? portBlockReason(fromId, toId, fromPort) : null;
-  const refusedTo = toPort != null ? portBlockReason(toId, fromId, toPort) : null;
+  const refusedFrom = fromPort != null ? portBlockReason(from.id, to.id, fromPort) : null;
+  const refusedTo = toPort != null ? portBlockReason(to.id, from.id, toPort) : null;
   const link: Link = {
-    id: crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`,
-    from: fromId,
-    to: toId,
+    id: newId(),
+    from: from.id,
+    to: to.id,
     ...(fromPort != null && !refusedFrom ? { fromPort } : {}),
     ...(toPort != null && !refusedTo ? { toPort } : {}),
     ...(wireless ? { wireless: true } : {})
   };
   state.links.push(link);
-  syncView();   // a grouped workstation's cable is drawn as part of its group's aggregate line
   // A router port configured before it was cabled keeps that configuration.
   const kept = [adoptUncabledRouterPort(from, to, link), adoptUncabledRouterPort(to, from, link)].filter(Boolean).join(" ");
   const warnings: string[] = [];
@@ -517,16 +548,31 @@ export function addLink(fromId: string, toId: string, fromPort?: number, toPort?
     const laptop = from.type === "laptop" ? from : to;
     warnings.push(`${laptop.name} associated but not authenticated — wrong WiFi password.`);
   }
-  // The cable just came up: unconfigured hosts on either end boot their
-  // network config (DHCP, then APIPA) — wired to the engine in app.ts.
-  if (_linkUp) _linkUp(fromId, toId);
-  state.linkStartId = null;
-  // A new cable renumbers implicit ports (flush the learnt MACs on its L2
-  // domain) and can open or close a loop — recompute the spanning tree so any
-  // newly blocked/unblocked port shows live (also re-renders).
-  linksChanged([fromId, toId]);
-  sync().syncPanel();
-  return { ok: true, message: `Linked ${from.name} ↔ ${to.name}.${kept ? ` ${kept}` : ""}`, warnings, link, created: true };
+  return { link, kept, warnings };
+}
+
+// Unplug cables: the model change only. A router port keeps its configuration
+// when its cable goes, and each MAC that leaves the wire takes its ARP entries.
+function unplugCables(gone: readonly Link[]): void {
+  const ids = new Set(gone.map(link => link.id));
+  const release = releaseRouterPorts(gone);
+  state.links = state.links.filter(link => !ids.has(link.id));
+  forgetArpEntries(new Set(gone.flatMap(link => [...orphanedIfaceMacs(link.from, link.to), ...orphanedIfaceMacs(link.to, link.from)])));
+  release();
+}
+
+// The cabling changed and the model is whole again: reconcile, once. Redraw
+// the lines and drop references to what has gone (syncView); tell the engine
+// which cables came up, so unconfigured hosts on them boot their network
+// config; then flush the learnt MACs on the affected L2 domains and recompute
+// the spanning tree — a new cable renumbers implicit ports and can open or
+// close a loop (linksChanged, which also re-renders). `deviceIds` are the ends
+// of every cable added or removed; none means no cable changed, and nothing
+// about the network is recomputed. The caller refreshes the panel afterwards.
+function cablesChanged(deviceIds: readonly string[], up: readonly Link[] = []): void {
+  syncView();
+  if (_linkUp) for (const link of up) _linkUp(link.from, link.to);
+  if (deviceIds.length) linksChanged([...new Set(deviceIds)]);
 }
 
 // A router port can be configured while nothing is plugged into it: the
@@ -760,27 +806,18 @@ export function removeLink(gone: Link): MutationResult {
   const target = linkTarget(gone);
   if (target.kind === "region") return { ok: false, error: regionRefusal(target), warnings: [] };
   const name = `${getDevice(gone.from)?.name ?? gone.from} ↔ ${getDevice(gone.to)?.name ?? gone.to}`;
-  if (target.kind === "bundle") {
-    const bundle = target.cables;
-    pushUndo();
-    asOneChange(() => bundle.forEach(cable => deleteLink(cable.id)));
-    if (state.selectedLinkId === linkId) state.selectedLinkId = null;
-    sync().syncPanel();
-    sync().render();
-    return { ok: true, message: `Unlinked ${name} (${bundle.length} ${plural(bundle.length, "cable")}).`, warnings: [] };
-  }
+  // A cable is one cable; a group's line is every cable behind it. Either way
+  // it is one edit: one undo point, the cables unplugged, one reconciliation —
+  // which also deselects the link, since it is no longer there, and renumbers
+  // later implicit ports (flush the learnt MACs) and can unblock a redundant
+  // cable that survives (spanning tree).
+  const cables = target.kind === "bundle" ? target.cables : [gone];
   pushUndo();
-  const release = releaseRouterPorts([gone]);
-  state.links = state.links.filter(l => l.id !== linkId);
-  syncView();   // the last cable of an aggregate line takes the line with it
-  forgetArpEntries(new Set([...orphanedIfaceMacs(gone.from, gone.to), ...orphanedIfaceMacs(gone.to, gone.from)]));
-  release();   // a router port keeps its configuration when its cable goes
-  if (state.selectedLinkId === linkId) state.selectedLinkId = null;
+  unplugCables(cables);
+  cablesChanged(cables.flatMap(cable => [cable.from, cable.to]));
   sync().syncPanel();
-  // Later implicit ports renumber (flush the learnt MACs), and removing a
-  // redundant link can unblock the surviving one.
-  linksChanged([gone.from, gone.to]);
-  return { ok: true, message: `Unlinked ${name}.`, warnings: [] };
+  sync().render();
+  return { ok: true, message: target.kind === "bundle" ? `Unlinked ${name} (${cables.length} ${plural(cables.length, "cable")}).` : `Unlinked ${name}.`, warnings: [] };
 }
 
 // ─── Shared state mutators: admin status, power, switch management ────────────
@@ -1411,14 +1448,6 @@ export { GROUP_MAX_SIZE };   // two full 24-port switches (device-registry.ts, s
 
 const newId = (): string => crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
 
-// Run several mutations as one change: their own undo points are suppressed
-// (the caller took one), whatever composite change is already in progress.
-function asOneChange(run: () => void): void {
-  const was = state.isApplyingCompositeChange;
-  state.isApplyingCompositeChange = true;
-  try { run(); } finally { state.isApplyingCompositeChange = was; }
-}
-
 // The workstations a group stands for, in order. Membership is two-sided: the
 // group lists the PC AND the PC is marked as the group's own. The list alone
 // used to be enough, and everything a group does to its members — delete them
@@ -1586,13 +1615,16 @@ function connectGroup(a: Device, b: Device): LinkResult {
   const free = freeEthernetPorts(peer);
   if (!free) return refuse(`${peer.name} has no free port — give it more ports, or connect ${group.name} to another switch.`);
   const taking = uncabled.slice(0, free);
+  // Planned: which workstations get a cable, and that each may. Applied as one
+  // edit — one undo point, the cables, one reconciliation (plugCable).
   pushUndo();
-  asOneChange(() => taking.forEach(member => addLink(member.id, peer.id)));
+  const made = taking.map(member => plugCable(member, peer).link);
+  state.selectedId = group.id;
+  cablesChanged([peer.id, ...taking.map(member => member.id)], made);
   const left = uncabled.length - taking.length;
   const warnings = left
     ? [`${peer.name} had ${free} free ${plural(free, "port")}, so ${left} ${plural(left, "workstation")} in ${group.name} ${left === 1 ? "has" : "have"} no cable yet — connect ${group.name} to another switch, or give ${peer.name} more ports.`]
     : [];
-  state.selectedId = group.id;
   sync().syncPanel();
   sync().render();
   return { ok: true, message: `Cabled ${taking.length} ${plural(taking.length, "workstation")} in ${group.name} to ${peer.name}, one cable each.`, warnings, link: proxy(), created: true };
@@ -1613,15 +1645,16 @@ export function resizeGroup(group: Device | null | undefined, count: number): Mu
   if (count === members.length) return { ok: true, message: `${group.name} already holds ${count} ${plural(count, "workstation")}.`, warnings: [] };
   pushUndo();
   const warnings: string[] = [];
+  let touched: string[] = [];   // the ends of every cable this edit adds or removes
+  let up: Link[] = [];
   if (count < members.length) {
     const leaving = members.slice(count).map(member => member.id);
     // Whatever pointed at a workstation that is leaving points at its group
     // instead (the removal below would otherwise just clear it — syncView).
     if (state.selectedId && leaving.includes(state.selectedId)) state.selectedId = group.id;
     if (state.configuringId && leaving.includes(state.configuringId)) state.configuringId = group.id;
-    const neighbours = removeDevices(leaving);
+    touched = removeDevices(leaving);
     dropTerminalSessions(leaving);
-    linksChanged(neighbours);
   } else {
     const { peers } = groupCabling(group);
     const added: Device[] = [];
@@ -1629,14 +1662,15 @@ export function resizeGroup(group: Device | null | undefined, count: number): Mu
     if (peers.length === 1) {
       const peer = peers[0].peer;
       const taking = added.slice(0, freeEthernetPorts(peer));
-      asOneChange(() => taking.forEach(member => addLink(member.id, peer.id)));
+      up = taking.map(member => plugCable(member, peer).link);
+      if (up.length) touched = [peer.id, ...taking.map(member => member.id)];
       const left = added.length - taking.length;
       if (left) warnings.push(`${peer.name} has no free port for ${left} of the new ${plural(added.length, "workstation")} — connect ${group.name} to another switch, or give ${peer.name} more ports.`);
     } else if (peers.length > 1) {
       warnings.push(`${group.name} is cabled to ${peers.length} devices, so the new ${plural(added.length, "workstation")} ${added.length === 1 ? "has" : "have"} no cable yet — connect ${group.name} to the one that should take them.`);
     }
   }
-  syncView();
+  cablesChanged(touched, up);   // one reconciliation, however many workstations came or went
   sync().syncPanel();
   sync().syncTerminal();
   sync().render();

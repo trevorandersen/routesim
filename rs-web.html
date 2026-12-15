@@ -5375,20 +5375,26 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       sync().render();
       return { ok: false, error: reason, warnings: [], created: false };
     }
-    const { wireless } = classifyLink(fromId, toId);
     pushUndo();
-    const refusedFrom = fromPort != null ? portBlockReason(fromId, toId, fromPort) : null;
-    const refusedTo = toPort != null ? portBlockReason(toId, fromId, toPort) : null;
+    const { link, kept, warnings } = plugCable(from, to, fromPort, toPort);
+    state.linkStartId = null;
+    cablesChanged([fromId, toId], [link]);
+    sync().syncPanel();
+    return { ok: true, message: `Linked ${from.name} \u2194 ${to.name}.${kept ? ` ${kept}` : ""}`, warnings, link, created: true };
+  }
+  function plugCable(from, to, fromPort, toPort) {
+    const { wireless } = classifyLink(from.id, to.id);
+    const refusedFrom = fromPort != null ? portBlockReason(from.id, to.id, fromPort) : null;
+    const refusedTo = toPort != null ? portBlockReason(to.id, from.id, toPort) : null;
     const link = {
-      id: crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`,
-      from: fromId,
-      to: toId,
+      id: newId(),
+      from: from.id,
+      to: to.id,
       ...fromPort != null && !refusedFrom ? { fromPort } : {},
       ...toPort != null && !refusedTo ? { toPort } : {},
       ...wireless ? { wireless: true } : {}
     };
     state.links.push(link);
-    syncView();
     const kept = [adoptUncabledRouterPort(from, to, link), adoptUncabledRouterPort(to, from, link)].filter(Boolean).join(" ");
     const warnings = [];
     const landed = (device) => `${device.name} ${linkPortName(link, device.id) ?? "the next free port"}`;
@@ -5398,11 +5404,19 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       const laptop = from.type === "laptop" ? from : to;
       warnings.push(`${laptop.name} associated but not authenticated \u2014 wrong WiFi password.`);
     }
-    if (_linkUp) _linkUp(fromId, toId);
-    state.linkStartId = null;
-    linksChanged([fromId, toId]);
-    sync().syncPanel();
-    return { ok: true, message: `Linked ${from.name} \u2194 ${to.name}.${kept ? ` ${kept}` : ""}`, warnings, link, created: true };
+    return { link, kept, warnings };
+  }
+  function unplugCables(gone) {
+    const ids = new Set(gone.map((link) => link.id));
+    const release = releaseRouterPorts(gone);
+    state.links = state.links.filter((link) => !ids.has(link.id));
+    forgetArpEntries(new Set(gone.flatMap((link) => [...orphanedIfaceMacs(link.from, link.to), ...orphanedIfaceMacs(link.to, link.from)])));
+    release();
+  }
+  function cablesChanged(deviceIds, up = []) {
+    syncView();
+    if (_linkUp) for (const link of up) _linkUp(link.from, link.to);
+    if (deviceIds.length) linksChanged([...new Set(deviceIds)]);
   }
   function adoptUncabledRouterPort(router, peer, link) {
     if (router.type !== "router" || !router.config?.interfaces?.length) return "";
@@ -5551,25 +5565,13 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const target = linkTarget(gone);
     if (target.kind === "region") return { ok: false, error: regionRefusal(target), warnings: [] };
     const name = `${getDevice(gone.from)?.name ?? gone.from} \u2194 ${getDevice(gone.to)?.name ?? gone.to}`;
-    if (target.kind === "bundle") {
-      const bundle = target.cables;
-      pushUndo();
-      asOneChange(() => bundle.forEach((cable) => deleteLink(cable.id)));
-      if (state.selectedLinkId === linkId) state.selectedLinkId = null;
-      sync().syncPanel();
-      sync().render();
-      return { ok: true, message: `Unlinked ${name} (${bundle.length} ${plural(bundle.length, "cable")}).`, warnings: [] };
-    }
+    const cables = target.kind === "bundle" ? target.cables : [gone];
     pushUndo();
-    const release = releaseRouterPorts([gone]);
-    state.links = state.links.filter((l) => l.id !== linkId);
-    syncView();
-    forgetArpEntries(/* @__PURE__ */ new Set([...orphanedIfaceMacs(gone.from, gone.to), ...orphanedIfaceMacs(gone.to, gone.from)]));
-    release();
-    if (state.selectedLinkId === linkId) state.selectedLinkId = null;
+    unplugCables(cables);
+    cablesChanged(cables.flatMap((cable) => [cable.from, cable.to]));
     sync().syncPanel();
-    linksChanged([gone.from, gone.to]);
-    return { ok: true, message: `Unlinked ${name}.`, warnings: [] };
+    sync().render();
+    return { ok: true, message: target.kind === "bundle" ? `Unlinked ${name} (${cables.length} ${plural(cables.length, "cable")}).` : `Unlinked ${name}.`, warnings: [] };
   }
   function setLinkShutdown(link, down) {
     const target = linkTarget(link);
@@ -5992,15 +5994,6 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   }
   var GROUP_DEFAULT_SIZE = 8;
   var newId = () => crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
-  function asOneChange(run2) {
-    const was = state.isApplyingCompositeChange;
-    state.isApplyingCompositeChange = true;
-    try {
-      run2();
-    } finally {
-      state.isApplyingCompositeChange = was;
-    }
-  }
   function groupMembers(group) {
     if (group?.type !== "group") return [];
     return (group.config?.members ?? []).map((id) => getDevice(id)).filter((device) => device?.type === "computer" && device.collapsedBy === group.id);
@@ -6120,10 +6113,11 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     if (!free) return refuse(`${peer.name} has no free port \u2014 give it more ports, or connect ${group.name} to another switch.`);
     const taking = uncabled.slice(0, free);
     pushUndo();
-    asOneChange(() => taking.forEach((member) => addLink(member.id, peer.id)));
+    const made = taking.map((member) => plugCable(member, peer).link);
+    state.selectedId = group.id;
+    cablesChanged([peer.id, ...taking.map((member) => member.id)], made);
     const left = uncabled.length - taking.length;
     const warnings = left ? [`${peer.name} had ${free} free ${plural(free, "port")}, so ${left} ${plural(left, "workstation")} in ${group.name} ${left === 1 ? "has" : "have"} no cable yet \u2014 connect ${group.name} to another switch, or give ${peer.name} more ports.`] : [];
-    state.selectedId = group.id;
     sync().syncPanel();
     sync().render();
     return { ok: true, message: `Cabled ${taking.length} ${plural(taking.length, "workstation")} in ${group.name} to ${peer.name}, one cable each.`, warnings, link: proxy(), created: true };
@@ -6138,13 +6132,14 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     if (count === members.length) return { ok: true, message: `${group.name} already holds ${count} ${plural(count, "workstation")}.`, warnings: [] };
     pushUndo();
     const warnings = [];
+    let touched = [];
+    let up = [];
     if (count < members.length) {
       const leaving = members.slice(count).map((member) => member.id);
       if (state.selectedId && leaving.includes(state.selectedId)) state.selectedId = group.id;
       if (state.configuringId && leaving.includes(state.configuringId)) state.configuringId = group.id;
-      const neighbours = removeDevices(leaving);
+      touched = removeDevices(leaving);
       dropTerminalSessions(leaving);
-      linksChanged(neighbours);
     } else {
       const { peers } = groupCabling(group);
       const added = [];
@@ -6152,14 +6147,15 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       if (peers.length === 1) {
         const peer = peers[0].peer;
         const taking = added.slice(0, freeEthernetPorts(peer));
-        asOneChange(() => taking.forEach((member) => addLink(member.id, peer.id)));
+        up = taking.map((member) => plugCable(member, peer).link);
+        if (up.length) touched = [peer.id, ...taking.map((member) => member.id)];
         const left = added.length - taking.length;
         if (left) warnings.push(`${peer.name} has no free port for ${left} of the new ${plural(added.length, "workstation")} \u2014 connect ${group.name} to another switch, or give ${peer.name} more ports.`);
       } else if (peers.length > 1) {
         warnings.push(`${group.name} is cabled to ${peers.length} devices, so the new ${plural(added.length, "workstation")} ${added.length === 1 ? "has" : "have"} no cable yet \u2014 connect ${group.name} to the one that should take them.`);
       }
     }
-    syncView();
+    cablesChanged(touched, up);
     sync().syncPanel();
     sync().syncTerminal();
     sync().render();

@@ -345,7 +345,7 @@ This section is the record of what has been fixed; the findings above are left a
 | D14 | Successful self-pings score as failures | Fixed | `0307ebd` |
 | D15 | Instant DNS failures point learners at a nameserver they do not need | Fixed | `749b767` |
 | D16 | A powered-off host can still originate traffic | Fixed | `dfc340c` |
-| D17 | The console accepts address edits that disappear on save | Open | |
+| D17 | The console accepts address edits that disappear on save | Fixed | `19e91d5` |
 | D18 | Script export drops connected subinterfaces without an IP address | Fixed | `cb8eec8` |
 | D19 | Shrinking a group leaves a dangling selection | Fixed | `2aa58df` |
 | D20 | Clear leaves the previous network's packet explanation accessible | Fixed | `9b0d2a9` |

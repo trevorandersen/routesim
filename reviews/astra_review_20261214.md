@@ -337,7 +337,7 @@ This section is the record of what has been fixed; the findings above are left a
 | D06 | One OSPF border router cannot connect its two non-backbone areas | Fixed | `b4a6d96` |
 | D07 | DHCP leases can collide with a gateway or a second router | Fixed | `5eaf3b0` |
 | D08 | A host answers frames for its old MAC address | Fixed | `0427bbb` |
-| D09 | A learned switch entry sends a frame into the wrong VLAN after a port edit | Open | |
+| D09 | A learned switch entry sends a frame into the wrong VLAN after a port edit | Fixed | `0b4c38c` |
 | D10 | Removing an imported group can delete an unrelated visible router | Fixed | `6aaea86` |
 | D11 | Link actions can change a drawing while leaving the cables live | Fixed | `1ec8e45` |
 | D12 | Grouping workstations can merge disconnected LANs on screen or hide a real cable | Fixed | `5143fa4` |

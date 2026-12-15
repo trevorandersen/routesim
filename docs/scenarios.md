@@ -31,7 +31,7 @@ interface Scenario {
 
 type ScenarioCheck =
   | { kind: "link";      a: string; b: string; label: string }              // a real cable exists between a and b (a collapsed LAN's hidden cables count; its proxy links don't)
-  | { kind: "config";    device: string; field: string; equals: unknown; label: string }  // device.config[field] === equals
+  | { kind: "config";    device: string; field: string; equals: unknown; label: string }  // a listed field equals a value of its kind — see "Config checks"
   | { kind: "ping";      from: string; to: string; label: string }          // a ping from→to succeeds (headless)
   | { kind: "ping-fail"; from: string; to: string; blockedBy?: string; label: string }   // isolation: the ping must NOT succeed — because of `blockedBy`, when given
   | { kind: "tcp";       from: string; to: string; port: number; label: string }   // a TCP connect succeeds
@@ -43,6 +43,22 @@ type ScenarioCheck =
 ```
 
 Device references in checks/topology resolve by **name or id**. `checkScenario(scenario)` returns `{ id, name, passed, checks: [{ label, passed, note? }] }` — `passed` is true when every check passes. A failed check may carry a **`note`**: the reason, when the label alone would mislead. The banner shows it under the goal and `scenario check` prints it on the next line.
+
+
+### Config checks
+
+A `config` check is data from a file, so both halves are defined in `scenarios.ts` rather than left to JavaScript (review D13 — it used to read any property by name and compare with `===`, so a misspelt field with no `equals` **passed**, and `openPorts` equal to `[80,443]` could never pass).
+
+**Which fields** (`CONFIG_CHECK_FIELDS`), and the kind of value each holds:
+
+| Kind | Fields | `equals` |
+|---|---|---|
+| text | `ipv4Address`, `ipSource`, `gatewayIpv4Address`, `macAddress`, `dnsServerIp`, `dhcpRangeStart`, `dhcpRangeEnd`, `dhcpRouterIp`, `httpTitle`, `role`, `ruleLang`, `ssid`, `wifiPassword` | a string, compared exactly; `null` (or `""`) for "not set" |
+| number | `prefixLength` | a number; `null` for "not set" — `0` is a value, not "not set" |
+| flag | `ipForward`, `dnsmasqRunning`, `httpEnabled`, `managed` | `true` or `false`. A flag nobody has touched reads as its default (`false`; `dnsmasqRunning` is `true` on a server and nothing at all on any other device, so it matches neither) |
+| numbers | `openPorts` | a list of whole numbers compared as a **set** — order and repeats do not matter; `null` or `[]` for "none" |
+
+**`equals` is required.** A check that leaves it out is refused at import (`"x" check 2 has no "equals" — say what gatewayIpv4Address must be (null for "not set")`), as is a field that is not in the table (the message lists the ones that are) and an expectation of the wrong kind (`expects prefixLength to equal "24", but prefixLength holds a number…`). Structures (interfaces, tables, rules) are not readable by a `config` check — use a behavioural check (`ping`, `tcp`, `dhcp`, …) for those. Tested in `tests/config-checks.test.ts`.
 
 ### Isolation checks name their cause (`blockedBy`)
 

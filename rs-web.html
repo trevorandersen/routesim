@@ -20401,6 +20401,61 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   var str = (v) => typeof v === "string" && v.length > 0;
   var optStr = (v) => v === void 0 || str(v);
   var optInt = (v, lo, hi) => v === void 0 || Number.isInteger(v) && v >= lo && v <= hi;
+  var CONFIG_CHECK_FIELDS = {
+    ipv4Address: "text",
+    prefixLength: "number",
+    ipSource: "text",
+    gatewayIpv4Address: "text",
+    macAddress: "text",
+    dnsServerIp: "text",
+    openPorts: "numbers",
+    ipForward: "flag",
+    dnsmasqRunning: "flag",
+    dhcpRangeStart: "text",
+    dhcpRangeEnd: "text",
+    dhcpRouterIp: "text",
+    httpEnabled: "flag",
+    httpTitle: "text",
+    managed: "flag",
+    role: "text",
+    ruleLang: "text",
+    ssid: "text",
+    wifiPassword: "text"
+  };
+  var CONFIG_KIND_WORDS = {
+    text: 'text, or null for "not set"',
+    number: 'a number, or null for "not set"',
+    flag: "true or false",
+    numbers: 'a list of whole numbers, or null for "none"'
+  };
+  var hasOwn = (o, key) => Object.prototype.hasOwnProperty.call(o, key);
+  function configCheckIssue(k) {
+    if (!str(k.device) || !str(k.field)) return "needs a device and a field";
+    const field = k.field;
+    const kind = hasOwn(CONFIG_CHECK_FIELDS, field) ? CONFIG_CHECK_FIELDS[field] : null;
+    if (!kind) return `names the field "${field}", which a config check cannot read (it can read: ${Object.keys(CONFIG_CHECK_FIELDS).join(", ")})`;
+    if (!hasOwn(k, "equals")) return `has no "equals" \u2014 say what ${field} must be${kind === "flag" ? "" : ' (null for "not set")'}`;
+    const v = k.equals;
+    const fits = kind === "text" ? v === null || typeof v === "string" : kind === "number" ? v === null || typeof v === "number" && Number.isFinite(v) : kind === "flag" ? typeof v === "boolean" : v === null || Array.isArray(v) && v.every((n) => Number.isInteger(n));
+    return fits ? null : `expects ${field} to equal ${JSON.stringify(v)}, but ${field} holds ${CONFIG_KIND_WORDS[kind]}`;
+  }
+  function flagDefault(device, field) {
+    if (field === "dnsmasqRunning") return device.type === "server" ? true : void 0;
+    return false;
+  }
+  var notSet = (v) => v === void 0 || v === null || v === "" || Array.isArray(v) && v.length === 0;
+  function configMatches(device, field, expected) {
+    const kind = CONFIG_CHECK_FIELDS[field];
+    const stored = device.config?.[field];
+    if (kind === "flag") return (typeof stored === "boolean" ? stored : flagDefault(device, field)) === expected;
+    if (notSet(expected)) return notSet(stored);
+    if (kind === "numbers") {
+      if (!Array.isArray(stored)) return false;
+      const want = new Set(expected), have = new Set(stored);
+      return want.size === have.size && [...want].every((n) => have.has(n));
+    }
+    return stored === expected;
+  }
   function isValidScenarioCheck(c) {
     if (!c || typeof c !== "object") return false;
     const k = c;
@@ -20409,7 +20464,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       case "link":
         return str(k.a) && str(k.b);
       case "config":
-        return str(k.device) && str(k.field);
+        return configCheckIssue(k) === null;
       case "ping":
         return str(k.from) && str(k.to);
       // The optional fields are typed too: a string `status: "200"` could never
@@ -20442,7 +20497,11 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     if (!k.topology || typeof k.topology !== "object") return `"${k.id}" has no topology`;
     if (!Array.isArray(k.checks)) return `"${k.id}" has no checks list`;
     const bad = k.checks.findIndex((c) => !isValidScenarioCheck(c));
-    if (bad >= 0) return `"${k.id}" check ${bad + 1} is malformed (a missing or mistyped field)`;
+    if (bad >= 0) {
+      const c = k.checks[bad];
+      const detail = c && typeof c === "object" && c.kind === "config" && str(c.label) ? configCheckIssue(c) : null;
+      return detail ? `"${k.id}" check ${bad + 1} ${detail}` : `"${k.id}" check ${bad + 1} is malformed (a missing or mistyped field)`;
+    }
     return null;
   }
   function unregisterScenario(id) {
@@ -20517,8 +20576,10 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       const d = resolve(check.device);
       if (!d) return because(missing(check.device));
       const fields = d.config;
-      const actual = fields?.[check.field];
-      return actual === check.equals || because(`${d.name}'s ${check.field} is ${actual == null || actual === "" ? "not set" : JSON.stringify(actual)}; the goal needs ${JSON.stringify(check.equals)}.`);
+      const stored = fields?.[check.field];
+      const actual = CONFIG_CHECK_FIELDS[check.field] === "flag" && typeof stored !== "boolean" ? flagDefault(d, check.field) : stored;
+      const show = (v) => notSet(v) ? "not set" : JSON.stringify(v);
+      return configMatches(d, check.field, check.equals) || because(`${d.name}'s ${check.field} is ${show(actual)}; the goal needs ${notSet(check.equals) ? "it not set" : JSON.stringify(check.equals)}.`);
     }
     if (check.kind === "ping") return pingSucceeds(check.from, check.to);
     if (check.kind === "tcp") return tcpSucceeds(check.from, check.to, check.port);

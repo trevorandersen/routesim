@@ -103,6 +103,71 @@ const str = (v: unknown) => typeof v === "string" && v.length > 0;
 const optStr = (v: unknown) => v === undefined || str(v);
 const optInt = (v: unknown, lo: number, hi: number) => v === undefined || (Number.isInteger(v) && (v as number) >= lo && (v as number) <= hi);
 
+// ── `config` checks: what they may name, and how a value is compared ─────────
+//
+// A `config` check is data from a file, so both halves are defined here rather
+// than left to JavaScript: WHICH fields it may read (with the kind of value
+// each holds), and WHAT "equals" means. It used to read any property by name
+// and compare with `===`: a misspelt field with no `equals` passed (two absent
+// values are identical), and `openPorts` equal to [80,443] could never pass
+// (two arrays are never the same object) — review D13.
+//
+//   text     a string, or null for "not set" (an empty string is not set too)
+//   number   a number, or null for "not set" — 0 is a value, not "not set"
+//   flag     true or false; a flag that was never touched reads as its default
+//   numbers  a list of whole numbers compared as a SET (order and repeats do
+//            not matter); null or [] for "none"
+type ConfigFieldKind = "text" | "number" | "flag" | "numbers";
+export const CONFIG_CHECK_FIELDS: Readonly<Record<string, ConfigFieldKind>> = {
+  ipv4Address: "text", prefixLength: "number", ipSource: "text", gatewayIpv4Address: "text", macAddress: "text",
+  dnsServerIp: "text", openPorts: "numbers", ipForward: "flag",
+  dnsmasqRunning: "flag", dhcpRangeStart: "text", dhcpRangeEnd: "text", dhcpRouterIp: "text",
+  httpEnabled: "flag", httpTitle: "text",
+  managed: "flag", role: "text", ruleLang: "text", ssid: "text", wifiPassword: "text",
+};
+const CONFIG_KIND_WORDS: Record<ConfigFieldKind, string> = {
+  text: "text, or null for \"not set\"", number: "a number, or null for \"not set\"",
+  flag: "true or false", numbers: "a list of whole numbers, or null for \"none\"",
+};
+const hasOwn = (o: object, key: string) => Object.prototype.hasOwnProperty.call(o, key);
+
+// Why a `config` check cannot be used, in the author's terms, or null.
+function configCheckIssue(k: Record<string, unknown>): string | null {
+  if (!str(k.device) || !str(k.field)) return "needs a device and a field";
+  const field = k.field as string;
+  const kind = hasOwn(CONFIG_CHECK_FIELDS, field) ? CONFIG_CHECK_FIELDS[field] : null;
+  if (!kind) return `names the field "${field}", which a config check cannot read (it can read: ${Object.keys(CONFIG_CHECK_FIELDS).join(", ")})`;
+  if (!hasOwn(k, "equals")) return `has no "equals" — say what ${field} must be${kind === "flag" ? "" : " (null for \"not set\")"}`;
+  const v = k.equals;
+  const fits = kind === "text" ? v === null || typeof v === "string"
+    : kind === "number" ? v === null || (typeof v === "number" && Number.isFinite(v))
+    : kind === "flag" ? typeof v === "boolean"
+    : v === null || (Array.isArray(v) && v.every(n => Number.isInteger(n)));
+  return fits ? null : `expects ${field} to equal ${JSON.stringify(v)}, but ${field} holds ${CONFIG_KIND_WORDS[kind]}`;
+}
+
+// A flag nobody has touched is stored as nothing at all; it reads as its default.
+function flagDefault(device: Device, field: string): boolean | undefined {
+  if (field === "dnsmasqRunning") return device.type === "server" ? true : undefined;   // only a server runs it
+  return false;
+}
+const notSet = (v: unknown) => v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0);
+
+// Does the device's stored value meet the expectation? (The check passed
+// validation, so `expected` has the field's kind.)
+function configMatches(device: Device, field: string, expected: unknown): boolean {
+  const kind = CONFIG_CHECK_FIELDS[field];
+  const stored = (device.config as Record<string, unknown> | undefined)?.[field];
+  if (kind === "flag") return (typeof stored === "boolean" ? stored : flagDefault(device, field)) === expected;
+  if (notSet(expected)) return notSet(stored);
+  if (kind === "numbers") {
+    if (!Array.isArray(stored)) return false;
+    const want = new Set(expected as number[]), have = new Set(stored as unknown[]);
+    return want.size === have.size && [...want].every(n => have.has(n));
+  }
+  return stored === expected;
+}
+
 /**
  * Structural validity of one goal check — the discriminant is known and every
  * field that kind's evaluator and the banner renderer read is present and of
@@ -116,7 +181,7 @@ export function isValidScenarioCheck(c: unknown): c is ScenarioCheck {
   if (!CHECK_KINDS.has(k.kind) || !str(k.label)) return false;
   switch (k.kind) {
     case "link":     return str(k.a) && str(k.b);
-    case "config":   return str(k.device) && str(k.field);
+    case "config":   return configCheckIssue(k) === null;
     case "ping":     return str(k.from) && str(k.to);
     // The optional fields are typed too: a string `status: "200"` could never
     // equal the numeric status the run returns, so the check could never pass.
@@ -151,7 +216,13 @@ export function scenarioIssue(s: unknown): string | null {
   if (!k.topology || typeof k.topology !== "object") return `"${k.id}" has no topology`;
   if (!Array.isArray(k.checks)) return `"${k.id}" has no checks list`;
   const bad = k.checks.findIndex((c: unknown) => !isValidScenarioCheck(c));
-  if (bad >= 0) return `"${k.id}" check ${bad + 1} is malformed (a missing or mistyped field)`;
+  if (bad >= 0) {
+    // A config check says exactly what is wrong with it: its mistakes (a
+    // misspelt field, no expectation) are the ones that used to pass unseen.
+    const c = k.checks[bad];
+    const detail = c && typeof c === "object" && c.kind === "config" && str(c.label) ? configCheckIssue(c) : null;
+    return detail ? `"${k.id}" check ${bad + 1} ${detail}` : `"${k.id}" check ${bad + 1} is malformed (a missing or mistyped field)`;
+  }
   return null;
 }
 
@@ -261,11 +332,15 @@ function evaluate(check: ScenarioCheck): boolean {
   if (check.kind === "config") {
     const d = resolve(check.device);
     if (!d) return because(missing(check.device));
-    // `field` names any config field (the check is data), so read it by name.
+    // The field is one of CONFIG_CHECK_FIELDS and `equals` has its kind (import
+    // validated both); configMatches defines the comparison.
     const fields: Record<string, unknown> | undefined = d.config;
-    const actual = fields?.[check.field];
-    return actual === check.equals
-      || because(`${d.name}'s ${check.field} is ${actual == null || actual === "" ? "not set" : JSON.stringify(actual)}; the goal needs ${JSON.stringify(check.equals)}.`);
+    const stored = fields?.[check.field];
+    // An untouched flag is shown as what it is in effect (its default).
+    const actual = CONFIG_CHECK_FIELDS[check.field] === "flag" && typeof stored !== "boolean" ? flagDefault(d, check.field) : stored;
+    const show = (v: unknown) => notSet(v) ? "not set" : JSON.stringify(v);
+    return configMatches(d, check.field, check.equals)
+      || because(`${d.name}'s ${check.field} is ${show(actual)}; the goal needs ${notSet(check.equals) ? "it not set" : JSON.stringify(check.equals)}.`);
   }
   if (check.kind === "ping") return pingSucceeds(check.from, check.to);
   if (check.kind === "tcp") return tcpSucceeds(check.from, check.to, check.port);

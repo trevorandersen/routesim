@@ -53,6 +53,23 @@ describe("the codec", () => {
     expect(reason).toBe("the link unpacks to more than a network could need");       // …and stopped on the way out
   });
 
+  // Review D21. The limit was the decoder's alone: the encoder happily packed a
+  // network that unpacks past it (highly repetitive text compresses to a short
+  // link), and the link it handed out was one its own decoder refused.
+  it("what the encoder makes, the decoder opens: the limit is checked on the way in, in bytes", async () => {
+    for (const compress of [true, false]) {
+      const atLimit = "a".repeat(SHARE_MAX_BYTES);
+      expect(await decodeShare(await encodeShare(atLimit, compress))).toBe(atLimit);
+      await expect(encodeShare(atLimit + "a", compress)).rejects.toThrow("too large for a link");
+      // The limit is BYTES of UTF-8, not characters: "é" is two.
+      const multibyte = "é".repeat(SHARE_MAX_BYTES / 2);
+      expect(multibyte.length).toBe(SHARE_MAX_BYTES / 2);
+      expect((await decodeShare(await encodeShare(multibyte, compress))).length).toBe(multibyte.length);
+      await expect(encodeShare(multibyte + "é", compress)).rejects.toThrow("too large for a link");
+      await expect(encodeShare(multibyte + "a", compress)).rejects.toThrow("too large for a link");   // one byte over
+    }
+  });
+
   it("finds the network in a fragment, and builds the URL around it", () => {
     expect(shareTokenFromHash("#net=z.abc")).toBe("z.abc");
     expect(shareTokenFromHash("net=z.abc")).toBe("z.abc");
@@ -280,6 +297,19 @@ describe("File → Copy link", () => {
     await copyShareLink();
     expect(replaced.startsWith(`${BASE}#net=z.`)).toBe(true);
     expect(dom.modeLabel.textContent).toMatch(/^Could not reach the clipboard — the link \(.+\) is in the address bar; copy it from there\.$/);
+  });
+
+  it("a network too large for any link is not given one: the reason, and the way out, are said (D21)", async () => {
+    // The reviewer's case: a cable name that compresses to almost nothing.
+    exec("add computer A");
+    exec("add computer B");
+    exec("link A B");
+    state.links[0].name = "x".repeat(SHARE_MAX_BYTES);
+    await expect(buildShareLink(BASE)).rejects.toThrow("too large for a link");
+    await copyShareLink();
+    expect(dom.modeLabel.textContent).toContain("This network is too large for a link");
+    expect(dom.modeLabel.textContent).toContain("File → Export → Config");
+    expect(dom.modeLabel.textContent).not.toContain("Link copied");
   });
 
   it("warns when the link is too long for a chat or mail app", async () => {

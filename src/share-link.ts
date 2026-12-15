@@ -76,8 +76,23 @@ async function through(bytes: Bytes, stream: CompressionStream | DecompressionSt
 
 // Pack text into a token. `compress: false` forces the plain form (what a
 // browser without CompressionStream produces).
+//
+// The size limit is checked HERE, on the UTF-8 bytes going in — the same number
+// the decoder enforces on the way out, so the encoder never hands out a link
+// its own decoder refuses. It used to be the decoder's alone: repetitive text
+// compresses to almost nothing, so a network past the limit became a short,
+// innocent-looking link that failed when opened (review D21). Throws
+// ShareTooLargeError.
+export class ShareTooLargeError extends Error {
+  constructor(public readonly bytes: number) {
+    super(`the network is too large for a link (${(bytes / (1024 * 1024)).toFixed(1)} MB; a link carries up to ${SHARE_MAX_BYTES / (1024 * 1024)} MB)`);
+    this.name = "ShareTooLargeError";
+  }
+}
+
 export async function encodeShare(text: string, compress = canCompress()): Promise<string> {
   const bytes: Bytes = new TextEncoder().encode(text);
+  if (bytes.length > SHARE_MAX_BYTES) throw new ShareTooLargeError(bytes.length);
   if (!compress) return `j.${toBase64Url(bytes)}`;
   return `z.${toBase64Url(await through(bytes, new CompressionStream("deflate-raw"), Infinity))}`;
 }

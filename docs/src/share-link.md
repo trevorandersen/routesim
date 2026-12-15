@@ -32,6 +32,15 @@ another:
 | `j.<base64url>` | The JSON as it is — what a browser with no `CompressionStream` produces. |
 
 - **`encodeShare(text, compress?)`** → token (async: the streams are).
+- **The size limit is enforced on both sides, in bytes.** `encodeShare` checks
+  the UTF-8 length of what it is given against `SHARE_MAX_BYTES` *before*
+  compressing or encoding and throws **`ShareTooLargeError`** (carrying
+  `bytes`); `copyShareLink` turns that into `This network is too large for a
+  link (… MB of configuration; a link carries up to 4 MB) — File → Export →
+  Config saves it as a file instead.` The limit used to be the decoder's alone,
+  and repetitive text compresses to almost nothing: a network past the limit
+  became a short link (under the long-link warning) that its own decoder
+  refused (review D21). The decoder's limit is unchanged.
 - **`decodeShare(token)`** → text, or throws an `Error` whose message finishes
   the sentence *"This link could not be opened: …"* — not a RouteSim link,
   empty, damaged (bad alphabet, cut short, altered), or one that unpacks past

@@ -8,7 +8,7 @@
 import { state, pushUndo, undoBlockReason } from "./state";
 import { dom } from "./dom";
 import { buildConfigPayload, parseConfig, applyConfig, applyConfigWithoutUndo } from "./config";
-import { encodeShare, decodeShare, shareTokenFromHash, shareUrl, pageBase, SHARE_LONG_LINK } from "./share-link";
+import { encodeShare, decodeShare, shareTokenFromHash, shareUrl, pageBase, SHARE_LONG_LINK, ShareTooLargeError, SHARE_MAX_BYTES } from "./share-link";
 import { buildSettingsQuery } from "./settings-url";
 import { exportTopologyScript, runConsoleScript } from "./commands";
 import { SCENARIOS, getScenario, registerScenario, unregisterScenario, scenarioIssue, loadScenario, sessionContext, resumeSession } from "./scenarios";
@@ -219,8 +219,10 @@ export async function copyShareLink(): Promise<void> {
   let url: string;
   try {
     url = await buildShareLink();
-  } catch {
-    dom.modeLabel.textContent = "Could not build a link for this network — File → Export → Config saves it as a file instead.";
+  } catch (error) {
+    dom.modeLabel.textContent = error instanceof ShareTooLargeError
+      ? `This network is too large for a link (${(error.bytes / (1024 * 1024)).toFixed(1)} MB of configuration; a link carries up to ${SHARE_MAX_BYTES / (1024 * 1024)} MB) — File → Export → Config saves it as a file instead.`
+      : "Could not build a link for this network — File → Export → Config saves it as a file instead.";
     return;
   }
   const long = url.length > SHARE_LONG_LINK ? " That is long for a chat or mail app, which may cut it — File → Export → Config is the sturdier way to send a large network." : "";

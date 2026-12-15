@@ -20844,8 +20844,17 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     }
     return out;
   }
+  var ShareTooLargeError = class extends Error {
+    constructor(bytes) {
+      super(`the network is too large for a link (${(bytes / (1024 * 1024)).toFixed(1)} MB; a link carries up to ${SHARE_MAX_BYTES / (1024 * 1024)} MB)`);
+      this.bytes = bytes;
+      this.name = "ShareTooLargeError";
+    }
+    bytes;
+  };
   async function encodeShare(text, compress = canCompress()) {
     const bytes = new TextEncoder().encode(text);
+    if (bytes.length > SHARE_MAX_BYTES) throw new ShareTooLargeError(bytes.length);
     if (!compress) return `j.${toBase64Url(bytes)}`;
     return `z.${toBase64Url(await through(bytes, new CompressionStream("deflate-raw"), Infinity))}`;
   }
@@ -21162,8 +21171,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     let url;
     try {
       url = await buildShareLink();
-    } catch {
-      dom.modeLabel.textContent = "Could not build a link for this network \u2014 File \u2192 Export \u2192 Config saves it as a file instead.";
+    } catch (error) {
+      dom.modeLabel.textContent = error instanceof ShareTooLargeError ? `This network is too large for a link (${(error.bytes / (1024 * 1024)).toFixed(1)} MB of configuration; a link carries up to ${SHARE_MAX_BYTES / (1024 * 1024)} MB) \u2014 File \u2192 Export \u2192 Config saves it as a file instead.` : "Could not build a link for this network \u2014 File \u2192 Export \u2192 Config saves it as a file instead.";
       return;
     }
     const long = url.length > SHARE_LONG_LINK ? " That is long for a chat or mail app, which may cut it \u2014 File \u2192 Export \u2192 Config is the sturdier way to send a large network." : "";

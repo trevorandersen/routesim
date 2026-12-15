@@ -4242,6 +4242,10 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     }
     return seen;
   }
+  var endsBroadcastDomain = (device) => device?.type === "router" || device?.type === "internet";
+  function broadcastDomain(entry, devices, adjacency) {
+    return reach([entry], adjacency, (id) => !endsBroadcastDomain(devices.get(id)));
+  }
   function visibleOwner(device, byId) {
     const seen = /* @__PURE__ */ new Set();
     let current = device;
@@ -4801,8 +4805,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       return;
     }
     const byId = new Map(state.devices.map((d) => [d.id, d]));
-    const isL3Boundary = (d) => d?.type === "router" || d?.type === "internet";
-    for (const id of reach(deviceIds, physicalAdjacency(state.links), (id2) => !isL3Boundary(byId.get(id2)))) flush(byId.get(id));
+    for (const id of reach(deviceIds, physicalAdjacency(state.links), (id2) => !endsBroadcastDomain(byId.get(id2)))) flush(byId.get(id));
   }
   function linksChanged(deviceIds) {
     flushLearnedMacs(deviceIds);
@@ -9967,20 +9970,40 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   }
 
   // src/handlers/dhcp.ts
+  function addressesInUse(server, entry, asking) {
+    const used = /* @__PURE__ */ new Set();
+    const add = (ip) => {
+      if (ip && isValidIpv4(ip)) used.add(ip);
+    };
+    add(server.config?.ipv4Address);
+    for (const iface of server.config?.interfaces || []) add(iface.ipv4Address);
+    if (!entry) return used;
+    const byId = new Map(state.devices.map((d) => [d.id, d]));
+    const domain = broadcastDomain(entry, byId, physicalAdjacency(state.links));
+    for (const id of domain) {
+      const device = byId.get(id);
+      if (!device || device === server) continue;
+      if (device !== asking) add(device.config?.ipv4Address);
+      if (device.type !== "router") continue;
+      for (const iface of device.config?.interfaces || []) {
+        if (!iface.peerId) continue;
+        const facesDomain = domain.has(iface.peerId) && !endsBroadcastDomain(byId.get(iface.peerId));
+        const facesServer = device.id === entry && iface.peerId === server.id;
+        if (facesDomain || facesServer) add(iface.ipv4Address);
+      }
+    }
+    return used;
+  }
   function allocateServerDhcpIp(device, clientMac) {
     const config = device.config;
     const start = ipv4ToInt(config.dhcpRangeStart);
     const end = ipv4ToInt(config.dhcpRangeEnd);
     if (end < start) return null;
-    const used = /* @__PURE__ */ new Set();
-    if (config.ipv4Address) used.add(config.ipv4Address);
     const leases = normaliseDhcpLeases(config.dhcpLeases || []);
     const mine = dhcpClientsOwn(clientMac, leases);
+    const used = addressesInUse(device, device.id, mine.device);
+    if (config.dhcpRouterIp && isValidIpv4(config.dhcpRouterIp)) used.add(config.dhcpRouterIp);
     for (const lease of leases) if (lease !== mine.lease) used.add(lease.ipv4Address);
-    for (const d of state.devices) {
-      const ip = d.config?.ipv4Address;
-      if (ip && isValidIpv4(ip) && d !== mine.device) used.add(ip);
-    }
     if (mine.lease && isValidIpv4(mine.lease.ipv4Address) && !used.has(mine.lease.ipv4Address)) {
       const bound = ipv4ToInt(mine.lease.ipv4Address);
       if (bound >= start && bound <= end) return mine.lease.ipv4Address;
@@ -10024,24 +10047,12 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const first = net + 1, last = net + size - 2;
     if (last < first) return null;
     const start = size >= 256 ? net + 100 : first;
-    const usedIps = /* @__PURE__ */ new Set();
-    for (const ri of router.config?.interfaces || []) {
-      if (ri.ipv4Address && sameSubnet(ri.ipv4Address, iface.ipv4Address, ifPrefix)) {
-        usedIps.add(ri.ipv4Address);
-      }
-    }
     const leases = normaliseDhcpLeases(iface.dhcpLeases || []);
     const mine = dhcpClientsOwn(clientMac, leases);
+    const usedIps = addressesInUse(router, iface.peerId ?? void 0, mine.device);
     for (const lease of leases) {
       if (lease !== mine.lease) usedIps.add(lease.ipv4Address);
     }
-    for (const d of state.devices) {
-      const ip = d.config?.ipv4Address;
-      if (ip && isValidIpv4(ip) && d !== mine.device && sameSubnet(ip, iface.ipv4Address, ifPrefix)) {
-        usedIps.add(ip);
-      }
-    }
-    usedIps.add(iface.ipv4Address);
     if (mine.lease && isValidIpv4(mine.lease.ipv4Address) && !usedIps.has(mine.lease.ipv4Address)) {
       const bound = ipv4ToInt(mine.lease.ipv4Address);
       if (bound >= first && bound <= last) return mine.lease.ipv4Address;

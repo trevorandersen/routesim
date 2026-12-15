@@ -35,6 +35,15 @@ Two separate rules are kept separate, so a test can tell which one broke:
 - **`reach(start, adjacency, expandsThrough)`** — every device reached from
   `start`. A device the rule refuses is still *reached* but not expanded
   through; the start devices are under the same rule.
+- **`endsBroadcastDomain(device)`** — a router or the internet cloud: a frame
+  flooded on one side is never seen on the other. The one statement of that
+  rule; hosts and bridges do not end a domain.
+- **`broadcastDomain(entry, devices, adjacency)`** — every device on the
+  broadcast domain reached from `entry`, as cabled, including the routers at its
+  edge (reached, never walked through). Pass a host or bridge on the domain, or
+  for a router's interface the device at the far end of that interface's cable.
+  Structure again — a shut cable or a VLAN does not divide it — so it answers
+  what *could* share the segment, not what a given frame reaches.
 
 ## The view of it
 
@@ -55,6 +64,9 @@ Two separate rules are kept separate, so a test can tell which one broke:
 - `state.ts` — `flushLearnedMacs` (which switches forget what they learnt when
   the cabling changes) walks `reach(…)` over `physicalAdjacency`, stopping at
   routers and the internet cloud (review X1).
+- `handlers/dhcp.ts` — `addressesInUse` (what a DHCP server must not lease) is
+  the addresses held on `broadcastDomain(…)` from the server: each host's own
+  address and each router interface that faces the domain (review D07).
 - `devices.ts` — `collectLanMembers` (what collapsing a switch would hide) is
   `reach(…)` from the switch stopping at routers, then `visibleOwner` to map
   what it found onto the canvas; `syncView` is `projectCables` applied to the

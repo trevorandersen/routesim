@@ -1,7 +1,7 @@
 import type { AppState, Device, DockTab, TerminalLine, TerminalSession } from "./types";
 import { shiftToPositive } from "./normalise";
 import { freshNameCounters } from "./device-registry";
-import { physicalAdjacency, reach } from "./topology";
+import { physicalAdjacency, reach, endsBroadcastDomain } from "./topology";
 
 export type SyncCallbacks = {
   render: () => void;
@@ -617,8 +617,7 @@ export function flushLearnedMacs(deviceIds?: readonly string[]): void {
   //  - where to stop: a router or the internet cloud ends the broadcast domain
   //    (as in l2Reachable) — it is reached, never expanded through, so a
   //    change on one side leaves the other alone.
-  const isL3Boundary = (d: Device | undefined) => d?.type === "router" || d?.type === "internet";
-  for (const id of reach(deviceIds, physicalAdjacency(state.links), id => !isL3Boundary(byId.get(id)))) flush(byId.get(id));
+  for (const id of reach(deviceIds, physicalAdjacency(state.links), id => !endsBroadcastDomain(byId.get(id)))) flush(byId.get(id));
 }
 
 // The one hook for "the cabling changed": a link was added, removed, shut or

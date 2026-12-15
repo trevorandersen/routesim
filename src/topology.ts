@@ -68,6 +68,26 @@ export function reach(start: Iterable<string>, adjacency: ReadonlyMap<string, re
   return seen;
 }
 
+/**
+ * A router, or the internet cloud, ends a broadcast domain: a frame flooded on
+ * one side is never seen on the other. Hosts and bridges (switch, hub, access
+ * point) do not.
+ */
+export const endsBroadcastDomain = (device: Pick<Device, "type"> | undefined): boolean =>
+  device?.type === "router" || device?.type === "internet";
+
+/**
+ * The broadcast domain reached from `entry`, as cabled: every device on it,
+ * including the routers at its edge (reached, never walked through). Pass a
+ * host or a bridge on the domain — or, for a router's interface, the device at
+ * the other end of that interface's cable. It is the structure, so a shut cable
+ * or a VLAN does not divide it: use it to ask what COULD share the segment (an
+ * address a server must not lease), not what a given frame reaches.
+ */
+export function broadcastDomain(entry: string, devices: ReadonlyMap<string, Device>, adjacency: ReadonlyMap<string, readonly string[]>): Set<string> {
+  return reach([entry], adjacency, id => !endsBroadcastDomain(devices.get(id)));
+}
+
 // ── The view of it ───────────────────────────────────────────────────────────
 
 /**

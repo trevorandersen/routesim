@@ -8,25 +8,78 @@
 import type { RouterInterface, Device } from "../types";
 import { state } from "../state";
 import { normaliseDhcpLeases } from "../normalise";
-import { sameSubnet, prefixOf, isValidIpv4, ipv4ToInt, intToIpv4, normaliseMacAddress } from "../utils";
+import { prefixOf, isValidIpv4, ipv4ToInt, intToIpv4, normaliseMacAddress } from "../utils";
 import { simRandomInt } from "../prng";
+import { physicalAdjacency, broadcastDomain, endsBroadcastDomain } from "../topology";
 
-// Allocate the next free address in [dhcp-range start, end], skipping the
-// server's own address, existing leases, and any device's static IP.
+// ── What a DHCP server must not lease ────────────────────────────────────────
+// ONE answer for both servers (the dnsmasq server and a router's built-in one):
+// every address already in use on the broadcast domain the server leases into.
+//
+//   • each host and server on it — their own address, static or leased, also
+//     when a collapsed LAN or a workstation group hides them (the walk is over
+//     real cables: topology.ts);
+//   • each ROUTER INTERFACE facing it — an interface address is not a device's
+//     own address, so a scan of devices misses it;
+//   • the server's own address(es).
+//
+// `asking` is the client the offer is for: the address IT holds is not counted
+// against it (a renewing client keeps its address — review R69). That is the
+// only exception, and it is per device, not per address: if someone else now
+// holds the same address, it is in use.
+//
+// The two servers used to enumerate this separately and each missed something:
+// the dnsmasq server offered the very gateway it hands out; a router offered an
+// address another router's interface on the same switch already had (review
+// D07). Both also looked at EVERY device in the file, so an unconnected network
+// reusing the range ate addresses from this one's pool; the domain is now the
+// segment as cabled, VLANs and shut cables notwithstanding (the conservative
+// reading — a shut cable comes back).
+//
+// `entry`: a device on the domain — the server itself when it is a host, or for
+// a router's interface the device at the other end of that interface's cable.
+export function addressesInUse(server: Device, entry: string | undefined, asking?: Device): Set<string> {
+  const used = new Set<string>();
+  const add = (ip: string | undefined) => { if (ip && isValidIpv4(ip)) used.add(ip); };
+  add(server.config?.ipv4Address);
+  for (const iface of server.config?.interfaces || []) add(iface.ipv4Address);
+  if (!entry) return used;
+  const byId = new Map(state.devices.map(d => [d.id, d]));
+  const domain = broadcastDomain(entry, byId, physicalAdjacency(state.links));
+  for (const id of domain) {
+    const device = byId.get(id);
+    if (!device || device === server) continue;
+    if (device !== asking) add(device.config?.ipv4Address);
+    if (device.type !== "router") continue;
+    // A router at the edge of the domain: only the interfaces that face it —
+    // cabled to a host or bridge on it, or (two routers cabled directly) to the
+    // server on the very interface being served.
+    for (const iface of device.config?.interfaces || []) {
+      if (!iface.peerId) continue;
+      const facesDomain = domain.has(iface.peerId) && !endsBroadcastDomain(byId.get(iface.peerId));
+      const facesServer = device.id === entry && iface.peerId === server.id;
+      if (facesDomain || facesServer) add(iface.ipv4Address);
+    }
+  }
+  return used;
+}
+
+// Allocate the next free address in [dhcp-range start, end], skipping every
+// address in use on the server's segment (addressesInUse), the gateway the
+// server hands out, and other clients' leases.
 export function allocateServerDhcpIp(device: Device, clientMac?: string): string | null {
   const config = device.config;
   const start = ipv4ToInt(config.dhcpRangeStart!);
   const end = ipv4ToInt(config.dhcpRangeEnd!);
   if (end < start) return null;
-  const used = new Set<string>();
-  if (config.ipv4Address) used.add(config.ipv4Address);
   const leases = normaliseDhcpLeases(config.dhcpLeases || []);
   const mine = dhcpClientsOwn(clientMac, leases);
+  const used = addressesInUse(device, device.id, mine.device);
+  // The router option is an address the server tells every client to send its
+  // off-link traffic to: leasing it to a client gives the gateway's address to
+  // a second machine (review D07). Reserved whether or not anything holds it yet.
+  if (config.dhcpRouterIp && isValidIpv4(config.dhcpRouterIp)) used.add(config.dhcpRouterIp);
   for (const lease of leases) if (lease !== mine.lease) used.add(lease.ipv4Address);
-  for (const d of state.devices) {   // a host collapsed into a LAN still holds its address
-    const ip = d.config?.ipv4Address;
-    if (ip && isValidIpv4(ip) && d !== mine.device) used.add(ip);
-  }
   // A client asking again is offered the address it is bound to, as dnsmasq does.
   if (mine.lease && isValidIpv4(mine.lease.ipv4Address) && !used.has(mine.lease.ipv4Address)) {
     const bound = ipv4ToInt(mine.lease.ipv4Address);
@@ -95,29 +148,17 @@ export function allocateDhcpIp(iface: RouterInterface, router: Device, clientMac
   if (last < first) return null;                         // /31, /32: nothing to lease
   const start = size >= 256 ? net + 100 : first;
 
-  const usedIps = new Set<string>();
-  // Router interface IPs in this subnet
-  for (const ri of (router.config?.interfaces || [])) {
-    if (ri.ipv4Address && sameSubnet(ri.ipv4Address, iface.ipv4Address, ifPrefix)) {
-      usedIps.add(ri.ipv4Address);
-    }
-  }
   // Existing DHCP leases on this interface — bar the asking client's own
   const leases = normaliseDhcpLeases(iface.dhcpLeases || []);
   const mine = dhcpClientsOwn(clientMac, leases);
+  // Every address in use on the segment this interface is cabled to — the
+  // router's own interfaces, the hosts on the segment and the interfaces of
+  // OTHER routers on it (addressesInUse; review D07) — bar the address the
+  // asking client holds itself.
+  const usedIps = addressesInUse(router, iface.peerId ?? undefined, mine.device);
   for (const lease of leases) {
     if (lease !== mine.lease) usedIps.add(lease.ipv4Address);
   }
-  // Static IPs of all devices in this subnet (a host collapsed into a LAN
-  // still holds its address) — bar the address the asking client holds itself
-  for (const d of state.devices) {
-    const ip = d.config?.ipv4Address;
-    if (ip && isValidIpv4(ip) && d !== mine.device && sameSubnet(ip, iface.ipv4Address, ifPrefix)) {
-      usedIps.add(ip);
-    }
-  }
-
-  usedIps.add(iface.ipv4Address);
   // A client asking again is offered the address it is bound to.
   if (mine.lease && isValidIpv4(mine.lease.ipv4Address) && !usedIps.has(mine.lease.ipv4Address)) {
     const bound = ipv4ToInt(mine.lease.ipv4Address);

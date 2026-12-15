@@ -340,7 +340,7 @@ This section is the record of what has been fixed; the findings above are left a
 | D09 | A learned switch entry sends a frame into the wrong VLAN after a port edit | Open | |
 | D10 | Removing an imported group can delete an unrelated visible router | Open | |
 | D11 | Link actions can change a drawing while leaving the cables live | Open | |
-| D12 | Grouping workstations can merge disconnected LANs on screen or hide a real cable | Open | |
+| D12 | Grouping workstations can merge disconnected LANs on screen or hide a real cable | Fixed | `5143fa4` |
 | D13 | Imported configuration checks can pass missing values and fail identical lists | Open | |
 | D14 | Successful self-pings score as failures | Open | |
 | D15 | Instant DNS failures point learners at a nameserver they do not need | Open | |

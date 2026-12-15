@@ -338,7 +338,7 @@ This section is the record of what has been fixed; the findings above are left a
 | D07 | DHCP leases can collide with a gateway or a second router | Open | |
 | D08 | A host answers frames for its old MAC address | Open | |
 | D09 | A learned switch entry sends a frame into the wrong VLAN after a port edit | Open | |
-| D10 | Removing an imported group can delete an unrelated visible router | Open | |
+| D10 | Removing an imported group can delete an unrelated visible router | Fixed | `6aaea86` |
 | D11 | Link actions can change a drawing while leaving the cables live | Open | |
 | D12 | Grouping workstations can merge disconnected LANs on screen or hide a real cable | Fixed | `5143fa4` |
 | D13 | Imported configuration checks can pass missing values and fail identical lists | Open | |

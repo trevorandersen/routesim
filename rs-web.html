@@ -6180,20 +6180,19 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       if (state.selectedId && emptied.has(state.selectedId)) state.selectedId = null;
     }
   }
+  function findRouterInterface(interfaces, peerId, vlanTag) {
+    const tag = vlanTag ?? null;
+    return interfaces.find((entry) => entry.peerId === peerId && (entry.vlanTag ?? null) === tag);
+  }
   function routerInterfaceFor(router, peerId, vlanTag) {
     const config = ensureConfig(router);
     let interfaces = config.interfaces = normaliseRouterInterfaces(config.interfaces || [], router.id);
-    let iface;
-    if (vlanTag != null) {
-      iface = interfaces.find((entry) => entry.peerId === peerId && entry.vlanTag === vlanTag);
-    } else {
-      iface = interfaces.find((entry) => entry.peerId === peerId && entry.vlanTag == null) || interfaces.find((entry) => entry.peerId === peerId);
-    }
+    let iface = findRouterInterface(interfaces, peerId, vlanTag);
     if (!iface) {
       const peer = getDevice(peerId);
       const type = peer?.type === "router" ? "serial" : "ethernet";
       interfaces = config.interfaces = normaliseRouterInterfaces([...interfaces, { peerId, type, ipv4Address: "", vlanTag: vlanTag ?? null }], router.id);
-      iface = (vlanTag != null ? interfaces.find((entry) => entry.peerId === peerId && entry.vlanTag === vlanTag) : interfaces.find((entry) => entry.peerId === peerId && entry.vlanTag == null)) || interfaces.find((entry) => entry.peerId === peerId);
+      iface = findRouterInterface(interfaces, peerId, vlanTag);
     }
     return iface;
   }

@@ -1663,20 +1663,24 @@ export function syncGroups(): void {
   }
 }
 
+// A cabled router interface IS the pair (peer, VLAN tag): the port's parent is
+// the entry with no tag, each sub-interface the entry with its tag. The match
+// is exact — "no tag" names the parent and never "whichever entry there is"
+// (review D03: with a fallback to any entry for the peer, addressing the
+// parent of a port that so far had only a sub-interface overwrote that
+// sub-interface). Read-only; routerInterfaceFor is the find-or-create.
+export function findRouterInterface(interfaces: readonly RouterInterface[], peerId: string, vlanTag?: number | null): RouterInterface | undefined {
+  const tag = vlanTag ?? null;
+  return interfaces.find((entry) => entry.peerId === peerId && (entry.vlanTag ?? null) === tag);
+}
+
 // The config entry of the interface facing `peerId` (a cabled peer's id, so
-// never empty), made — fully formed — if the router has none yet.
+// never empty) with exactly that tag, made — fully formed — if the router has
+// none yet.
 export function routerInterfaceFor(router: Device, peerId: string, vlanTag?: number | null): RouterInterface {
   const config = ensureConfig(router);
   let interfaces = config.interfaces = normaliseRouterInterfaces(config.interfaces || [], router.id);
-  let iface: RouterInterface | undefined;
-  if (vlanTag != null) {
-    // Find sub-interface with matching peerId AND vlanTag
-    iface = interfaces.find((entry) => entry.peerId === peerId && entry.vlanTag === vlanTag);
-  } else {
-    // Find interface with peerId and no vlanTag (or first match if no sub-interfaces)
-    iface = interfaces.find((entry) => entry.peerId === peerId && entry.vlanTag == null)
-      || interfaces.find((entry) => entry.peerId === peerId);
-  }
+  let iface = findRouterInterface(interfaces, peerId, vlanTag);
   if (!iface) {
     const peer = getDevice(peerId);
     const type = peer?.type === "router" ? "serial" : "ethernet";
@@ -1684,11 +1688,7 @@ export function routerInterfaceFor(router: Device, peerId: string, vlanTag?: num
     // (deterministic MAC, arpTable, …) — a bare entry would otherwise leak an
     // undefined MAC into ARP replies until something re-normalised this router.
     interfaces = config.interfaces = normaliseRouterInterfaces([...interfaces, { peerId, type, ipv4Address: "", vlanTag: vlanTag ?? null }], router.id);
-    // The appended entry is now in the list, so one of these finds it.
-    iface = (vlanTag != null
-      ? interfaces.find((entry) => entry.peerId === peerId && entry.vlanTag === vlanTag)
-      : interfaces.find((entry) => entry.peerId === peerId && entry.vlanTag == null))
-      || interfaces.find((entry) => entry.peerId === peerId)!;
+    iface = findRouterInterface(interfaces, peerId, vlanTag)!;   // the appended entry
   }
   return iface;
 }

@@ -86,15 +86,122 @@ describe("saving", () => {
     expect(saveNow(NOW)).toBe("saved");
   });
 
-  it("a store that refuses the write is reported once, in words — and the page carries on", () => {
+  it("a store that refuses the write is reported in words, once per unsaved change — and the page carries on", () => {
     boot();
     store.setItem = () => { throw new Error("QuotaExceededError"); };
     exec("add computer Mine at 0 0");
     expect(saveNow(NOW)).toBe("failed");
-    expect(dom.modeLabel.textContent).toBe("Autosave could not store this network (the browser's storage is full or blocked) — File → Export → Config keeps it as a file.");
+    expect(dom.modeLabel.textContent).toBe(REFUSED);
     dom.modeLabel.textContent = "something else";
     expect(saveNow(NOW)).toBe("failed");
     expect(dom.modeLabel.textContent).toBe("something else");      // not repeated every poll
+  });
+});
+
+// Review D02: what the status line says must be what the store did. Three
+// facts are kept apart — the preference, the outcome of the last write, and
+// whether an older copy is still stored.
+const REFUSED = "Autosave could not store this network (the browser's storage is full or blocked) — File → Export → Config keeps it as a file.";
+describe("a store that refuses (D02)", () => {
+  // Writes of the session can be made to fail; the preference key still works.
+  const refuseSession = () => {
+    const write = MemoryStore.prototype.setItem;
+    store.setItem = function (key: string, value: string) { if (key === AUTOSAVE_KEY) throw new Error("QuotaExceededError"); write.call(this, key, value); };
+  };
+  const accept = () => { store.setItem = MemoryStore.prototype.setItem; };
+
+  it("turning autosave on says the write failed, not that the network is kept", () => {
+    boot();
+    setAutosave(false);
+    exec("add computer Mine at 0 0");
+    refuseSession();
+    setAutosave(true);
+    expect(state.options.autosave).toBe(true);                       // the preference is the learner's, whatever the store did
+    expect(store.data.has(AUTOSAVE_KEY)).toBe(false);
+    expect(dom.modeLabel.textContent).toBe("Autosave is on, but this browser would not store the network (its storage is full or blocked) — File → Export → Config keeps it as a file.");
+  });
+
+  it("every further change that cannot be stored is said again; an unchanged one is not", () => {
+    boot();
+    refuseSession();
+    exec("add computer Mine at 0 0");
+    expect(saveNow(NOW)).toBe("failed");
+    expect(dom.modeLabel.textContent).toBe(REFUSED);
+    dom.modeLabel.textContent = "something else";
+    expect(saveNow(NOW)).toBe("failed");
+    expect(dom.modeLabel.textContent).toBe("something else");
+    exec("add computer Two at 50 50");                                // new work that is also not kept
+    expect(saveNow(NOW)).toBe("failed");
+    expect(dom.modeLabel.textContent).toBe(REFUSED);
+  });
+
+  it("when the store takes a write again, that is said once", () => {
+    boot();
+    refuseSession();
+    exec("add computer Mine at 0 0");
+    saveNow(NOW);
+    accept();
+    expect(saveNow(NOW)).toBe("saved");
+    expect(dom.modeLabel.textContent).toBe("Autosave is working again — this network is kept in this browser.");
+    expect(store.data.has(AUTOSAVE_KEY)).toBe(true);
+    dom.modeLabel.textContent = "something else";
+    exec("add computer Two at 50 50");
+    expect(saveNow(NOW)).toBe("saved");
+    expect(dom.modeLabel.textContent).toBe("something else");        // an ordinary save says nothing
+  });
+
+  it("turning autosave on after a failure that has since cleared reads as plain success", () => {
+    boot();
+    setAutosave(false);
+    refuseSession();
+    exec("add computer Mine at 0 0");
+    setAutosave(true);
+    accept();
+    setAutosave(false);
+    setAutosave(true);
+    expect(dom.modeLabel.textContent).toBe("Autosave is on — this network is kept in this browser between visits.");
+    expect(store.data.has(AUTOSAVE_KEY)).toBe(true);
+  });
+
+  it("turning autosave off says when the stored session could not be removed", () => {
+    boot();
+    exec("add computer Mine at 0 0");
+    saveNow(NOW);
+    store.removeItem = () => { throw new Error("SecurityError"); };
+    setAutosave(false);
+    expect(state.options.autosave).toBe(false);
+    expect(store.data.has(AUTOSAVE_KEY)).toBe(true);                 // still there
+    expect(dom.modeLabel.textContent).toBe("Autosave is off, but the session already saved could not be removed from this browser — clearing this site's data in the browser's settings removes it.");
+  });
+
+  it("turning autosave off with nothing stored does not claim a removal", () => {
+    boot();
+    setAutosave(false);
+    expect(dom.modeLabel.textContent).toBe("Autosave is off — nothing is stored in this browser.");
+  });
+
+  it("a choice the store would not keep is said to hold for this visit only", () => {
+    boot();
+    exec("add computer Mine at 0 0");
+    saveNow(NOW);
+    const write = MemoryStore.prototype.setItem;
+    store.setItem = function (key: string, value: string) { if (key === AUTOSAVE_OFF_KEY) throw new Error("QuotaExceededError"); write.call(this, key, value); };
+    setAutosave(false);
+    expect(dom.modeLabel.textContent).toBe("Autosave is off — the saved session was removed from this browser. The choice itself could not be stored, so it holds for this visit only.");
+  });
+
+  it("back at the built-in network, a stored copy that cannot be removed is a failure, not 'cleared'", () => {
+    boot();
+    exec("add computer Mine at 0 0");
+    saveNow(NOW);
+    store.removeItem = () => { throw new Error("SecurityError"); };
+    exec("remove Mine");
+    expect(saveNow(NOW)).toBe("failed");
+    expect(store.data.has(AUTOSAVE_KEY)).toBe(true);
+    expect(dom.modeLabel.textContent).toBe("Autosave could not update what this browser has stored (its storage is blocked), so an older copy of your network may come back on the next visit.");
+    store.removeItem = MemoryStore.prototype.removeItem;
+    expect(saveNow(NOW)).toBe("cleared");
+    expect(store.data.has(AUTOSAVE_KEY)).toBe(false);
   });
 });
 
@@ -240,6 +347,8 @@ describe("with no storage to be had", () => {
     expect(saveNow(NOW)).toBe("failed");
     setAutosave(false);
     expect(state.options.autosave).toBe(false);
+    // Nothing is known to be stored, so nothing is claimed about it (D02).
+    expect(dom.modeLabel.textContent).toBe("Autosave is off. The choice itself could not be stored, so it holds for this visit only.");
   });
 });
 

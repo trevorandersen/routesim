@@ -40,7 +40,14 @@ what was last written and writes only a difference. It returns what it did:
 | `cleared` | The canvas is back at the built-in network the page boots with, so the stored copy is removed: there is nothing to restore. |
 | `skipped` | The tutorial is playing — its network is the demo's; the learner's own is in the tutorial's undo snapshot. |
 | `off` | Autosave is off, or there is no store. |
-| `failed` | The store refused the write (full, blocked). Said **once** on the status line, with the remedy (File → Export → Config), not every poll. |
+| `failed` | The store refused: the write (full, blocked), or the removal of a stored copy when the canvas is back at the built-in network (that copy would otherwise come back on the next visit). Said on the status line with the remedy (File → Export → Config) **once for each piece of unsaved work** — again when the network has changed since, because that change is not kept either, but not every poll. The first write that works afterwards says `Autosave is working again — this network is kept in this browser.` |
+
+**The status line reports what the store did, never what was asked of it**
+(review D02). Three facts are kept apart: the preference
+(`state.options.autosave`), what the store holds (`lastWritten`), and how the
+last attempt to change it went (`refusedFor` — the session text the store last
+refused, `null` once an attempt works). The internal `write` / `remove` helpers
+return whether the store did it, and every message is chosen from that.
 
 `startAutosave()` calls it from a slow poll (`AUTOSAVE_INTERVAL_MS`, 3 s) and
 flushes on `pagehide` and when the page becomes hidden, so the last few seconds
@@ -72,8 +79,15 @@ gets saved, so the link's network then replaces the stored copy.
 
 - **`setAutosave(on)`** — the Settings switch (wired in `startAutosave`). Off
   removes the stored session and remembers the choice; on remembers that and
-  saves straight away. Each says what it did on the status line; with no store
-  it says autosave is unavailable and why.
+  saves straight away. The preference always holds for the visit; the status
+  line then says what actually happened to the session: on reads `… this
+  network is kept in this browser between visits` only when the write worked
+  (otherwise `Autosave is on, but this browser would not store the network …`,
+  or that saving resumes when the tutorial ends); off reads `… the saved session
+  was removed`, `… nothing is stored in this browser`, or `… the session already
+  saved could not be removed …` when the store would not let it go. If the
+  choice itself could not be stored, the message adds that it holds for this
+  visit only. With no store it says autosave is unavailable and why.
 - **`?autosave=0`** (or `1`) in the page's query holds **for that visit only**:
   no restore, no saving, and neither the stored session nor the stored
   preference is touched — a lab bookmark that always starts fresh and leaves no

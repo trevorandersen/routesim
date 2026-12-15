@@ -24007,7 +24007,17 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   var remove = (key) => {
     try {
       store?.removeItem(key);
+      return true;
     } catch {
+      return false;
+    }
+  };
+  var write = (key, value) => {
+    try {
+      store?.setItem(key, value);
+      return true;
+    } catch {
+      return false;
     }
   };
   function sessionText() {
@@ -24015,7 +24025,18 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   }
   var baseline = null;
   var lastWritten = null;
-  var refusalSaid = false;
+  var refusedFor = null;
+  var REFUSED_WRITE = "Autosave could not store this network (the browser's storage is full or blocked) \u2014 File \u2192 Export \u2192 Config keeps it as a file.";
+  var REFUSED_REMOVE = "Autosave could not update what this browser has stored (its storage is blocked), so an older copy of your network may come back on the next visit.";
+  function refused2(text, message) {
+    if (refusedFor !== text) dom.modeLabel.textContent = message;
+    refusedFor = text;
+    return "failed";
+  }
+  function accepted() {
+    if (refusedFor !== null) dom.modeLabel.textContent = "Autosave is working again \u2014 this network is kept in this browser.";
+    refusedFor = null;
+  }
   function saveNow(now = /* @__PURE__ */ new Date()) {
     if (!store || !state.options.autosave) return "off";
     if (state.tutorialActive) return "skipped";
@@ -24028,21 +24049,14 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     if (text === lastWritten) return "unchanged";
     if (text === baseline) {
       if (lastWritten === null) return "unchanged";
-      remove(AUTOSAVE_KEY);
+      if (!remove(AUTOSAVE_KEY)) return refused2(text, REFUSED_REMOVE);
       lastWritten = null;
+      accepted();
       return "cleared";
     }
-    try {
-      store.setItem(AUTOSAVE_KEY, `{"v":1,"savedAt":${JSON.stringify(now.toISOString())},${text.slice(1)}`);
-    } catch {
-      if (!refusalSaid) {
-        refusalSaid = true;
-        dom.modeLabel.textContent = "Autosave could not store this network (the browser's storage is full or blocked) \u2014 File \u2192 Export \u2192 Config keeps it as a file.";
-      }
-      return "failed";
-    }
+    if (!write(AUTOSAVE_KEY, `{"v":1,"savedAt":${JSON.stringify(now.toISOString())},${text.slice(1)}`)) return refused2(text, REFUSED_WRITE);
     lastWritten = text;
-    refusalSaid = false;
+    accepted();
     return "saved";
   }
   var two = (n) => String(n).padStart(2, "0");
@@ -24081,25 +24095,30 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       dom.modeLabel.textContent = on ? "Autosave is unavailable: this browser is not letting the page store anything (a private window, or blocked site data)." : "Autosave is off.";
       return;
     }
-    try {
-      if (on) store.removeItem(AUTOSAVE_OFF_KEY);
-      else store.setItem(AUTOSAVE_OFF_KEY, "1");
-    } catch {
-    }
+    const remembered = on ? remove(AUTOSAVE_OFF_KEY) : write(AUTOSAVE_OFF_KEY, "1");
+    let message;
     if (on) {
-      saveNow();
-      dom.modeLabel.textContent = "Autosave is on \u2014 this network is kept in this browser between visits.";
+      const outcome = saveNow();
+      message = outcome === "failed" ? "Autosave is on, but this browser would not store the network (its storage is full or blocked) \u2014 File \u2192 Export \u2192 Config keeps it as a file." : outcome === "skipped" ? "Autosave is on \u2014 your network is saved again when the tutorial ends." : "Autosave is on \u2014 this network is kept in this browser between visits.";
     } else {
-      remove(AUTOSAVE_KEY);
-      lastWritten = null;
-      dom.modeLabel.textContent = "Autosave is off \u2014 the saved session was removed from this browser.";
+      const stored = read(AUTOSAVE_KEY) !== null || lastWritten !== null;
+      if (remove(AUTOSAVE_KEY)) {
+        lastWritten = null;
+        refusedFor = null;
+        message = stored ? "Autosave is off \u2014 the saved session was removed from this browser." : "Autosave is off \u2014 nothing is stored in this browser.";
+      } else if (stored) {
+        message = "Autosave is off, but the session already saved could not be removed from this browser \u2014 clearing this site's data in the browser's settings removes it.";
+      } else {
+        message = "Autosave is off.";
+      }
     }
+    dom.modeLabel.textContent = remembered ? message : `${message} The choice itself could not be stored, so it holds for this visit only.`;
   }
   function initAutosave(options = {}) {
     store = options.store !== void 0 ? options.store : browserStore();
     baseline = null;
     lastWritten = null;
-    refusalSaid = false;
+    refusedFor = null;
     state.options.autosave = options.urlChoice ?? read(AUTOSAVE_OFF_KEY) !== "1";
     try {
       baseline = sessionText();

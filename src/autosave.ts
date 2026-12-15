@@ -62,7 +62,10 @@ function browserStore(): KeyValueStore | null {
 }
 
 const read = (key: string): string | null => { try { return store ? store.getItem(key) : null; } catch { return null; } };
-const remove = (key: string): void => { try { store?.removeItem(key); } catch { /* nothing to do */ } };
+// Both say whether the store did it: a caller reports what happened, never
+// what it asked for (review D02).
+const remove = (key: string): boolean => { try { store?.removeItem(key); return true; } catch { return false; } };
+const write = (key: string, value: string): boolean => { try { store?.setItem(key, value); return true; } catch { return false; } };
 
 // ── What is saved ────────────────────────────────────────────────────────────
 
@@ -72,9 +75,30 @@ function sessionText(): string {
   return JSON.stringify({ ...sessionContext(), config: buildConfigPayload() });
 }
 
+// Three separate facts (review D02): the preference (`state.options.autosave`),
+// what the store holds (`lastWritten`), and how the last attempt to change it
+// went (`refusedFor`). The status line is always chosen from these — a message
+// that the network "is kept" is only ever written after a write that worked.
 let baseline: string | null = null;      // the built-in network the page boots with: nothing worth keeping
 let lastWritten: string | null = null;   // what the store holds now (as sessionText)
-let refusalSaid = false;                 // a full or blocked store is reported once, not every poll
+let refusedFor: string | null = null;    // the session the store last refused to take (null: the last attempt worked)
+
+const REFUSED_WRITE = "Autosave could not store this network (the browser's storage is full or blocked) — File → Export → Config keeps it as a file.";
+const REFUSED_REMOVE = "Autosave could not update what this browser has stored (its storage is blocked), so an older copy of your network may come back on the next visit.";
+
+// The store refused. Said once for each piece of unsaved work — again when the
+// network has changed since (that change is not kept either), not every poll.
+function refused(text: string, message: string): SaveOutcome {
+  if (refusedFor !== text) dom.modeLabel.textContent = message;
+  refusedFor = text;
+  return "failed";
+}
+
+// The store took the change. After a refusal, say that saving works again.
+function accepted(): void {
+  if (refusedFor !== null) dom.modeLabel.textContent = "Autosave is working again — this network is kept in this browser.";
+  refusedFor = null;
+}
 
 export type SaveOutcome = "saved" | "unchanged" | "cleared" | "skipped" | "off" | "failed";
 
@@ -91,21 +115,16 @@ export function saveNow(now: Date = new Date()): SaveOutcome {
   if (text === baseline) {
     // Back to the network the page starts with: there is nothing to restore.
     if (lastWritten === null) return "unchanged";
-    remove(AUTOSAVE_KEY);
+    // The stored copy is still there if the store will not let it go — and it
+    // would be restored on the next visit, so that is a failure to say.
+    if (!remove(AUTOSAVE_KEY)) return refused(text, REFUSED_REMOVE);
     lastWritten = null;
+    accepted();
     return "cleared";
   }
-  try {
-    store.setItem(AUTOSAVE_KEY, `{"v":1,"savedAt":${JSON.stringify(now.toISOString())},${text.slice(1)}`);
-  } catch {
-    if (!refusalSaid) {
-      refusalSaid = true;
-      dom.modeLabel.textContent = "Autosave could not store this network (the browser's storage is full or blocked) — File → Export → Config keeps it as a file.";
-    }
-    return "failed";
-  }
+  if (!write(AUTOSAVE_KEY, `{"v":1,"savedAt":${JSON.stringify(now.toISOString())},${text.slice(1)}`)) return refused(text, REFUSED_WRITE);
   lastWritten = text;
-  refusalSaid = false;
+  accepted();
   return "saved";
 }
 
@@ -164,17 +183,30 @@ export function setAutosave(on: boolean): void {
       : "Autosave is off.";
     return;
   }
-  try {
-    if (on) store.removeItem(AUTOSAVE_OFF_KEY); else store.setItem(AUTOSAVE_OFF_KEY, "1");
-  } catch { /* the choice still holds for this visit */ }
+  // The choice holds for this visit whatever the store does; whether it is
+  // remembered, and what happened to the session, are reported as they went.
+  const remembered = on ? remove(AUTOSAVE_OFF_KEY) : write(AUTOSAVE_OFF_KEY, "1");
+  let message: string;
   if (on) {
-    saveNow();
-    dom.modeLabel.textContent = "Autosave is on — this network is kept in this browser between visits.";
+    const outcome = saveNow();
+    message = outcome === "failed"
+      ? "Autosave is on, but this browser would not store the network (its storage is full or blocked) — File → Export → Config keeps it as a file."
+      : outcome === "skipped"
+        ? "Autosave is on — your network is saved again when the tutorial ends."
+        : "Autosave is on — this network is kept in this browser between visits.";
   } else {
-    remove(AUTOSAVE_KEY);
-    lastWritten = null;
-    dom.modeLabel.textContent = "Autosave is off — the saved session was removed from this browser.";
+    const stored = read(AUTOSAVE_KEY) !== null || lastWritten !== null;
+    if (remove(AUTOSAVE_KEY)) {
+      lastWritten = null;
+      refusedFor = null;
+      message = stored ? "Autosave is off — the saved session was removed from this browser." : "Autosave is off — nothing is stored in this browser.";
+    } else if (stored) {
+      message = "Autosave is off, but the session already saved could not be removed from this browser — clearing this site's data in the browser's settings removes it.";
+    } else {
+      message = "Autosave is off.";   // a store that answers nothing: no claim either way
+    }
   }
+  dom.modeLabel.textContent = remembered ? message : `${message} The choice itself could not be stored, so it holds for this visit only.`;
 }
 
 // ── Start-up ─────────────────────────────────────────────────────────────────
@@ -188,7 +220,7 @@ export function initAutosave(options: { store?: KeyValueStore | null; urlChoice?
   store = options.store !== undefined ? options.store : browserStore();
   baseline = null;
   lastWritten = null;
-  refusalSaid = false;
+  refusedFor = null;
   state.options.autosave = options.urlChoice ?? (read(AUTOSAVE_OFF_KEY) !== "1");
   try { baseline = sessionText(); } catch { baseline = null; }
 }

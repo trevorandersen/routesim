@@ -346,7 +346,7 @@ This section is the record of what has been fixed; the findings above are left a
 | D15 | Instant DNS failures point learners at a nameserver they do not need | Open | |
 | D16 | A powered-off host can still originate traffic | Fixed | `dfc340c` |
 | D17 | The console accepts address edits that disappear on save | Open | |
-| D18 | Script export drops connected subinterfaces without an IP address | Open | |
+| D18 | Script export drops connected subinterfaces without an IP address | Fixed | `cb8eec8` |
 | D19 | Shrinking a group leaves a dangling selection | Fixed | `2aa58df` |
 | D20 | Clear leaves the previous network's packet explanation accessible | Fixed | `9b0d2a9` |
 | D21 | The share encoder creates links its decoder refuses | Fixed | `5d3afce` |

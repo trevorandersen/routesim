@@ -349,7 +349,7 @@ This section is the record of what has been fixed; the findings above are left a
 | D18 | Script export drops connected subinterfaces without an IP address | Open | |
 | D19 | Shrinking a group leaves a dangling selection | Fixed | `2aa58df` |
 | D20 | Clear leaves the previous network's packet explanation accessible | Fixed | `9b0d2a9` |
-| D21 | The share encoder creates links its decoder refuses | Open | |
+| D21 | The share encoder creates links its decoder refuses | Fixed | `5d3afce` |
 | X1 | Grouping two PCs on unconnected switches makes an edit on one flush the other's learned MAC table | Fixed | `3a6ef0c` |
 | X2 | One group link runs the spanning tree and the panel sync once per workstation, showing partial states | Fixed | `6df6f4d` |
 | X3 | A switch-only command (`vlan`) is accepted on a PC | Open | |

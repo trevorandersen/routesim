@@ -4,7 +4,7 @@ import { dom } from "./dom";
 import { deviceSize, defaultDeviceConfig, ensureConfig, normaliseRouterInterfaces, normalisePortVlans, normalisePortModes } from "./normalise";
 import { clampPortCount, clampApPortCount, clampRouterPortCount, escapeHtml, randomMac, isValidHostname, MAX_PHYSICAL_PORT, deriveMac, normaliseMacAddress, clampFirewallPortCount, defaultBridgeMac, bridgeMacOf, prefixOf } from "./utils";
 import { quoteArg } from "./tokenize";
-import { DEVICE_SPECS, USER_ADDABLE_TYPES, freshNameCounters, hasSingleNic, isHost, isDot1xSupplicant, defaultPortCount, isContainer } from "./device-registry";
+import { DEVICE_SPECS, USER_ADDABLE_TYPES, freshNameCounters, hasSingleNic, isHost, isDot1xSupplicant, defaultPortCount, isContainer, GROUP_MAX_SIZE } from "./device-registry";
 import { physicalAdjacency, reach, visibleOwner, projectCables, pairKey } from "./topology";
 
 // The hostname role lives in the device registry; re-exported for the inspector.
@@ -1375,7 +1375,7 @@ export function expandLan(lan: Device | null | undefined): MutationResult {
 // change, so they are never trusted and cannot go stale.
 
 export const GROUP_DEFAULT_SIZE = 8;
-export const GROUP_MAX_SIZE = 48;   // two full 24-port switches
+export { GROUP_MAX_SIZE };   // two full 24-port switches (device-registry.ts, shared with the importer)
 
 const newId = (): string => crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
 
@@ -1387,10 +1387,17 @@ function asOneChange(run: () => void): void {
   try { run(); } finally { state.isApplyingCompositeChange = was; }
 }
 
-// The workstations a group stands for, in order.
+// The workstations a group stands for, in order. Membership is two-sided: the
+// group lists the PC AND the PC is marked as the group's own. The list alone
+// used to be enough, and everything a group does to its members — delete them
+// with it, remove the last ones when it shrinks, power them, lease them
+// addresses — trusted it: a list naming any other device (an imported file
+// could) reached that device too (review D10). Import now refuses such a file
+// (normaliseConfig), and this is the guard behind it.
 export function groupMembers(group: Device | null | undefined): Device[] {
   if (group?.type !== "group") return [];
-  return (group.config?.members ?? []).map(id => getDevice(id)).filter((device): device is Device => !!device);
+  return (group.config?.members ?? []).map(id => getDevice(id))
+    .filter((device): device is Device => device?.type === "computer" && device.collapsedBy === group.id);
 }
 
 // Whether a device reads as powered off. A group has no power of its own: it
@@ -1661,7 +1668,7 @@ function pruneGroups(): void {
   const emptied = new Set<string>();
   for (const group of state.devices) {
     if (group.type !== "group") continue;
-    const members = groupMembers(group).filter(member => member.collapsedBy === group.id);
+    const members = groupMembers(group);
     if (members.length !== (group.config?.members ?? []).length) ensureConfig(group).members = members.map(member => member.id);
     if (!members.length) emptied.add(group.id);
   }

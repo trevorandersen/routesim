@@ -306,6 +306,11 @@ export function isContainer(type: DeviceType | undefined): boolean {
   return type === "lan" || type === "group";
 }
 
+// How many workstations one group can hold: two full 24-port switches. Here
+// rather than with the group code so the importer, which sits below it, can
+// hold a file to the same limit.
+export const GROUP_MAX_SIZE = 48;
+
 type GatedDevice = { type: DeviceType; config?: DeviceConfig };
 
 function gateHolds(gate: RoleGate | undefined, device: GatedDevice): boolean {

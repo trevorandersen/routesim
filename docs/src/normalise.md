@@ -13,6 +13,7 @@ Defensive normalisation for every config shape. Whenever config enters the app f
 ### Whole-config normalisers
 - **`normaliseDeviceConfig(device)`** — dispatches by device type to produce a clean `config`.
 - **`normaliseConfig(parsed)`** — normalises a full topology (`devices` + `links`).
+  - **It checks what a workstation group MEANS, not only its shape (review D10).** A group owns its workstations and ownership is recorded twice — the group lists each PC, and each PC is `hidden` with `collapsedBy` = the group. The editor keeps the two in step; a file need not, and a list of strings used to be accepted as a list of strings: a file could list a visible router, and `remove <group>` then deleted it. `checkGroups` runs once every device is built and before anything can replace the live network: each listed id is a **distinct client PC in the file**, hidden and marked as this group's own; no PC claims a group that does not list it; the group has 1 to `GROUP_MAX_SIZE` workstations (the editor's limit, in `device-registry.ts` so both layers share it); a hidden group is inside a collapsed LAN in the file. A file that disagrees with itself is **refused** with the reason (`Workstation group Lab lists R, which is not a client PC — a group holds client PCs.`) — repairing it would mean guessing which half is true. The lines a file draws are not checked here because they are never used: `applyConfig` redraws them ([config.md](config.md)).
 - **`normaliseConfigName`** — sanitises a saved-config name.
 
 ### Defaults & helpers

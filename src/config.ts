@@ -10,7 +10,7 @@ import {
   normalisePortModes, normaliseTrunkAllowedVlans, normaliseDnsRecords, normaliseDhcpLeases,
   normaliseRouterInterfaces, normaliseFirewallRules, normaliseConfig, normaliseStpConfig, normaliseIdsRules, normaliseMirror, normalisePortForwards
 } from "./normalise";
-import { connectedIds, clearNetwork, nextDeviceNumber, physicalPeerIds } from "./devices";
+import { connectedIds, clearNetwork, nextDeviceNumber, physicalPeerIds, syncView } from "./devices";
 import { runStpConvergence } from "./stp";
 import { DEVICE_TYPES, defaultPortCount } from "./device-registry";
 import { render, fitNetwork } from "./canvas";
@@ -262,6 +262,9 @@ export function applyConfigWithoutUndo(config: NormalisedConfig): void {
   sim.resolveThen = null;
   state.devices = config.devices;
   state.links = config.links;
+  // The lines a file draws for hidden cables, and its cables' hidden marks, are
+  // derived data and are not trusted: draw them again from the cables it holds.
+  syncView();
   state.selectedId = config.devices[0]?.id || null;
   state.selectedLinkId = null;
   state.configuringId = null;

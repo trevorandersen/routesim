@@ -3,7 +3,7 @@ import type {
   RipConfig, OspfConfig, StaticRoute, DeviceConfig, DeviceType, Device, Link, FirewallRule, DnsRecord
 } from "./types";
 import { parseCidr, cidrText, normaliseMacAddress, isValidMac, isValidIpv4, clampPortCount, clampApPortCount, clampRouterPortCount, clampPrefixLength, normaliseVlanId, normaliseSsid, normaliseWifiPassword, normalisePortNumber, clampFirewallPortCount } from "./utils";
-import { DEVICE_SPECS, DEVICE_TYPES, DEFAULT_SSID, defaultConfigFor, defaultPortCount } from "./device-registry";
+import { DEVICE_SPECS, DEVICE_TYPES, DEFAULT_SSID, defaultConfigFor, defaultPortCount, GROUP_MAX_SIZE } from "./device-registry";
 
 // Each element is coerced to an object before use: imported JSON may carry a
 // null / primitive in a table array, and dereferencing it raw threw a TypeError
@@ -546,6 +546,48 @@ function normaliseWifiFields(device: any): { ssid: string; wifiPassword?: string
   return { ssid, ...(wifiPassword ? { wifiPassword } : {}) };
 }
 
+// A workstation group owns its workstations, and ownership is recorded twice:
+// the group lists each PC, and each PC is hidden inside the group. The editor
+// keeps the two in step; a file need not. Each field used to be normalised on
+// its own (a list of strings is a list of strings), so a file could list a
+// device the group does not own — and removing the group then removed that
+// device (review D10: a visible router). The file is checked for what it MEANS
+// before it can replace the live network: every listed id is a distinct client
+// PC in the file, hidden and marked as this group's own; no PC claims a group
+// that does not list it; the size is within the editor's limit; and a hidden
+// group is inside a collapsed LAN. A file that disagrees with itself is
+// refused with the reason — repairing it would mean guessing which half is true.
+function checkGroups(devices: readonly Device[]): void {
+  const byId = new Map(devices.map(device => [device.id, device]));
+  for (const group of devices) {
+    if (group.type !== "group") continue;
+    const refuse = (why: string): never => { throw new Error(`Workstation group ${group.name} ${why}`); };
+    const ids = group.config.members ?? [];
+    if (!ids.length) refuse("has no workstations.");
+    if (ids.length > GROUP_MAX_SIZE) refuse(`lists ${ids.length} workstations — a group holds at most ${GROUP_MAX_SIZE}.`);
+    const seen = new Set<string>();
+    for (const id of ids) {
+      const member = byId.get(id);
+      if (!member) { refuse(`lists a workstation that is not in the file (${id}).`); continue; }
+      if (seen.has(id)) refuse(`lists ${member.name} more than once.`);
+      seen.add(id);
+      if (member.type !== "computer") refuse(`lists ${member.name}, which is not a client PC — a group holds client PCs.`);
+      if (member.collapsedBy !== group.id) {
+        const owner = member.collapsedBy ? byId.get(member.collapsedBy) : undefined;
+        refuse(`lists ${member.name}, which is not one of its workstations (it is ${owner ? `inside ${owner.name}` : "a separate device in the file"}).`);
+      }
+      if (!member.hidden) refuse(`lists ${member.name}, which is also shown on its own.`);
+    }
+    if (group.hidden && byId.get(group.collapsedBy ?? "")?.type !== "lan") refuse("is hidden, but not inside a collapsed LAN in the file.");
+  }
+  for (const device of devices) {
+    const owner = device.collapsedBy ? byId.get(device.collapsedBy) : undefined;
+    if (owner?.type === "group" && !(owner.config.members ?? []).includes(device.id)) {
+      throw new Error(`${device.name} is marked as a workstation of group ${owner.name}, which does not list it.`);
+    }
+  }
+}
+
 export function normaliseConfig(parsed: any): { devices: Device[]; links: Link[] } {
   if (!parsed || !Array.isArray(parsed.devices) || !Array.isArray(parsed.links)) {
     throw new Error("Config needs devices and links arrays.");
@@ -581,6 +623,8 @@ export function normaliseConfig(parsed: any): { devices: Device[]; links: Link[]
       config: { ...normaliseDeviceConfig(device), ...normaliseMacsec(device.config?.macsec) }
     };
   });
+
+  checkGroups(devices);
 
   const links: Link[] = [];
   const seenLinks = new Set<string>();

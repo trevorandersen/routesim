@@ -3632,6 +3632,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   function isContainer(type) {
     return type === "lan" || type === "group";
   }
+  var GROUP_MAX_SIZE = 48;
   function gateHolds(gate2, device) {
     return gate2 === "managed" ? !!device.config?.managed : gate2 === true;
   }
@@ -4068,6 +4069,41 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const wifiPassword = normaliseWifiPassword(device.config?.wifiPassword ?? device.wifiPassword ?? "");
     return { ssid, ...wifiPassword ? { wifiPassword } : {} };
   }
+  function checkGroups(devices) {
+    const byId = new Map(devices.map((device) => [device.id, device]));
+    for (const group of devices) {
+      if (group.type !== "group") continue;
+      const refuse = (why) => {
+        throw new Error(`Workstation group ${group.name} ${why}`);
+      };
+      const ids = group.config.members ?? [];
+      if (!ids.length) refuse("has no workstations.");
+      if (ids.length > GROUP_MAX_SIZE) refuse(`lists ${ids.length} workstations \u2014 a group holds at most ${GROUP_MAX_SIZE}.`);
+      const seen = /* @__PURE__ */ new Set();
+      for (const id of ids) {
+        const member = byId.get(id);
+        if (!member) {
+          refuse(`lists a workstation that is not in the file (${id}).`);
+          continue;
+        }
+        if (seen.has(id)) refuse(`lists ${member.name} more than once.`);
+        seen.add(id);
+        if (member.type !== "computer") refuse(`lists ${member.name}, which is not a client PC \u2014 a group holds client PCs.`);
+        if (member.collapsedBy !== group.id) {
+          const owner = member.collapsedBy ? byId.get(member.collapsedBy) : void 0;
+          refuse(`lists ${member.name}, which is not one of its workstations (it is ${owner ? `inside ${owner.name}` : "a separate device in the file"}).`);
+        }
+        if (!member.hidden) refuse(`lists ${member.name}, which is also shown on its own.`);
+      }
+      if (group.hidden && byId.get(group.collapsedBy ?? "")?.type !== "lan") refuse("is hidden, but not inside a collapsed LAN in the file.");
+    }
+    for (const device of devices) {
+      const owner = device.collapsedBy ? byId.get(device.collapsedBy) : void 0;
+      if (owner?.type === "group" && !(owner.config.members ?? []).includes(device.id)) {
+        throw new Error(`${device.name} is marked as a workstation of group ${owner.name}, which does not list it.`);
+      }
+    }
+  }
   function normaliseConfig(parsed) {
     if (!parsed || !Array.isArray(parsed.devices) || !Array.isArray(parsed.links)) {
       throw new Error("Config needs devices and links arrays.");
@@ -4099,6 +4135,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         config: { ...normaliseDeviceConfig(device), ...normaliseMacsec(device.config?.macsec) }
       };
     });
+    checkGroups(devices);
     const links = [];
     const seenLinks = /* @__PURE__ */ new Set();
     const seenPorts = /* @__PURE__ */ new Set();
@@ -5929,7 +5966,6 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     return { ok: true, message: `Expanded ${lan.name}.`, warnings: [] };
   }
   var GROUP_DEFAULT_SIZE = 8;
-  var GROUP_MAX_SIZE = 48;
   var newId = () => crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
   function asOneChange(run2) {
     const was = state.isApplyingCompositeChange;
@@ -5942,7 +5978,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   }
   function groupMembers(group) {
     if (group?.type !== "group") return [];
-    return (group.config?.members ?? []).map((id) => getDevice(id)).filter((device) => !!device);
+    return (group.config?.members ?? []).map((id) => getDevice(id)).filter((device) => device?.type === "computer" && device.collapsedBy === group.id);
   }
   function isPoweredOff(device) {
     if (device.type !== "group") return !!device.poweredOff;
@@ -6170,7 +6206,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const emptied = /* @__PURE__ */ new Set();
     for (const group of state.devices) {
       if (group.type !== "group") continue;
-      const members = groupMembers(group).filter((member) => member.collapsedBy === group.id);
+      const members = groupMembers(group);
       if (members.length !== (group.config?.members ?? []).length) ensureConfig(group).members = members.map((member) => member.id);
       if (!members.length) emptied.add(group.id);
     }
@@ -21915,6 +21951,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     sim.resolveThen = null;
     state.devices = config.devices;
     state.links = config.links;
+    syncView();
     state.selectedId = config.devices[0]?.id || null;
     state.selectedLinkId = null;
     state.configuringId = null;

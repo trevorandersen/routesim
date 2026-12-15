@@ -362,3 +362,107 @@ describe("with the rest of the tool", () => {
     expect(result.output[0]).toContain("each needs a cable and to be powered on");
   });
 });
+
+// ─── Review D10: an imported group owns only what the file proves it owns ────
+// Interactive grouping only ever takes distinct client PCs and marks each as
+// the group's own. A file is not bound by that: it used to be enough for a
+// group to LIST an id — a visible router's, say — for `remove <group>` to
+// delete that device too. Import now checks both directions (the group lists
+// the PC, the PC is hidden inside the group) and refuses a file that does not
+// agree with itself; and membership itself means "listed AND owned", so no
+// operation on a group can reach a device that is not its workstation.
+describe("an imported group owns only its own workstations (D10)", () => {
+  beforeEach(() => resetState());
+  type Saved = { devices: any[]; links: any[] };
+  const saved = (): Saved => JSON.parse(JSON.stringify(buildConfigPayload()));
+  const load = (file: Saved) => applyConfig(normaliseConfig(file));
+  const entry = (file: Saved, name: string) => file.devices.find(d => d.name === name);
+  const lab = () => {
+    expect(runConsoleScript("add group Lab at 100 100\ngroupsize Lab 3\nadd router R at 400 100\nadd server SRV at 400 300\nadd computer Solo at 100 300").filter(r => !r.ok)).toEqual([]);
+    return saved();
+  };
+
+  it("the reviewer's file — a visible router appended to the member list — is refused, and nothing is replaced", () => {
+    const file = lab();
+    entry(file, "Lab").config.members.push(entry(file, "R").id);
+    const before = state.devices.map(d => d.id);
+    expect(() => load(file)).toThrow("Workstation group Lab lists R, which is not a client PC — a group holds client PCs.");
+    expect(state.devices.map(d => d.id)).toEqual(before);
+  });
+
+  const broken: [string, (file: Saved) => void, string][] = [
+    ["an id that is not in the file", f => entry(f, "Lab").config.members.push("no-such-device"), "Workstation group Lab lists a workstation that is not in the file (no-such-device)."],
+    ["the same PC twice", f => entry(f, "Lab").config.members.push(entry(f, "PC-1").id), "Workstation group Lab lists PC-1 more than once."],
+    ["a PC that stands on its own", f => entry(f, "Lab").config.members.push(entry(f, "Solo").id), "Workstation group Lab lists Solo, which is not one of its workstations (it is a separate device in the file)."],
+    ["a server dressed as a member", f => { const s = entry(f, "SRV"); s.hidden = true; s.collapsedBy = entry(f, "Lab").id; entry(f, "Lab").config.members.push(s.id); }, "Workstation group Lab lists SRV, which is not a client PC — a group holds client PCs."],
+    ["a member that is also shown", f => { entry(f, "PC-2").hidden = false; }, "Workstation group Lab lists PC-2, which is also shown on its own."],
+    ["no members", f => { entry(f, "Lab").config.members = []; }, "Workstation group Lab has no workstations."],
+    ["a PC that claims the group but is not listed", f => { entry(f, "Lab").config.members.pop(); }, "PC-3 is marked as a workstation of group Lab, which does not list it."],
+    ["a hidden group with no LAN to be inside", f => { entry(f, "Lab").hidden = true; }, "Workstation group Lab is hidden, but not inside a collapsed LAN in the file."],
+  ];
+  for (const [what, damage, message] of broken) {
+    it(`refused: a group with ${what}`, () => {
+      const file = lab();
+      damage(file);
+      expect(() => normaliseConfig(file)).toThrow(message);
+    });
+  }
+
+  it("refused: a PC shared by two groups, and a group over the size limit", () => {
+    const file = lab();
+    run("group Other Solo");
+    const two = saved();
+    entry(two, "Other").config.members.push(entry(two, "PC-1").id);
+    expect(() => normaliseConfig(two)).toThrow("Workstation group Other lists PC-1, which is not one of its workstations (it is inside Lab).");
+    const group = entry(file, "Lab");
+    for (let n = 0; n < GROUP_MAX_SIZE; n++) {
+      const id = `extra-${n}`;
+      file.devices.push({ ...entry(file, "PC-1"), id, name: `X-${n}` });
+      group.config.members.push(id);
+    }
+    expect(() => normaliseConfig(file)).toThrow(`Workstation group Lab lists ${GROUP_MAX_SIZE + 3} workstations — a group holds at most ${GROUP_MAX_SIZE}.`);
+  });
+
+  it("a sound file loads: a group on its own, and a group nested in a collapsed LAN", () => {
+    expect(runConsoleScript("add switch SW at 300 100\nadd router R at 500 100\nlink SW R\nadd group Lab at 100 100\ngroupsize Lab 3\nlink Lab SW").filter(r => !r.ok)).toEqual([]);
+    load(saved());
+    expect(visibleDevices()).toEqual(["Lab", "R", "SW"]);
+    expect(groupMembers(named("Lab")).map(m => m.name)).toEqual(["PC-1", "PC-2", "PC-3"]);
+    expect(run("collapse SW").ok).toBe(true);
+    load(saved());
+    expect(visibleDevices()).toEqual(["R", "SW LAN"]);
+    expect(run("expand \"SW LAN\"").ok).toBe(true);
+    expect(visibleDevices()).toEqual(["Lab", "R", "SW"]);
+    expect(aggregateCables(proxies()[0]).length).toBe(3);
+    expect(diagnoseRuntimeState()).toEqual([]);
+  });
+
+  it("the lines in a file are not trusted: they are drawn again from its cables", () => {
+    expect(runConsoleScript("add switch SW at 300 100\nadd switch S2 at 300 300\nadd group Lab at 100 100\ngroupsize Lab 3\nlink Lab SW").filter(r => !r.ok)).toEqual([]);
+    const file = saved();
+    const [lab, s2] = [entry(file, "Lab").id, entry(file, "S2").id];
+    file.links = file.links.filter(l => !l.proxy);                       // the real line is missing …
+    file.links.push({ from: lab, to: s2, proxy: true });                  // … a line to a switch no cable reaches is there instead …
+    for (const link of file.links) if (!link.proxy) link.hidden = false;  // … and the workstations' cables claim to be drawn
+    load(file);
+    expect(proxies().map(l => [getDevice(l.from)!.name, getDevice(l.to)!.name])).toEqual([["Lab", "SW"]]);
+    expect(cables().every(l => l.hidden)).toBe(true);
+  });
+
+  it("deleting a group cannot reach a device that is not its workstation, however the list was damaged", () => {
+    lab();
+    const group = named("Lab");
+    group.config.members = [...group.config.members!, named("R").id, named("Solo").id];   // damage the live model directly
+    expect(groupMembers(group).map(m => m.name)).toEqual(["PC-1", "PC-2", "PC-3"]);
+    expect(run("remove Lab").ok).toBe(true);
+    expect(state.devices.map(d => d.name).sort()).toEqual(["R", "SRV", "Solo"]);
+  });
+
+  it("nor can shrinking it", () => {
+    lab();
+    const group = named("Lab");
+    group.config.members = [...group.config.members!, named("R").id];
+    expect(run("groupsize Lab 1").ok).toBe(true);
+    expect(state.devices.map(d => d.name).sort()).toEqual(["Lab", "PC-1", "R", "SRV", "Solo"]);
+  });
+});

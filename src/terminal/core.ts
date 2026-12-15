@@ -10,7 +10,7 @@
  * the terminal pane.
  */
 import type { Device, DeviceType, DockTab, TerminalSession, TerminalLine } from "../types";
-import { state, sync, freshTerminalSession, sessionFor, appendSessionLine } from "../state";
+import { state, sync, freshTerminalSession, sessionFor, appendSessionLine, undoMark, retractEmptyUndo } from "../state";
 import { dom } from "../dom";
 import { escapeHtml } from "../utils";
 import { getDevice } from "../devices";
@@ -294,7 +294,11 @@ export function runTerminalCommand(rawCommand: string): TerminalCommandResult {
   takePreemptionNote();   // drop a note left by a run this command didn't start
   const session = state.terminal;
   const echo = session.lines[session.lines.length - 1];
+  // An edit that changes nothing leaves no undo point and keeps the redo
+  // history (review X4) — the same bracket as the console's entry point.
+  const mark = undoMark();
   run(host, command);
+  retractEmptyUndo(mark);
   // The scrollback is capped, so find the command's output by its echo line,
   // not by a remembered index (a long output trims lines off the front).
   const at = session.lines.indexOf(echo) + 1;

@@ -4853,10 +4853,38 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   function pushUndoSnapshot(snapshot) {
     if (state.undoStack[state.undoStack.length - 1] !== snapshot) {
       state.undoStack.push(snapshot);
-      if (state.undoStack.length > 80) state.undoStack.shift();
+      const dropped = state.undoStack.length > 80 ? state.undoStack.shift() : void 0;
+      lastUndoPoint = { redo: state.redoStack, dropped };
+      undoPoints++;
       state.redoStack = [];
     }
     syncUndoButton();
+  }
+  function sameNetwork(a, b) {
+    if (a === b) return true;
+    if (a.length !== b.length) return false;
+    const same = (x, y) => {
+      if (x === y) return true;
+      if (!x || !y || typeof x !== "object" || typeof y !== "object" || Array.isArray(x) !== Array.isArray(y)) return false;
+      if (Array.isArray(x)) return x.length === y.length && x.every((v, i) => same(v, y[i]));
+      const kx = Object.keys(x), ky = Object.keys(y);
+      return kx.length === ky.length && kx.every((k) => Object.prototype.hasOwnProperty.call(y, k) && same(x[k], y[k]));
+    };
+    return same(JSON.parse(a), JSON.parse(b));
+  }
+  var undoPoints = 0;
+  var lastUndoPoint = null;
+  var undoMark = () => undoPoints;
+  function retractEmptyUndo(mark) {
+    if (undoPoints !== mark + 1 || !lastUndoPoint) return false;
+    if (!sameNetwork(state.undoStack[state.undoStack.length - 1], networkSnapshot())) return false;
+    state.undoStack.pop();
+    if (lastUndoPoint.dropped !== void 0) state.undoStack.unshift(lastUndoPoint.dropped);
+    state.redoStack = lastUndoPoint.redo;
+    lastUndoPoint = null;
+    undoPoints = mark;
+    syncUndoButton();
+    return true;
   }
   function syncUndoButton() {
     document.getElementById("undoButton").disabled = state.undoStack.length === 0;
@@ -16562,7 +16590,9 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     takePreemptionNote();
     const session = state.terminal;
     const echo = session.lines[session.lines.length - 1];
+    const mark = undoMark();
     run2(host, command);
+    retractEmptyUndo(mark);
     const at = session.lines.indexOf(echo) + 1;
     const printed = session.lines.slice(at);
     const note = takePreemptionNote();
@@ -23880,9 +23910,11 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     const handler = COMMANDS[verb];
     if (!handler) return err(`Unknown command: ${verb}. Try "help".`);
     const tail = (n) => n < ends.length ? trimmed.slice(ends[n]).trim() : "";
+    const mark = undoMark();
     try {
       takePreemptionNote();
       const result = handler(tokens.slice(1), tail(0), tail);
+      retractEmptyUndo(mark);
       const note = takePreemptionNote();
       if (note) result.output.unshift(note);
       return result;

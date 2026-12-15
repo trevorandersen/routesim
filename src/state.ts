@@ -686,10 +686,65 @@ export function pushUndo(): void {
 export function pushUndoSnapshot(snapshot: string): void {
   if (state.undoStack[state.undoStack.length - 1] !== snapshot) {
     state.undoStack.push(snapshot);
-    if (state.undoStack.length > 80) state.undoStack.shift();
+    const dropped = state.undoStack.length > 80 ? state.undoStack.shift() : undefined;
+    lastUndoPoint = { redo: state.redoStack, dropped };   // what taking this point cost (retractEmptyUndo)
+    undoPoints++;
     state.redoStack = []; // a new mutation invalidates the redo branch
   }
   syncUndoButton();
+}
+
+// ── An edit that changes nothing leaves no undo point (review X4) ────────────
+//
+// A mutator takes its undo point BEFORE it changes anything (so a rejected
+// command leaves none), which means it cannot know the change will turn out to
+// be no change at all: `ip A 10.0.0.1/24` on a host that already has that
+// address pushed a snapshot identical to the present — a dead Undo — and
+// pushing empties the redo stack, so the learner's redo was gone for nothing.
+//
+// Rather than teach each of the ~126 call sites to look first, the places a
+// typed command ENTERS (the console, a device shell) bracket it:
+//
+//     const mark = undoMark();  …run the command…  retractEmptyUndo(mark);
+//
+// If the command took exactly one undo point and the network is still exactly
+// what that point holds, the point is withdrawn and everything it cost is put
+// back: the redo stack, and the oldest entry if the stack was full. A command
+// that took several points, or none, is left alone.
+// Two snapshots of the same network. Usually the same string; but a snapshot
+// is JSON, and re-setting a value can rebuild an object with its keys in
+// another order (a router interface's `prefixLength`, first appended and later
+// written in its normalised place) — the same network, a different string. A
+// reordering cannot change the length, so only equal-length strings are parsed
+// and compared as values; a real edit of another length costs one comparison.
+function sameNetwork(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  const same = (x: unknown, y: unknown): boolean => {
+    if (x === y) return true;
+    if (!x || !y || typeof x !== "object" || typeof y !== "object" || Array.isArray(x) !== Array.isArray(y)) return false;
+    if (Array.isArray(x)) return x.length === (y as unknown[]).length && x.every((v, i) => same(v, (y as unknown[])[i]));
+    const kx = Object.keys(x), ky = Object.keys(y);
+    return kx.length === ky.length && kx.every(k => Object.prototype.hasOwnProperty.call(y, k) && same((x as Record<string, unknown>)[k], (y as Record<string, unknown>)[k]));
+  };
+  return same(JSON.parse(a), JSON.parse(b));
+}
+
+let undoPoints = 0;
+let lastUndoPoint: { redo: string[]; dropped: string | undefined } | null = null;
+
+export const undoMark = (): number => undoPoints;
+
+export function retractEmptyUndo(mark: number): boolean {
+  if (undoPoints !== mark + 1 || !lastUndoPoint) return false;
+  if (!sameNetwork(state.undoStack[state.undoStack.length - 1], networkSnapshot())) return false;   // a real edit
+  state.undoStack.pop();
+  if (lastUndoPoint.dropped !== undefined) state.undoStack.unshift(lastUndoPoint.dropped);
+  state.redoStack = lastUndoPoint.redo;
+  lastUndoPoint = null;
+  undoPoints = mark;
+  syncUndoButton();
+  return true;
 }
 
 export function syncUndoButton(): void {

@@ -7,7 +7,7 @@
  * tests. See docs/scripting.md for the command reference.
  */
 import type { Device, DeviceType, SerialisedLink, RouterInterface } from "./types";
-import { state, undo, redo, undoBlockReason, sync, pushUndo, pushUndoSnapshot, networkSnapshot, THEMES, linksChanged } from "./state";
+import { state, undo, redo, undoBlockReason, sync, pushUndo, pushUndoSnapshot, networkSnapshot, THEMES, linksChanged, undoMark, retractEmptyUndo } from "./state";
 import { USER_ADDABLE_TYPES, isHost, isDot1xSupplicant, defaultPortCount, isContainer } from "./device-registry";
 import { dom } from "./dom";
 import {
@@ -1462,9 +1462,13 @@ export function runConsoleCommand(line: string): CommandResult {
   // Raw source after token `n` — for handlers whose tail is free text (a shell
   // line, a Snort rule) that must reach them exactly as typed, unsplit.
   const tail = (n: number) => (n < ends.length ? trimmed.slice(ends[n]).trim() : "");
+  // An edit that turns out to change nothing leaves no undo point and keeps
+  // the redo history (review X4) — checked here, where every command enters.
+  const mark = undoMark();
   try {
     takePreemptionNote();   // drop a note left by a run this command didn't start
     const result = handler(tokens.slice(1), tail(0), tail);
+    retractEmptyUndo(mark);
     // A headless verb (run, traceroute, scenario check) stops an animated run in
     // flight first (engine beginRun) — say so here too, not just in its terminal.
     const note = takePreemptionNote();

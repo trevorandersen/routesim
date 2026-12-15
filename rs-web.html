@@ -9321,13 +9321,21 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         }
       }
       for (const abr of abrs) {
-        const outside = new Map(areaCosts.get(BACKBONE)[abr.index]);
+        const beyond = new Map(areaCosts.get(BACKBONE)[abr.index]);
         for (const [network, cost] of viaBackbone[abr.index]) {
-          const known2 = outside.get(network);
-          if (known2 === void 0 || cost < known2) outside.set(network, cost);
+          const known2 = beyond.get(network);
+          if (known2 === void 0 || cost < known2) beyond.set(network, cost);
         }
         for (const area of abr.areas) {
           if (area === BACKBONE) continue;
+          const outside = new Map(beyond);
+          for (const other of abr.areas) {
+            if (other === BACKBONE || other === area) continue;
+            for (const [network, cost] of areaCosts.get(other)[abr.index]) {
+              const known2 = outside.get(network);
+              if (known2 === void 0 || cost < known2) outside.set(network, cost);
+            }
+          }
           const inArea = areaCosts.get(area)[abr.index];
           const perRouter = paths.get(area);
           if (summaries) {

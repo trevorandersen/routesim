@@ -356,16 +356,31 @@ function converge(summaries: OspfSummary[] | null): { routers: OspfRouter[]; adj
         }
       }
     }
-    // 2b. Each ABR summarises the backbone (its own networks and what it
-    // learned across it) into each of its other areas.
+    // 2b. Each ABR summarises into each of its other areas everything it
+    // reaches from OUTSIDE that area: the backbone (its own networks and what
+    // it learned across it), and the networks of its own other non-backbone
+    // areas — an ABR originates a summary for each intra-area route of every
+    // area it is attached to except the one the summary goes into (RFC 2328
+    // §12.4.3). That last part was missing: the summary was built from area 0
+    // and from OTHER border routers' summaries, and the loop above skips the
+    // ABR itself — so a router that was the only border between two
+    // non-backbone areas told neither about the other (review D06).
     for (const abr of abrs) {
-      const outside = new Map<string, number>(areaCosts.get(BACKBONE)![abr.index]);
+      const beyond = new Map<string, number>(areaCosts.get(BACKBONE)![abr.index]);
       for (const [network, cost] of viaBackbone[abr.index]) {
-        const known = outside.get(network);
-        if (known === undefined || cost < known) outside.set(network, cost);
+        const known = beyond.get(network);
+        if (known === undefined || cost < known) beyond.set(network, cost);
       }
       for (const area of abr.areas) {
         if (area === BACKBONE) continue;
+        const outside = new Map(beyond);
+        for (const other of abr.areas) {
+          if (other === BACKBONE || other === area) continue;
+          for (const [network, cost] of areaCosts.get(other)![abr.index]) {
+            const known = outside.get(network);
+            if (known === undefined || cost < known) outside.set(network, cost);
+          }
+        }
         const inArea = areaCosts.get(area)![abr.index];
         const perRouter = paths.get(area)!;
         if (summaries) for (const [network, cost] of outside) if (network !== DEFAULT_NET && !inArea.has(network)) summaries.push({ abr, area, network, cost });

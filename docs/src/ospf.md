@@ -31,11 +31,18 @@ from the live topology, in four steps.
    interface cost. The first hop of the best path is the route's next hop.
 3. **Areas.** A router with a live interface in area 0 and in another area is
    an **area border router (ABR)**. It summarises each of its other areas into
-   the backbone, and the backbone (its own networks plus what it learned across
-   it) into each other area. Routes learned that way are **inter-area** (`O IA`).
-   Inter-area traffic therefore crosses area 0: two non-backbone areas that
-   meet at a router with no area 0 interface exchange nothing — a faithful, and
-   instructive, failure.
+   the backbone, and into each other area everything it reaches from outside
+   that area: the backbone (its own networks plus what it learned across it)
+   **and the networks of its own other non-backbone areas** — a summary for
+   each intra-area route of every attached area except the one the summary goes
+   into (RFC 2328 §12.4.3), never an area's own network back into it. Routes
+   learned that way are **inter-area** (`O IA`). So a single ABR attached to
+   areas 0, 1 and 2 joins area 1 to area 2 by itself. (It used not to: the
+   outbound summary was built from area 0 and from *other* ABRs' summaries, so
+   the only border router between two areas told neither about the other —
+   review D06.) What still fails, faithfully and instructively, is two
+   non-backbone areas that meet at a router with **no** area 0 interface: it is
+   not a border router, and they exchange nothing.
 4. **The default.** A router cabled to the internet cloud originates a default
    route into OSPF, as RIP's edge does (FRR's `default-information originate`).
    The others learn it as an **external** route (`O E2`, metric 10); the nearest

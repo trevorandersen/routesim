@@ -7,7 +7,7 @@ import { describe, it, expect, beforeAll, beforeEach } from "bun:test";
 import { state, undo } from "../src/state";
 import { runSimulationHeadless } from "../src/engine";
 import { buildRoutingTable } from "../src/routing";
-import { runOspfConvergence, ospfNeighbours, ospfAdjacencyNotes, parseOspfArea, ospfAreaText, ospfInterfaceCost } from "../src/ospf";
+import { runOspfConvergence, ospfNeighbours, ospfAdjacencyNotes, parseOspfArea, ospfAreaText, ospfInterfaceCost, ospfDatabase } from "../src/ospf";
 import { routerInterfacesWithNames } from "../src/devices";
 import { buildPingEvents } from "../src/simulation";
 import { runConsoleScript, runConsoleCommand as exec, exportTopologyScript } from "../src/commands";
@@ -303,6 +303,108 @@ describe("OSPF areas", () => {
     expect(learned("R1")).toEqual([]);
     expect(learned("R4")).toEqual(["10.0.23.0/24 via 10.0.34.3 cost 20 intra"]);
     expect(ping("PC1", "192.168.4.10").success).toBe(false);
+  });
+});
+
+// Review D06. A — L — M — R — B, with M also on a backbone LAN (switch S). L's
+// side is area 1, R's side is area 2, and M is the ONLY border router: it sits
+// in areas 0, 1 and 2. Every link costs 10, so the routes below are worked out
+// by hand from the picture, not read back from the code:
+//
+//   from L:  10.0.2.0/24  = L→M (10) + M's interface on it (10)            = 20
+//            192.168.2.0/24 = L→M (10) + M→R (10) + R's interface on it (10) = 30
+//            10.0.0.0/24  = L→M (10) + M's backbone interface (10)          = 20
+//   and the mirror image from R.
+//
+// A border router summarises into each area everything it reaches by another
+// area — the backbone AND its other non-backbone areas (RFC 2328 §12.4.3: a
+// summary for each intra-area route of the router's other areas). The summaries
+// out of the backbone were built from area 0 and from OTHER border routers
+// only, so M's own area 2 never reached area 1, and A could not ping B.
+describe("one border router joins its two non-backbone areas (D06)", () => {
+  function hub(farArea = 2) {
+    script(`
+      add computer A at -600 0
+      add router L at -400 0
+      add router M at 0 0
+      add router R at 400 0
+      add computer B at 600 0
+      add switch S at 0 200
+      link A L
+      link L M
+      link M R
+      link R B
+      link M S
+      interface L A ip 192.168.1.1/24
+      interface L M ip 10.0.1.1/24
+      interface M L ip 10.0.1.2/24
+      interface M R ip 10.0.2.2/24
+      interface R M ip 10.0.2.3/24
+      interface R B ip 192.168.2.1/24
+      interface M S ip 10.0.0.1/24
+      ip A 192.168.1.2/24
+      gateway A 192.168.1.1
+      ip B 192.168.2.2/24
+      gateway B 192.168.2.1
+    `);
+    script(ospf("L", "192.168.1.0/24@1", "10.0.1.0/24@1"));
+    script(ospf("M", "10.0.1.0/24@1", `10.0.2.0/24@${farArea}`, "10.0.0.0/24@0"));
+    script(ospf("R", `10.0.2.0/24@${farArea}`, `192.168.2.0/24@${farArea}`));
+  }
+  const summariesFrom = (router: string) => {
+    const db = ospfDatabase();
+    return (db.originated.get(dev(router).id) ?? []).filter(l => l.kind === "summary")
+      .map(l => `area ${l.area}: ${l.id} cost ${(l as { metric: number }).metric}`).sort();
+  };
+
+  it("each side learns the other's networks as inter-area routes through the border router", () => {
+    hub();
+    expect(learned("L")).toEqual([
+      "10.0.0.0/24 via 10.0.1.2 cost 20 inter",
+      "10.0.2.0/24 via 10.0.1.2 cost 20 inter",
+      "192.168.2.0/24 via 10.0.1.2 cost 30 inter",
+    ]);
+    expect(learned("R")).toEqual([
+      "10.0.0.0/24 via 10.0.2.2 cost 20 inter",
+      "10.0.1.0/24 via 10.0.2.2 cost 20 inter",
+      "192.168.1.0/24 via 10.0.2.2 cost 30 inter",
+    ]);
+    // The border router itself reaches both by intra-area routes, as before.
+    expect(learned("M")).toEqual([
+      "192.168.1.0/24 via 10.0.1.1 cost 20 intra",
+      "192.168.2.0/24 via 10.0.2.3 cost 20 intra",
+    ]);
+  });
+
+  it("the border router's summaries carry each area's networks into the other two, and never an area's own back into it", () => {
+    hub();
+    expect(summariesFrom("M")).toEqual([
+      "area 0: 10.0.1.0/24 cost 10", "area 0: 10.0.2.0/24 cost 10", "area 0: 192.168.1.0/24 cost 20", "area 0: 192.168.2.0/24 cost 20",
+      "area 1: 10.0.0.0/24 cost 10", "area 1: 10.0.2.0/24 cost 10", "area 1: 192.168.2.0/24 cost 20",
+      "area 2: 10.0.0.0/24 cost 10", "area 2: 10.0.1.0/24 cost 10", "area 2: 192.168.1.0/24 cost 20",
+    ]);
+    expect([summariesFrom("L"), summariesFrom("R")]).toEqual([[], []]);   // neither is a border router
+  });
+
+  it("A and B ping each other", () => {
+    hub();
+    expect(ping("A", "192.168.2.2").success).toBe(true);
+    expect(ping("B", "192.168.1.2").success).toBe(true);
+    expect(out("L", "show ip route")).toContain("O IA>* 192.168.2.0/24 [110/30] via 10.0.1.2, Serial1");
+  });
+
+  it("control: with the far side in area 0 the same routes are there (the reviewer's working variant)", () => {
+    hub(0);
+    expect(learned("L")).toContain("192.168.2.0/24 via 10.0.1.2 cost 30 inter");
+    expect(ping("A", "192.168.2.2").success).toBe(true);
+  });
+
+  it("control: without M's backbone interface there is no border router, and the areas exchange nothing", () => {
+    hub();
+    exec("unlink M S");
+    expect(learned("L")).toEqual([]);
+    expect(summariesFrom("M")).toEqual([]);
+    expect(ping("A", "192.168.2.2").success).toBe(false);
   });
 });
 

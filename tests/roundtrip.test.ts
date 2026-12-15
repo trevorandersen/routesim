@@ -16,7 +16,7 @@ import { state, defaultConfig, vlanRoasConfig, routerMeshConfig, wifiVlanConfig 
 import { runConsoleScript, runConsoleCommand as exec, exportTopologyScript } from "../src/commands";
 import { applyConfigWithoutUndo, buildConfigPayload } from "../src/config";
 import { normaliseConfig } from "../src/normalise";
-import { collapseLan, moveDevice, macsecState } from "../src/devices";
+import { collapseLan, moveDevice, macsecState, routerInterfacesWithNames } from "../src/devices";
 import { USER_ADDABLE_TYPES, isContainer } from "../src/device-registry";
 import { SCENARIOS } from "../src/scenarios";
 import { registerNoopCallbacks, resetState } from "./helpers";
@@ -318,6 +318,52 @@ describe("export → replay: the awkward corners", () => {
     const firstPower = lines.findIndex(l => l.startsWith("power "));
     expect(lastCli).toBeGreaterThan(-1);
     expect(firstPower).toBeGreaterThan(lastCli);
+  });
+
+  // Review D18. A sub-interface on a CABLED port with no address yet — created
+  // in the shell (`interface Ethernet1.10`, `encapsulation dot1q 10`) and left
+  // for later — was written to the script only if it had an address, a NAT role
+  // or an OSPF cost. With none, it vanished: the replay ran clean and the row
+  // was gone. (The same row on an uncabled port was already written.)
+  it("a cabled sub-interface survives the script whatever it has set: nothing, a cost only, or an address", () => {
+    expect(runConsoleScript(`
+      add router R1 at 0 0
+      add switch SW at 200 0
+      link R1 SW
+      cli R1 enable
+      cli R1 configure terminal
+      cli R1 interface Ethernet1.10
+      cli R1 encapsulation dot1q 10
+      cli R1 exit
+      cli R1 interface Ethernet1.20
+      cli R1 encapsulation dot1q 20
+      cli R1 ip ospf cost 7
+      cli R1 exit
+      cli R1 interface Ethernet1.30
+      cli R1 encapsulation dot1q 30
+      cli R1 ip address 192.168.30.1/24
+      cli R1 ip nat inside
+      cli R1 exit
+      cli R1 interface Ethernet1.40
+      cli R1 encapsulation dot1q 40
+      cli R1 ip nat outside
+      cli R1 end
+    `).filter(r => !r.ok)).toEqual([]);
+    const rows = () => routerInterfacesWithNames(dev("R1"), true).map(i =>
+      `${i.name} tag=${i.config.vlanTag ?? "-"} ip=${i.config.ipv4Address || "-"} nat=${i.config.natRole || "-"} cost=${i.config.ospfCost ?? "-"} cabled=${!!i.peer}`).sort();
+    const before = rows();
+    expect(before).toEqual([
+      "Ethernet1.10 tag=10 ip=- nat=- cost=- cabled=true",
+      "Ethernet1.20 tag=20 ip=- nat=- cost=7 cabled=true",
+      "Ethernet1.30 tag=30 ip=192.168.30.1 nat=inside cost=- cabled=true",
+      "Ethernet1.40 tag=40 ip=- nat=outside cost=- cabled=true",
+    ]);
+    const { rejected, diffs, script } = roundTrip();
+    expect(rejected).toEqual([]);
+    expect(diffs).toEqual([]);
+    expect(rows()).toEqual(before);
+    expect(script).toContain("cli R1 interface Ethernet1.10\ncli R1 encapsulation dot1q 10\ncli R1 exit");
+    expect(exportTopologyScript()).toBe(script);                       // a fixed point
   });
 
   it("sub-interfaces parked on an unplugged port replay: addressed, with a NAT role, and empty", () => {

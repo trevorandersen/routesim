@@ -23928,13 +23928,15 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
         }
         const live = state.devices.find((x) => x.id === d.id);
         const named = live ? routerInterfacesWithNames(live) : [];
-        for (const i of c.interfaces || []) {
-          if (!i.peerId) continue;
+        const entryOf = (i) => named.find((n) => n.peerId === i.peerId && (n.config?.vlanTag ?? null) === (i.vlanTag ?? null));
+        const cabled = (c.interfaces || []).filter((i) => i.peerId).map((i) => ({ i, entry: entryOf(i) })).sort((a, b) => (a.entry?.name ?? "").localeCompare(b.entry?.name ?? "", void 0, { numeric: true }));
+        for (const { i, entry } of cabled) {
           const nat = i.natRole === "inside" || i.natRole === "outside";
-          if (!nat && !i.ospfCost) continue;
-          const entry = named.find((n) => n.peerId === i.peerId && (n.config?.vlanTag ?? null) === (i.vlanTag ?? null));
+          const bare = i.vlanTag != null && !i.ipv4Address;
+          if (!nat && !i.ospfCost && !bare) continue;
           if (!entry) continue;
           cfg.push(`interface ${entry.name}`);
+          if (bare) cfg.push(`encapsulation dot1q ${i.vlanTag}`);
           if (nat) cfg.push(`ip nat ${i.natRole}`);
           if (i.ospfCost) cfg.push(`ip ospf cost ${i.ospfCost}`);
           cfg.push("exit");

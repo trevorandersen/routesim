@@ -6,7 +6,7 @@
  * reused by the panel (`console.ts`), the `window.routesim` API (`app.ts`), and
  * tests. See docs/scripting.md for the command reference.
  */
-import type { Device, DeviceType, SerialisedLink } from "./types";
+import type { Device, DeviceType, SerialisedLink, RouterInterface } from "./types";
 import { state, undo, redo, undoBlockReason, sync, pushUndo, pushUndoSnapshot, networkSnapshot, THEMES, linksChanged } from "./state";
 import { USER_ADDABLE_TYPES, isHost, isDot1xSupplicant, defaultPortCount, isContainer } from "./device-registry";
 import { dom } from "./dom";
@@ -1666,13 +1666,25 @@ export function exportTopologyScript(): string {
       }
       const live = state.devices.find(x => x.id === d.id);
       const named = live ? routerInterfacesWithNames(live) : [];
-      for (const i of (c.interfaces || [])) {
-        if (!i.peerId) continue;   // an unplugged port's entry — written by name, below
+      // In port order, then by tag — not in the order the rows happen to be
+      // stored, which a replay changes (the addressed ones are created first, by
+      // the `interface … ip` lines above): the export is a fixed point.
+      const entryOf = (i: RouterInterface) => named.find((n) => n.peerId === i.peerId && (n.config?.vlanTag ?? null) === (i.vlanTag ?? null));
+      const cabled = ((c.interfaces || []) as RouterInterface[]).filter(i => i.peerId).map(i => ({ i, entry: entryOf(i) }))
+        .sort((a, b) => (a.entry?.name ?? "").localeCompare(b.entry?.name ?? "", undefined, { numeric: true }));
+      for (const { i, entry } of cabled) {
         const nat = i.natRole === "inside" || i.natRole === "outside";
-        if (!nat && !i.ospfCost) continue;
-        const entry = named.find((n) => n.peerId === i.peerId && (n.config?.vlanTag ?? null) === (i.vlanTag ?? null));
+        // A sub-interface with no address has no `interface … ip … vlan` line
+        // above to create it, so it is created here by naming it — also when
+        // nothing else is set on it. It used to be written only for a NAT role
+        // or a cost: an empty one (made in the shell, to be addressed later)
+        // vanished from the script, and the replay ran clean without it
+        // (review D18). The parked-port path below has always written its own.
+        const bare = i.vlanTag != null && !i.ipv4Address;
+        if (!nat && !i.ospfCost && !bare) continue;
         if (!entry) continue;
         cfg.push(`interface ${entry.name}`);
+        if (bare) cfg.push(`encapsulation dot1q ${i.vlanTag}`);
         if (nat) cfg.push(`ip nat ${i.natRole}`);
         if (i.ospfCost) cfg.push(`ip ospf cost ${i.ospfCost}`);
         cfg.push("exit");

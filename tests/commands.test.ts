@@ -873,3 +873,57 @@ describe("`run dhcp` that assigns a lease is one undo point (R98)", () => {
     expect(state.undoStack.length).toBe(depth);
   });
 });
+
+describe("save / load — a named save is a snapshot, not a view of the live network (D01)", () => {
+  beforeEach(reset);
+  const router = () => state.devices.find(d => d.name === "R")!;
+  const ripRouter = () => {
+    for (const line of ["add router R", "cli R enable", "cli R configure terminal", "cli R router rip", "cli R network 10.0.0.0/24"]) expect(exec(line).ok).toBe(true);
+  };
+
+  it("an edit made after the save does not reach into it", () => {
+    ripRouter();
+    exec("save before");
+    exec("cli R network 192.168.1.0/24");
+    exec("cli R passive-interface Ethernet1");
+    exec("save after");
+    expect(exec("load before").ok).toBe(true);
+    expect(router().config.rip!.networks).toEqual(["10.0.0.0/24"]);
+    expect(router().config.rip!.passiveInterfaces).toEqual([]);
+    expect(exec("load after").ok).toBe(true);
+    expect(router().config.rip!.networks).toEqual(["10.0.0.0/24", "192.168.1.0/24"]);
+  });
+
+  it("an edit made after a load does not reach back into the save it came from", () => {
+    ripRouter();
+    exec("save before");
+    exec("load before");
+    for (const line of ["cli R enable", "cli R configure terminal", "cli R router rip", "cli R network 172.16.0.0/16"]) exec(line);
+    expect(router().config.rip!.networks).toEqual(["10.0.0.0/24", "172.16.0.0/16"]);
+    exec("load before");
+    expect(router().config.rip!.networks).toEqual(["10.0.0.0/24"]);
+  });
+
+  it("a router's filter policy and rules are saved as they stood", () => {
+    for (const line of ["add router R", "cli R enable", "cli R iptables -P FORWARD DROP", "cli R iptables -A FORWARD -p tcp --dport 80 -j ACCEPT", "save strict",
+      "cli R iptables -P FORWARD ACCEPT", "cli R iptables -F FORWARD", "load strict"]) expect(exec(line).ok).toBe(true);
+    expect(router().config.policy).toEqual({ forward: "drop" });
+    expect(router().config.rules!.length).toBe(1);
+  });
+
+  it("static routes and a second save of the same name", () => {
+    exec("add router R");
+    exec("add switch S");
+    exec("link R S");
+    exec("interface R S ip 10.0.0.1/24");
+    exec("route R 192.168.5.0/24 10.0.0.2");
+    exec("save net");
+    exec("route R 192.168.6.0/24 10.0.0.2");
+    exec("load net");
+    expect(router().config.staticRoutes!.length).toBe(1);
+    exec("route R 192.168.7.0/24 10.0.0.2");
+    exec("save net");
+    exec("load net");
+    expect(router().config.staticRoutes!.length).toBe(2);
+  });
+});

@@ -31,7 +31,7 @@ import {
   setSwitchPortVlan, setSwitchPortMode, setSwitchTrunkNative, modifySwitchTrunkAllowed, setSwitchMirror, setSwitchStp, addIdsRule,
   runTerminalCommand, ensureSession, setListeningPorts, stpPriorityError, addStaticRoute,
 } from "./terminal";
-import { buildConfigPayload, applyConfig, loadTopology } from "./config";
+import { buildConfigPayload, applyConfig, parseConfig, loadTopology } from "./config";
 import { normaliseConfig, ensureConfig } from "./normalise";
 import { setTool, setTheme, setLearnerLevel } from "./ui";
 import { LEVELS, isNetworkLevel, describeLevel } from "./levels";
@@ -1073,7 +1073,10 @@ function cmdTopology(args: string[]): CommandResult {
 function cmdSave(args: string[]): CommandResult {
   const name = args[0];
   if (!name) return err(`save: missing name.`);
-  state.configStore.configs[name] = buildConfigPayload();
+  // Kept as text: the payload shares its nested lists (RIP networks, filter
+  // rules, policy…) with the live devices, so storing the object itself let
+  // every later edit rewrite the save (review D01). Text is a snapshot.
+  state.configStore.configs[name] = JSON.stringify(buildConfigPayload());
   return ok(`Saved current topology as "${name}".`);
 }
 
@@ -1081,7 +1084,7 @@ function cmdLoad(args: string[]): CommandResult {
   const name = args[0];
   const stored = state.configStore.configs[name];
   if (!stored) return err(`No saved config named "${name}".`);
-  applyConfig(normaliseConfig(stored));
+  applyConfig(parseConfig(stored));   // parsed afresh each time, so an edit after the load cannot reach the save either
   return ok(`Loaded "${name}".`);
 }
 

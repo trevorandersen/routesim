@@ -21,6 +21,10 @@ import { setTool } from "./ui";
 import { syncPortSelectionModal } from "./port-picker";
 import { defaultConfig, vlanRoasConfig, routerMeshConfig, wifiVlanConfig } from "./state";
 
+// NOT a snapshot: the payload shares nested lists and objects with the live
+// devices (a router's RIP networks, rules, policy…). Every caller serialises it
+// at once (file, share link, autosave, named save); anything that keeps it
+// must keep the text, or a later edit rewrites what it kept (review D01).
 export function buildConfigPayload(): SerialisedTopology {
   return {
     version: 1,

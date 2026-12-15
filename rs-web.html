@@ -22963,14 +22963,14 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   function cmdSave(args) {
     const name = args[0];
     if (!name) return err(`save: missing name.`);
-    state.configStore.configs[name] = buildConfigPayload();
+    state.configStore.configs[name] = JSON.stringify(buildConfigPayload());
     return ok(`Saved current topology as "${name}".`);
   }
   function cmdLoad(args) {
     const name = args[0];
     const stored = state.configStore.configs[name];
     if (!stored) return err(`No saved config named "${name}".`);
-    applyConfig(normaliseConfig(stored));
+    applyConfig(parseConfig(stored));
     return ok(`Loaded "${name}".`);
   }
   function cmdUndo() {

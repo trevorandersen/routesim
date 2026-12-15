@@ -609,7 +609,7 @@ export interface SerialisedTopology {
 
 export interface ConfigStore {
   version: number;
-  configs: Record<string, SerialisedTopology>;
+  configs: Record<string, string>;   // name → the saved network as JSON text (a snapshot; never a live object — D01)
 }
 
 // --- Frame-level simulation types ---

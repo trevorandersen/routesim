@@ -7375,6 +7375,13 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       (device) => isHost(device.type) && (String(device.config?.ipv4Address || "").toLowerCase() === target || device.name.toLowerCase() === target)
     );
   }
+  function resolveTarget(source, targetText) {
+    const trimmed = String(targetText || "").trim();
+    if (isValidIpv4(trimmed)) return { via: "address", ip: trimmed };
+    const device = state.options?.instantDns !== false ? findPingTarget(trimmed) : void 0;
+    if (device) return device.config?.ipv4Address ? { via: "instant", ip: device.config.ipv4Address, device } : { via: "unaddressed", device };
+    return source.config?.dnsServerIp ? { via: "dns" } : { via: "none" };
+  }
   function hostnameToIp(name) {
     const n = String(name || "").trim().toLowerCase();
     const d = state.devices.find((dev) => isHost(dev.type) && dev.name.toLowerCase() === n);
@@ -7393,19 +7400,11 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const srcIp = source.config.ipv4Address;
     const srcMac = source.config.macAddress;
     const target = findPingTarget(targetText);
-    const instant = state.options?.instantDns !== false;
-    const trimmed = targetText.trim();
-    let dstIp;
-    if (isValidIpv4(trimmed)) {
-      dstIp = trimmed;
-    } else if (instant && target) {
-      if (!target.config?.ipv4Address) return `${target.name}: eth0 has no IPv4 address.`;
-      dstIp = target.config.ipv4Address;
-    } else if (source.config?.dnsServerIp) {
-      return buildResolveEvents(source, trimmed, "ping", null);
-    } else {
-      return `ping: cannot resolve ${targetText}`;
-    }
+    const how = resolveTarget(source, targetText);
+    if (how.via === "unaddressed") return `${how.device.name}: eth0 has no IPv4 address.`;
+    if (how.via === "dns") return buildResolveEvents(source, targetText.trim(), "ping", null);
+    if (how.via === "none") return `ping: cannot resolve ${targetText}`;
+    const dstIp = how.ip;
     if (dstIp === srcIp || target && target.id === source.id) {
       return { events: [], pendingArp: {}, loopback: srcIp };
     }
@@ -7467,20 +7466,11 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const srcIp = source.config.ipv4Address;
     const srcMac = source.config.macAddress;
     const srcPort = simRandomInt(3e4, 5e4);
-    const target = findPingTarget(targetText);
-    const instant = state.options?.instantDns !== false;
-    const trimmed = targetText.trim();
-    let dstIp;
-    if (isValidIpv4(trimmed)) {
-      dstIp = trimmed;
-    } else if (instant && target) {
-      if (!target.config?.ipv4Address) return `${target.name}: eth0 has no IPv4 address.`;
-      dstIp = target.config.ipv4Address;
-    } else if (source.config?.dnsServerIp) {
-      return buildResolveEvents(source, trimmed, "tcp", port);
-    } else {
-      return `nc: cannot resolve ${targetText}`;
-    }
+    const how = resolveTarget(source, targetText);
+    if (how.via === "unaddressed") return `${how.device.name}: eth0 has no IPv4 address.`;
+    if (how.via === "dns") return buildResolveEvents(source, targetText.trim(), "tcp", port);
+    if (how.via === "none") return `nc: cannot resolve ${targetText}`;
+    const dstIp = how.ip;
     const pendingArp = {};
     const firstHop = findFirstHop(source);
     if ("blocked" in firstHop) return `nc: Network is unreachable (${firstHop.blocked})`;
@@ -9740,7 +9730,10 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     if (origin) return origin;
     if (flow.refusal && /(?:unreachable|could be reached) \((?!no link\)|no default gateway\)|gateway not on source subnet\))[^)]+\)/.test(flow.refusal)) return null;
     if (flow.kind === "dhcp") return dhcpCause(flow.from);
-    let targetIp = flow.target;
+    let targetIp = flow.target.trim();
+    const how = flow.kind === "dns" ? null : resolveTarget(flow.from, targetIp);
+    if (how?.via === "unaddressed") return `${how.device.name} has no IP address.`;
+    if (how?.via === "instant") targetIp = how.ip;
     if (!isValidIpv4(targetIp)) {
       const named = state.devices.find((d) => d.name.toLowerCase() === targetIp.toLowerCase());
       if (named && !flow.from.config?.dnsServerIp && !named.config?.ipv4Address) return `${named.name} has no IP address.`;
@@ -12441,10 +12434,9 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   }
   function runTraceroute(source, targetText, maxHops = 30) {
     const purpose = `a traceroute from ${source.name}`;
-    const instant = state.options?.instantDns !== false;
-    const target = instant ? findPingTarget(targetText) : null;
-    let targetIp = target ? target.config?.ipv4Address || targetText : targetText.trim();
-    if (!target && !isValidIpv4(targetIp)) {
+    const how = resolveTarget(source, targetText);
+    let targetIp = "ip" in how ? how.ip : targetText.trim();
+    if (how.via === "dns" || how.via === "none") {
       const lookup = buildResolveEvents(source, targetIp, null, null);
       if (typeof lookup === "string") return `traceroute: unknown host ${targetIp}`;
       const res = runSimulationHeadless(lookup, source.id, targetIp, "dns", null, purpose);
@@ -16132,7 +16124,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     if (!isValidIpv4(spoofIp)) return `arpspoof: no valid IP to impersonate (set a gateway, or "arp-spoof <ip>").`;
     const firstHop = findFirstHop(attacker);
     if ("blocked" in firstHop) return `arpspoof: network is unreachable (${firstHop.blocked})`;
-    const resolveTarget = (text) => {
+    const resolveTarget2 = (text) => {
       const dev = findPingTarget(text);
       const ip = dev?.config?.ipv4Address || (isValidIpv4(text) ? text : "");
       if (!isValidIpv4(ip)) return `arpspoof: "${text}" is not a host or IP on this network`;
@@ -16143,11 +16135,11 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     if (!opts.victim) {
       return { events: [emit(createArpReply(cfg.macAddress, spoofIp, BROADCAST_MAC, spoofIp))], pendingArp: {} };
     }
-    const victim = resolveTarget(opts.victim);
+    const victim = resolveTarget2(opts.victim);
     if (typeof victim === "string") return victim;
     const events = [emit(createArpReply(cfg.macAddress, spoofIp, victim.mac, victim.ip))];
     if (opts.reverse) {
-      const gw = resolveTarget(spoofIp);
+      const gw = resolveTarget2(spoofIp);
       if (typeof gw === "string") return gw;
       events.push(emit(createArpReply(cfg.macAddress, victim.ip, gw.mac, gw.ip)));
     }

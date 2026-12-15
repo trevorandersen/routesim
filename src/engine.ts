@@ -5,7 +5,7 @@ import { getDevice, linkName, linkById, linksFor, linkDataBlockReason, macsecSta
 import { isValidIpv4, normaliseMacAddress } from "./utils";
 import { seedSimRng, seedLossRng, lossRandom } from "./prng";
 import { frameLabel } from "./frame";
-import { buildPingEvents, buildResolveEvents, buildDhcpEvents, findPingTarget } from "./simulation";
+import { buildPingEvents, buildResolveEvents, buildDhcpEvents, resolveTarget } from "./simulation";
 import { processAttacker, buildAttackReport } from "./security/offensive/engine-logic";
 import type { PingSetup } from "./simulation";
 import { routingLookup, runRipConvergence, buildRoutingTable } from "./routing";
@@ -684,10 +684,10 @@ export function runTraceroute(source: Device, targetText: string, maxHops = 30):
   // NAME must resolve through a real DNS query (below), not shortcut to the
   // device's IP — otherwise `ping PC-B` says "cannot resolve" while
   // `traceroute PC-B` quietly succeeds. A bare IP never needs resolving.
-  const instant = state.options?.instantDns !== false;   // default on
-  const target = instant ? findPingTarget(targetText) : null;
-  let targetIp = target ? (target.config?.ipv4Address || targetText) : targetText.trim();
-  if (!target && !isValidIpv4(targetIp)) {
+  // The rule itself is resolveTarget's — one rule for every flow and for the hints.
+  const how = resolveTarget(source, targetText);
+  let targetIp = "ip" in how ? how.ip : targetText.trim();   // an unaddressed device keeps its name: the ping builder refuses it by name
+  if (how.via === "dns" || how.via === "none") {
     // A real hostname: resolve it headlessly via the configured nameserver
     // (real DNS frames), then trace the answer.
     const lookup = buildResolveEvents(source, targetIp, null, null);

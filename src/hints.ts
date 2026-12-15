@@ -21,7 +21,7 @@
 import type { Device, SimLogEntry } from "./types";
 import { state } from "./state";
 import { linksFor, isPhysicalLink, routerInterfacesWithNames } from "./devices";
-import { getVlanForDevice, l2Reachable, hostnameToIp } from "./simulation";
+import { getVlanForDevice, l2Reachable, hostnameToIp, resolveTarget } from "./simulation";
 import { normaliseStaticRoutes } from "./normalise";
 import { isValidIpv4, sameSubnet, prefixOf, networkOf } from "./utils";
 import { isHost } from "./device-registry";
@@ -244,7 +244,15 @@ export function likelyCause(flow: FailedFlow): string | null {
   if (flow.refusal && /(?:unreachable|could be reached) \((?!no link\)|no default gateway\)|gateway not on source subnet\))[^)]+\)/.test(flow.refusal)) return null;
   if (flow.kind === "dhcp") return dhcpCause(flow.from);
 
-  let targetIp = flow.target;
+  // Start from the destination the run actually used. A flow resolves its
+  // target by resolveTarget's rule; so does its explanation — a name that
+  // Instant DNS turned straight into an address is diagnosed as that address,
+  // exactly as if it had been typed (review D15). A lookup (`dns`) is always a
+  // real query, whatever the option says.
+  let targetIp = flow.target.trim();
+  const how = flow.kind === "dns" ? null : resolveTarget(flow.from, targetIp);
+  if (how?.via === "unaddressed") return `${how.device.name} has no IP address.`;
+  if (how?.via === "instant") targetIp = how.ip;
   if (!isValidIpv4(targetIp)) {
     const named = state.devices.find(d => d.name.toLowerCase() === targetIp.toLowerCase());
     if (named && !flow.from.config?.dnsServerIp && !named.config?.ipv4Address) return `${named.name} has no IP address.`;

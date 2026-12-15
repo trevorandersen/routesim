@@ -151,6 +151,29 @@ export function findPingTarget(value: string): Device | undefined {
   );
 }
 
+// How a target a learner typed becomes an address — ONE rule, asked by every
+// builder and by the hint code (hints.ts), so the explanation of a failure
+// starts from the destination the run actually used. An address is itself. With
+// Instant DNS on, a host's NAME is its address, with no query. Anything else
+// needs a real lookup through the source's nameserver ("dns") — or cannot be
+// resolved at all ("none"). The hint code used to assume a lookup for every
+// name: a ping by name that died at a router with no route was blamed on a
+// nameserver the host never needed (review D15).
+export type TargetResolution =
+  | { via: "address"; ip: string }
+  | { via: "instant"; ip: string; device: Device }
+  | { via: "unaddressed"; device: Device }      // named instantly, but it has no address
+  | { via: "dns" }
+  | { via: "none" };
+
+export function resolveTarget(source: Device, targetText: string): TargetResolution {
+  const trimmed = String(targetText || "").trim();
+  if (isValidIpv4(trimmed)) return { via: "address", ip: trimmed };
+  const device = state.options?.instantDns !== false ? findPingTarget(trimmed) : undefined;   // default on
+  if (device) return device.config?.ipv4Address ? { via: "instant", ip: device.config.ipv4Address, device } : { via: "unaddressed", device };
+  return source.config?.dnsServerIp ? { via: "dns" } : { via: "none" };
+}
+
 // The DNS auto-zone: a device's hostname → its IPv4, so any DNS server resolves
 // device names without a manually-added A-record. Hosts/servers only (they own a
 // single IP). Used by the server's query handler (engine.ts) and the resolver.
@@ -195,23 +218,15 @@ export function buildPingEvents(source: Device, targetText: string, options: { t
   // case we still emit a real ARP request and let it time out, rather than
   // "magically" reporting the host as unreachable before any frame is sent.
   const target = findPingTarget(targetText);
-  const instant = state.options?.instantDns !== false;   // default on
-  const trimmed = targetText.trim();
-  let dstIp: string;
-  if (isValidIpv4(trimmed)) {
-    dstIp = trimmed;
-  } else if (instant && target) {
-    // Instant DNS: a device name resolves straight to its IP, no query.
-    if (!target.config?.ipv4Address) return `${target.name}: eth0 has no IPv4 address.`;
-    dstIp = target.config.ipv4Address;
-  } else if (source.config?.dnsServerIp) {
-    // A real hostname: resolve via the configured nameserver first (UDP/53), then
-    // ping the answer — the exchange is real frames, and the DNS auto-zone means
-    // a device's own hostname resolves even without a manual A-record.
-    return buildResolveEvents(source, trimmed, "ping", null);
-  } else {
-    return `ping: cannot resolve ${targetText}`;
-  }
+  const how = resolveTarget(source, targetText);
+  // Instant DNS: a device name resolves straight to its IP, no query.
+  if (how.via === "unaddressed") return `${how.device.name}: eth0 has no IPv4 address.`;
+  // A real hostname: resolve via the configured nameserver first (UDP/53), then
+  // ping the answer — the exchange is real frames, and the DNS auto-zone means
+  // a device's own hostname resolves even without a manual A-record.
+  if (how.via === "dns") return buildResolveEvents(source, targetText.trim(), "ping", null);
+  if (how.via === "none") return `ping: cannot resolve ${targetText}`;
+  const dstIp = how.ip;
 
   // Self-ping: the host answers itself, and nothing goes on the wire. A run
   // with no frames, not a string (review D14).
@@ -299,20 +314,11 @@ export function buildConnectEvents(source: Device, targetText: string, port: num
   const srcMac = source.config.macAddress;
   const srcPort = simRandomInt(30000, 50000); // ephemeral (seeded — reproducible when the seed is pinned)
 
-  const target = findPingTarget(targetText);
-  const instant = state.options?.instantDns !== false;   // default on
-  const trimmed = targetText.trim();
-  let dstIp: string;
-  if (isValidIpv4(trimmed)) {
-    dstIp = trimmed;
-  } else if (instant && target) {
-    if (!target.config?.ipv4Address) return `${target.name}: eth0 has no IPv4 address.`;
-    dstIp = target.config.ipv4Address;
-  } else if (source.config?.dnsServerIp) {
-    return buildResolveEvents(source, trimmed, "tcp", port);
-  } else {
-    return `nc: cannot resolve ${targetText}`;
-  }
+  const how = resolveTarget(source, targetText);   // the same rule as ping (and as the hints)
+  if (how.via === "unaddressed") return `${how.device.name}: eth0 has no IPv4 address.`;
+  if (how.via === "dns") return buildResolveEvents(source, targetText.trim(), "tcp", port);
+  if (how.via === "none") return `nc: cannot resolve ${targetText}`;
+  const dstIp = how.ip;
 
   const pendingArp: Record<string, EthernetFrame[]> = {};
   const firstHop = findFirstHop(source);

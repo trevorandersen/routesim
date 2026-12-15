@@ -21,6 +21,16 @@ device has PC-A's default gateway address 192.168.1.254.`).
 target, kind, and either the builder's refusal or the failed headless run's log
 and diagnosis) and tries, in order — the first that fits is the hint:
 
+**It starts from the destination the run actually used** (review D15). A flow
+turns its target into an address by one rule — `resolveTarget` in
+`simulation.ts` — and the probe asks the same function. With Instant DNS on, a
+host's name is its address with no query, so `run ping A B` is diagnosed
+exactly as `run ping A <B's address>` is: the probe used to assume a real
+lookup for every name, and blamed a ping that died at a router with no route
+on a nameserver the host never needed. The name-resolution step below applies
+only when a lookup is really needed (Instant DNS off, a name no host carries,
+or a `dns` flow, which is always a real query).
+
 1. **The origin itself** — powered off, no cable (a laptop: not associated),
    no IP address.
 2. **DHCP** (`dhcp` flows) — is anything on the segment able to lease: a
@@ -84,6 +94,13 @@ wrappers keep the callers honest:
 `hintLine(cause)` is the one place the `Likely cause: …` wording lives.
 
 ## Tests
+
+`tests/instant-name-hints.test.ts` (review D15): the same failure gets the same
+hint by address and by name — no route at a router (ping, TCP, HTTP), a VLAN
+split — with no mention of a nameserver; a named target with no address is
+reported as that; and the nameserver hint is still given when a lookup is
+needed (Instant DNS off; a name no device has). It also pins `resolveTarget`
+case by case.
 
 `tests/hints.test.ts`: each troubleshooting scenario's hint names the fault that
 was planted (and never spells out the fix); the build-it scenarios name what is

@@ -16,7 +16,7 @@ import { createArpRequest, createArpReply, createIcmpEchoRequest, createTcpSegme
 import { simRandomInt, seedSimRng } from "../../prng";
 import { isHost } from "../../device-registry";
 import type { PingSetup } from "../../simulation";
-import { findFirstHop, findPingTarget } from "../../simulation";
+import { findFirstHop, findPingTarget, originRefusal } from "../../simulation";
 
 // A small, recognisable set of common service ports the scan probes.
 const SCAN_PORTS = [21, 22, 23, 25, 53, 80, 110, 143, 443, 445, 3306, 3389, 8080];
@@ -44,6 +44,7 @@ function attackTargetIp(text: string): string | null {
 // SYN-ACK, closed ones RST — the sensor (if a SPAN port mirrors the segment)
 // sees a burst of SYNs. ARP-resolves the next hop first (like nc).
 export function buildScanEvents(attacker: any, targetText: string): PingSetup | string {
+  const off = originRefusal(attacker); if (off) return off;   // a powered-off machine sends nothing (review D16)
   seedSimRng();   // reseed the run's PRNG (the scan's source port draws from it)
   const cfg = attacker.config;
   if (!cfg?.ipv4Address || !cfg?.macAddress) return `${attacker.name}: eth0 has no address.`;
@@ -71,6 +72,7 @@ export function buildScanEvents(attacker: any, targetText: string): PingSetup | 
 // nmap -sn: a ping sweep across the subnet — an ICMP echo to each of the first
 // SWEEP_HOSTS addresses (ARP-resolved). Live hosts reply; the rest time out.
 export function buildSweepEvents(attacker: any, subnetText: string): PingSetup | string {
+  const off = originRefusal(attacker); if (off) return off;   // a powered-off machine sends nothing (review D16)
   const cfg = attacker.config;
   if (!cfg?.ipv4Address || !cfg?.macAddress) return `${attacker.name}: eth0 has no address.`;
   const firstHop = findFirstHop(attacker);
@@ -145,6 +147,7 @@ export function macForIp(ip: string): string | null {
 export function buildArpSpoofEvents(
   attacker: any, spoofText?: string, opts: { victim?: string; reverse?: boolean } = {}
 ): PingSetup | string {
+  const off = originRefusal(attacker); if (off) return off;   // a powered-off machine sends nothing (review D16)
   const cfg = attacker.config;
   if (!cfg?.macAddress) return `${attacker.name}: eth0 has no MAC address.`;
   const spoofIp = String(spoofText || cfg.spoofIp || cfg.gatewayIpv4Address || "").trim();
@@ -188,6 +191,7 @@ export function buildArpSpoofEvents(
 // Merge the enabled attacks (or a specific one) into a single run. The scan/
 // sweep targets come from config.attackTarget (sweep falls back to own subnet).
 export function buildAttackEvents(attacker: any, only?: string): PingSetup | string {
+  const off = originRefusal(attacker); if (off) return off;   // a powered-off machine sends nothing (review D16)
   const kinds: string[] = only ? [only] : (attacker.config?.attacks || ["scan"]);
   const target = attacker.config?.attackTarget || "";
   const events: SimEvent[] = [];

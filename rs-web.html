@@ -7355,7 +7355,12 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const d = state.devices.find((dev) => isHost(dev.type) && dev.name.toLowerCase() === n);
     return d?.config?.ipv4Address || null;
   }
+  function originRefusal(source) {
+    return source.poweredOff ? `${source.name} is powered off \u2014 power it on before it can send anything.` : null;
+  }
   function buildPingEvents(source, targetText, options = {}) {
+    const off = originRefusal(source);
+    if (off) return off;
     seedSimRng();
     const ttl = options.ttl ?? 64;
     if (!source.config?.ipv4Address) return `${source.name}: eth0 has no IPv4 address.`;
@@ -7432,6 +7437,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     };
   }
   function buildConnectEvents(source, targetText, port) {
+    const off = originRefusal(source);
+    if (off) return off;
     seedSimRng();
     if (!source.config?.ipv4Address) return `${source.name}: eth0 has no IPv4 address.`;
     if (!source.config?.macAddress) return `${source.name}: eth0 has no MAC address.`;
@@ -7515,6 +7522,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     return setup;
   }
   function buildResolveEvents(source, name, then = null, port = null) {
+    const off = originRefusal(source);
+    if (off) return off;
     seedSimRng();
     if (!source.config?.ipv4Address) return `${source.name}: eth0 has no IPv4 address.`;
     if (!source.config?.macAddress) return `${source.name}: eth0 has no MAC address.`;
@@ -7554,6 +7563,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     };
   }
   function buildDhcpEvents(source) {
+    const off = originRefusal(source);
+    if (off) return off;
     seedSimRng();
     if (!source.config?.macAddress) return `${source.name}: eth0 has no MAC address.`;
     const firstHop = findFirstHop(source);
@@ -7583,6 +7594,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   }
   function buildAssociationEvents(laptop) {
     if (laptop.type !== "laptop") return `${laptop.name} is not a wireless client.`;
+    const off = originRefusal(laptop);
+    if (off) return off;
     const srcMac = laptop.config?.macAddress;
     if (!srcMac) return `${laptop.name}: the WiFi NIC has no MAC address.`;
     const assoc = associatedAp(laptop);
@@ -12047,7 +12060,22 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       bootRunActive = boot;
     }
     resetRunState(setup, originDeviceId, targetIp, mode, targetPort, headless);
+    holdBackPoweredOffSenders(setup);
     return null;
+  }
+  function holdBackPoweredOffSenders(setup) {
+    const sim = state.simulation;
+    const off = /* @__PURE__ */ new Set();
+    setup.events = setup.events.filter((ev) => {
+      const sender = ev.fromDeviceId && ev.fromDeviceId !== ev.deviceId ? getDevice(ev.fromDeviceId) : void 0;
+      if (!sender?.poweredOff) return true;
+      off.add(sender.id);
+      logStep(sender, "sim-drop", `${sender.name} is powered off \u2014 it sends nothing (${frameLabel(ev.frame)} not sent)`);
+      return false;
+    });
+    for (const key of Object.keys(sim.pendingArp)) {
+      if (off.has(key.slice(0, key.lastIndexOf(":")))) delete sim.pendingArp[key];
+    }
   }
   function resetRunState(setup, originDeviceId, targetIp, mode, targetPort, headless) {
     const sim = state.simulation;
@@ -15987,6 +16015,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     return dev?.config?.ipv4Address || null;
   }
   function buildScanEvents(attacker, targetText) {
+    const off = originRefusal(attacker);
+    if (off) return off;
     seedSimRng();
     const cfg = attacker.config;
     if (!cfg?.ipv4Address || !cfg?.macAddress) return `${attacker.name}: eth0 has no address.`;
@@ -16009,6 +16039,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     };
   }
   function buildSweepEvents(attacker, subnetText) {
+    const off = originRefusal(attacker);
+    if (off) return off;
     const cfg = attacker.config;
     if (!cfg?.ipv4Address || !cfg?.macAddress) return `${attacker.name}: eth0 has no address.`;
     const firstHop = findFirstHop(attacker);
@@ -16059,6 +16091,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     return null;
   }
   function buildArpSpoofEvents(attacker, spoofText, opts = {}) {
+    const off = originRefusal(attacker);
+    if (off) return off;
     const cfg = attacker.config;
     if (!cfg?.macAddress) return `${attacker.name}: eth0 has no MAC address.`;
     const spoofIp = String(spoofText || cfg.spoofIp || cfg.gatewayIpv4Address || "").trim();
@@ -16087,6 +16121,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     return { events, pendingArp: {} };
   }
   function buildAttackEvents(attacker, only) {
+    const off = originRefusal(attacker);
+    if (off) return off;
     const kinds = only ? [only] : attacker.config?.attacks || ["scan"];
     const target = attacker.config?.attackTarget || "";
     const events = [];

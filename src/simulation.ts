@@ -162,7 +162,21 @@ export function hostnameToIp(name: string): string | null {
  * Validates inputs and generates the initial SimEvent(s) for a ping.
  * Returns a string error message if validation fails, or a PingSetup object.
  */
+// A powered-off machine sends nothing — said by every builder of host traffic
+// before anything else is checked or built. The engine drops what ARRIVES at a
+// powered-off device, and findFirstHop refuses a powered-off NEIGHBOUR, but the
+// origin itself was never asked: `run ping A …` from a powered-off A put its
+// ARP request (cold) or its Echo Request (warm) on the wire, the far host
+// learnt A's address and answered, and only the frame coming back was dropped
+// (review D16). The engine holds the same rule as an invariant
+// (holdBackPoweredOffSenders in beginRun), so a builder that forgets this line
+// still sends nothing — this is what gives the learner the plain refusal.
+export function originRefusal(source: Device): string | null {
+  return source.poweredOff ? `${source.name} is powered off — power it on before it can send anything.` : null;
+}
+
 export function buildPingEvents(source: Device, targetText: string, options: { ttl?: number } = {}): PingSetup | string {
+  const off = originRefusal(source); if (off) return off;   // a powered-off machine sends nothing (review D16)
   seedSimRng();   // reseed the run's PRNG (clock by default; pinned via `seed <n>`)
   const ttl = options.ttl ?? 64;
   if (!source.config?.ipv4Address) return `${source.name}: eth0 has no IPv4 address.`;
@@ -269,6 +283,7 @@ export function buildPingEvents(source: Device, targetText: string, options: { t
  * handshake itself (SYN-ACK / ACK / RST) runs in the engine.
  */
 export function buildConnectEvents(source: Device, targetText: string, port: number): PingSetup | string {
+  const off = originRefusal(source); if (off) return off;   // a powered-off machine sends nothing (review D16)
   seedSimRng();   // reseed the run's PRNG (also covers buildHttpEvents, which delegates here)
   if (!source.config?.ipv4Address) return `${source.name}: eth0 has no IPv4 address.`;
   if (!source.config?.macAddress) return `${source.name}: eth0 has no MAC address.`;
@@ -375,6 +390,7 @@ export function buildHttpEvents(source: Device, targetText: string, port = 80, p
  * lookup (nslookup). The engine handles the response (engine.ts).
  */
 export function buildResolveEvents(source: Device, name: string, then: "ping" | "tcp" | "http" | null = null, port: number | null = null): PingSetup | string {
+  const off = originRefusal(source); if (off) return off;   // a powered-off machine sends nothing (review D16)
   seedSimRng();   // reseed the run's PRNG (the DNS transaction id draws from it)
   if (!source.config?.ipv4Address) return `${source.name}: eth0 has no IPv4 address.`;
   if (!source.config?.macAddress) return `${source.name}: eth0 has no MAC address.`;
@@ -421,6 +437,7 @@ export function buildResolveEvents(source: Device, name: string, then: "ping" | 
 }
 
 export function buildDhcpEvents(source: Device): PingSetup | string {
+  const off = originRefusal(source); if (off) return off;   // a powered-off machine sends nothing (review D16)
   seedSimRng();   // reseed the run's PRNG (the DHCP transaction id draws from it)
   if (!source.config?.macAddress) return `${source.name}: eth0 has no MAC address.`;
   const firstHop = findFirstHop(source);
@@ -457,6 +474,7 @@ export function associatedAp(laptop: Device): { ap: Device; linkId: string } | n
 // linked to. The reactive chain in the engine (handleDot11) plays out the rest.
 export function buildAssociationEvents(laptop: Device): PingSetup | string {
   if (laptop.type !== "laptop") return `${laptop.name} is not a wireless client.`;
+  const off = originRefusal(laptop); if (off) return off;   // a powered-off machine sends nothing (review D16)
   const srcMac = laptop.config?.macAddress;
   if (!srcMac) return `${laptop.name}: the WiFi NIC has no MAC address.`;
   const assoc = associatedAp(laptop);

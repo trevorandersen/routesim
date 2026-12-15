@@ -172,7 +172,32 @@ function beginRun(setup: PingSetup, originDeviceId: string, targetIp: string, mo
     bootRunActive = boot;   // latched for the run's lifetime (keeps boot chatter out of the compare archive)
   }
   resetRunState(setup, originDeviceId, targetIp, mode, targetPort, headless);
+  holdBackPoweredOffSenders(setup);
   return null;
+}
+
+// A powered-off device puts nothing on the wire — the sending half of the
+// guard in runNextStep, which drops what ARRIVES at one. The builders of host
+// traffic refuse a powered-off origin with a plain message (originRefusal in
+// simulation.ts); this is the invariant behind them, for every mode and every
+// builder, present or future: a run's opening frames whose sender is powered
+// off are never queued, and what that sender had waiting on an ARP is
+// discarded with them. Each is logged at the sender, so a run that comes to
+// nothing this way says why (review D16: such a frame used to be carried, the
+// far host learnt from it and answered, and only the reply was dropped).
+function holdBackPoweredOffSenders(setup: PingSetup): void {
+  const sim = state.simulation;
+  const off = new Set<string>();
+  setup.events = setup.events.filter(ev => {
+    const sender = ev.fromDeviceId && ev.fromDeviceId !== ev.deviceId ? getDevice(ev.fromDeviceId) : undefined;
+    if (!sender?.poweredOff) return true;
+    off.add(sender.id);
+    logStep(sender, "sim-drop", `${sender.name} is powered off — it sends nothing (${frameLabel(ev.frame)} not sent)`);
+    return false;
+  });
+  for (const key of Object.keys(sim.pendingArp)) {
+    if (off.has(key.slice(0, key.lastIndexOf(":")))) delete sim.pendingArp[key];
+  }
 }
 
 // The one per-run reset of `state.simulation`, shared by both entry points.

@@ -110,6 +110,7 @@ Every source file, grouped by layer. Line counts are approximate and indicate we
 
 | File | Lines | Role | Key exports | Doc |
 |---|---:|---|---|---|
+| `topology.ts` | 130 | Read-only questions about the network, asked of devices and links passed in: the physical graph (real cables only — never a drawn line) and how it projects onto the canvas. Imports nothing at run time, so the whole model sits above it. | `isCable`, `physicalAdjacency`, `reach`, `visibleOwner`, `projectCables` | [topology.md](src/topology.md) |
 | `state.ts` | 630 | The `state` singleton, the `sync()` callback registry, undo and redo, terminal-session helpers, themes, built-in topologies. | `state`, `sync`, `registerCallbacks`, `pushUndo`, `undo`, `redo`, `networkSnapshot` | [state.md](src/state.md) |
 | `normalise.ts` | 600 | Turns untrusted or partial config into a valid shape. Defaults, router MAC generation, memoised port maps. The implicit import schema. | `normaliseConfig`, `ensureConfig`, `defaultDeviceConfig`, `memoPortModes` | [normalise.md](src/normalise.md) |
 | `devices.ts` | 1,270 | Device and link CRUD, hit testing, O(1) lookup indexes, interface naming, port occupancy and the picker's port list, LAN collapse, and its own callback bridge. | `addDevice`, `addLink`, `getDevice`, `linksFor`, `routerInterfacesWithNames`, `registerDeviceCallbacks` | [devices.md](src/devices.md) |

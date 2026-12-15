@@ -1,6 +1,7 @@
 import type { AppState, Device, DockTab, TerminalLine, TerminalSession } from "./types";
 import { shiftToPositive } from "./normalise";
 import { freshNameCounters } from "./device-registry";
+import { physicalAdjacency, reach } from "./topology";
 
 export type SyncCallbacks = {
   render: () => void;
@@ -606,30 +607,18 @@ export function flushLearnedMacs(deviceIds?: readonly string[]): void {
   };
   if (!deviceIds) { state.devices.forEach(flush); return; }
   const byId = new Map(state.devices.map(d => [d.id, d]));
-  // Every link counts, shut or hidden included — over-flushing costs one flood,
-  // under-flushing strands unicast.
-  const adjacent = new Map<string, string[]>();
-  const connect = (a: string, b: string) => {
-    const list = adjacent.get(a);
-    if (list) list.push(b); else adjacent.set(a, [b]);
-  };
-  for (const link of state.links) { connect(link.from, link.to); connect(link.to, link.from); }
-  // A router or the internet cloud ends the broadcast domain (as in l2Reachable):
-  // it is never expanded through, so a change on one side leaves the other alone.
+  // Two rules, kept apart (topology.ts owns the first):
+  //  - what is cabled to what: every REAL cable counts, shut or hidden included
+  //    (under-flushing strands unicast) — and no drawn line does. The lines a
+  //    workstation group or collapsed LAN draws used to be walked too, so an
+  //    edit on one network emptied the table of an unconnected switch that
+  //    merely shared a group with it (review X1). Over-flushing is not free:
+  //    the next frame floods to hosts that should never have seen it.
+  //  - where to stop: a router or the internet cloud ends the broadcast domain
+  //    (as in l2Reachable) — it is reached, never expanded through, so a
+  //    change on one side leaves the other alone.
   const isL3Boundary = (d: Device | undefined) => d?.type === "router" || d?.type === "internet";
-  const seen = new Set(deviceIds);
-  const queue = [...seen];
-  while (queue.length) {
-    const id = queue.pop()!;
-    const device = byId.get(id);
-    flush(device);
-    if (isL3Boundary(device)) continue;
-    for (const next of adjacent.get(id) ?? []) {
-      if (seen.has(next)) continue;
-      seen.add(next);
-      queue.push(next);
-    }
-  }
+  for (const id of reach(deviceIds, physicalAdjacency(state.links), id => !isL3Boundary(byId.get(id)))) flush(byId.get(id));
 }
 
 // The one hook for "the cabling changed": a link was added, removed, shut or

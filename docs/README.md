@@ -20,6 +20,7 @@ It is a single-page app with **no framework and no runtime dependencies** — it
 | Module | Doc | Responsibility |
 |--------|-----|----------------|
 | `src/app.ts` | [app.md](src/app.md) | Entry point — wires callbacks and boots the app |
+| `src/topology.ts` | [topology.md](src/topology.md) | Read-only physical-network queries over data passed in: real cables only, and how they project onto the canvas |
 | `src/state.ts` | [state.md](src/state.md) | The `AppState` singleton, undo stack, callback registry, built-in topologies |
 | `src/types.ts` | [types.md](src/types.md) | Every TypeScript interface |
 | `src/dom.ts` | [dom.md](src/dom.md) | Cached `getElementById` references |

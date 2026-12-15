@@ -113,6 +113,7 @@ fixed enums may be interpolated raw.
 | File | Purpose |
 |------|---------|
 | `types.ts` | Every interface; `DeviceConfig` is the permissive all-optional superset. See `docs/src/types.md`. |
+| `topology.ts` | Read-only questions about the network, asked of data passed in: the **physical** graph (`physicalAdjacency`, `reach` — real cables only, never a drawn line) and its view (`visibleOwner`, `projectCables`). Imports nothing at run time; the model sits above it. **Any new walk over the cabling starts here**, not at `state.links`. See `docs/src/topology.md`. |
 | `state.ts` | Singleton `state`, undo stack, callback registry, terminal sessions/dock state. See `docs/src/state.md`. |
 | `engine.ts` | Two-phase sim (process/animate), run ownership, link admission (`admitOnLink`), the `PROCESSORS` map, headless runner, traceroute, first-boot autoconf, packet capture, the post-mortem. Re-exports the handlers. See `docs/src/engine.md`. |
 | `handlers/` | The `processAt*` handlers, one file per kind of device: `host.ts` (computer, server), `switch.ts` (switch/AP, hub, IDS), `router.ts` (router, internet cloud), plus `nat.ts`, `firewall.ts`, `dhcp.ts`, `access.ts` (802.11 / 802.1X), `ospf.ts` and `rip.ts` (the animated OSPF and RIP packet exchanges) and `shared.ts` (`logStep`, ARP learning, `OutgoingFrame`). **A handler never imports `engine.ts`** (`tests/architecture.test.ts`). See `docs/src/engine.md`. |

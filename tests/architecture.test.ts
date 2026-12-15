@@ -103,10 +103,18 @@ describe("import graph — the engine is out of the cycles (R106)", () => {
   });
 
   it("the model layer imports neither the engine nor any UI", () => {
-    for (const file of ["state.ts", "devices.ts", "normalise.ts", "device-registry.ts", "utils.ts", "types.ts"]) {
+    for (const file of ["state.ts", "devices.ts", "normalise.ts", "device-registry.ts", "utils.ts", "types.ts", "topology.ts"]) {
       const reached = [...reach(file)];
       expect(reached.filter(f => f === "engine.ts" || PRESENTATION.includes(f) || isTerminal(f)), file).toEqual([]);
     }
+  });
+
+  // topology.ts answers questions about network data handed to it. It is the
+  // floor of the model: if it could import state or devices, a caller could no
+  // longer tell which rule (what is cabled / where to stop) it was relying on,
+  // and the model could not use it without a cycle.
+  it("the physical-network queries import nothing at run time", () => {
+    expect([...reach("topology.ts")]).toEqual([]);
   });
 
   it("only the two documented cycles remain: the device shells, and the application layer", () => {

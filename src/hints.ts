@@ -86,6 +86,18 @@ function dhcpCause(from: Device): string | null {
     return `${routers[0].name}'s interface on ${from.name}'s segment has no address, so it cannot lease any.`;
   }
   if (!servers.length && !routers.length) return `No DHCP server is on ${from.name}'s segment.`;
+  // A router leases on the interface a Discover arrives on. If every addressed
+  // interface toward this host is a sub-interface for some other VLAN, the
+  // host's frames never belong to one (review D04).
+  if (!servers.length) {
+    const vlan = getVlanForDevice(from.id);
+    const facing = routers.flatMap(r => routerInterfacesWithNames(r, true)
+      .filter(i => i.config.ipv4Address && i.peer && l2Reachable(from.id, i.peer.id, null)).map(i => ({ router: r, tag: i.config.vlanTag ?? null })));
+    if (facing.length && facing.every(f => f.tag != null && f.tag !== vlan)) {
+      const tags = [...new Set(facing.map(f => f.tag))].sort((a, b) => a! - b!);
+      return `${from.name} is in VLAN ${vlan}, but ${facing[0].router.name} leases addresses only on its sub-interface${tags.length === 1 ? "" : "s"} for VLAN ${tags.join(", ")}.`;
+    }
+  }
   return null;
 }
 
@@ -211,7 +223,8 @@ function addressingCause(flow: FailedFlow, targetIp: string): string | null {
   if (!target) return `No device has the address ${targetIp}.`;
   if (target.device.poweredOff) return `${target.device.name} is powered off.`;
   if (!target.cabled) return target.ifaceName ? `${targetIp} is ${target.device.name}'s ${target.ifaceName}, which has no cable.` : `${target.device.name} is not cabled to anything.`;
-  if (onLink(from, targetIp)) return vlanCause(from, target, target.device.name);
+  // A router is reached at one of its addresses, so name the address ("10.0.0.1 is R's sub-interface…").
+  if (onLink(from, targetIp)) return vlanCause(from, target, target.device.type === "router" ? targetIp : target.device.name);
   // Off-subnet: the request may well arrive — can the reply get back?
   if (isHost(target.device.type) && from.config?.ipv4Address && !onLink(target.device, from.config.ipv4Address)) {
     return gatewayCause(target.device, from.name, true);

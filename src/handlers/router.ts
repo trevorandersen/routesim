@@ -13,7 +13,7 @@ import { sameSubnet, prefixOf, normaliseMacAddress, deriveMac, internetGatewayIp
 import { createArpRequest, createArpReply, createIcmpEchoReply, createIcmpTimeExceeded, icmpOriginalOf, createDhcpOffer, createDhcpAck, BROADCAST_MAC, frameLabel } from "../frame";
 import { recordArpPoison } from "../security/offensive/engine-logic";
 import { routingLookup, buildRoutingTable } from "../routing";
-import { logStep, isGroupMac, learnRouterArp, ifaceName } from "./shared";
+import { logStep, noteArpDrop, isGroupMac, learnRouterArp, ifaceName } from "./shared";
 import type { OutgoingFrame } from "./shared";
 import { firewallUsesConntrack, connectionState, trackConnection, rejectResponse, evaluateFirewall } from "./firewall";
 import { natTranslateOutbound, natRestoreInbound, dnatInbound, dnatReturn } from "./nat";
@@ -174,16 +174,29 @@ export function processAtRouter(device: Device, frame: EthernetFrame, fromDevice
   let ingressIface = null;
   if (fromDeviceId) {
     const peerIfaces = ifaces.filter((iface) => iface.peerId === fromDeviceId);
-    if (peerIfaces.length > 1) {
-      // Sub-interfaces: match by vlanTag. Two interfaces on the same segment
-      // (two cables to one hub or switch) share a tag, so prefer the one the
-      // frame is addressed to — the L2 admission below checks that MAC.
-      const sameTag = peerIfaces.filter((iface) =>
-        frame.vlanTag != null ? iface.vlanTag === frame.vlanTag : iface.vlanTag == null
-      );
-      ingressIface = sameTag.find((iface) => normaliseMacAddress(iface.macAddress || "") === frame.dstMac) ?? sameTag[0] ?? null;
-    } else {
-      ingressIface = peerIfaces[0] || null;
+    // The frame belongs to the entry that carries its tag — the port's own
+    // (untagged) entry for an untagged frame, a sub-interface for a tagged
+    // one. Always: the check used to run only when the port had more than one
+    // entry, so a port with a single sub-interface answered untagged hosts and
+    // learned from frames of any VLAN (review D04). Two interfaces on the same
+    // segment (two cables to one hub or switch) share a tag, so prefer the one
+    // the frame is addressed to — the L2 admission below checks that MAC.
+    const tag = frame.vlanTag ?? null;
+    const sameTag = peerIfaces.filter((iface) => (iface.vlanTag ?? null) === tag);
+    ingressIface = sameTag.find((iface) => normaliseMacAddress(iface.macAddress || "") === frame.dstMac) ?? sameTag[0] ?? null;
+    if (!ingressIface && peerIfaces.length) {
+      // Nothing is processed and nothing is learned: say which VLANs the port does answer for.
+      const port = ifaceName(device, peerIfaces[0]).split(".")[0];
+      const tags = peerIfaces.map((iface) => iface.vlanTag).filter((t): t is number => t != null).sort((a, b) => a - b);
+      const subs = tags.length === 1 ? `the sub-interface for VLAN ${tags[0]}` : `the sub-interfaces for VLAN ${tags.join(", ")}`;
+      const reason = tag == null
+        ? `it arrived untagged on ${port}, which has only ${subs} (an untagged frame belongs to the port's own address)`
+        : `it is tagged VLAN ${tag} and ${port} has no sub-interface for that VLAN (it has ${tags.length ? `VLAN ${tags.join(", ")}` : "none"})`;
+      logStep(device, "sim-drop", `Dropped ${frameLabel(frame)} — ${reason}`);
+      noteArpDrop(frame, device, tag == null
+        ? `${device.name}'s ${port} answers only for VLAN ${tags.join(", ")} and the frame arrived untagged`
+        : `${device.name}'s ${port} has no sub-interface for VLAN ${tag}`);
+      return outgoing;
     }
   }
 

@@ -95,3 +95,5 @@ device terminal end with the hint (and a working ping with none); a refusal that
 reports a symptom is explained while one that is already the cause, or names
 its own (a shut cable), is left alone; and the console's `run`, `traceroute` and
 refusals carry it.
+
+**Sub-interface mismatches (review D04).** A router answers a frame only on the interface that carries its tag, so two hints name that case: reaching a router's own address on-link reads `A is in VLAN 1, but 10.0.0.1 is R's sub-interface for VLAN 10.` (the address, not the router's name, is what sits on the sub-interface), and a DHCP run nobody answered reads `A is in VLAN 1, but R leases addresses only on its sub-interface for VLAN 10.` when every addressed router interface toward the host is a sub-interface for some other VLAN.

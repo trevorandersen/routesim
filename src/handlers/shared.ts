@@ -10,7 +10,7 @@ import { state } from "../state";
 import { getDevice, routerInterfacesWithNames } from "../devices";
 import { normaliseArpTable } from "../normalise";
 import { sameSubnet, prefixOf, isValidIpv4 } from "../utils";
-import { createArpRequest } from "../frame";
+import { createArpRequest, frameLabel } from "../frame";
 
 export interface OutgoingFrame {
   frame: EthernetFrame;
@@ -171,6 +171,31 @@ export function learnRouterArp(iface: RouterInterface, ip: string, mac: string):
   } else {
     iface.arpTable.push({ ipv4Address: ip, macAddress: mac });
   }
+}
+
+// Files why an ARP frame was dropped under the address it was resolving (a
+// request's target, a reply's sender), so the post-mortem of an unanswered ARP
+// can quote the real cause. Non-ARP frames are not recorded; this runs only on
+// the drop paths, never on a delivered frame. Called by the engine (a gate, a
+// shut cable, power, loss) and by a handler that refuses a frame at its port.
+export function noteArpDrop(frame: EthernetFrame, headedTo: Device | undefined, reason: string): void {
+  const arp = frame.payload;
+  if (arp.type !== "arp") return;
+  const ip = arp.operation === "request" ? arp.targetIp : arp.senderIp;
+  (state.simulation.arpDrops[ip] ||= []).push({ reason, atOwner: !!headedTo && ownsIp(headedTo, ip) });
+}
+
+// An ordinary host NIC is not a VLAN interface: it takes untagged frames only.
+// A tagged one reaches a host when it sits on a trunk port, or is cabled to a
+// router port that has only sub-interfaces — it is dropped here, with the
+// reason, before anything is answered or learned from it (review D04: hosts
+// used to answer tagged frames and tag their replies to match). True when the
+// frame was dropped.
+export function hostNicDropsTagged(device: Device, frame: EthernetFrame): boolean {
+  if (frame.vlanTag == null) return false;
+  logStep(device, "sim-drop", `Dropped ${frameLabel(frame)} — it is tagged VLAN ${frame.vlanTag}, and ${device.name}'s network card is not a VLAN interface (a host belongs on an access port, which removes the tag)`);
+  noteArpDrop(frame, device, `it reached ${device.name} still tagged VLAN ${frame.vlanTag}, and a host's network card takes untagged frames only`);
+  return true;
 }
 
 export function logStep(device: Device, kind: string, summary: string): void {

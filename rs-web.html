@@ -9423,6 +9423,14 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       return `${routers[0].name}'s interface on ${from.name}'s segment has no address, so it cannot lease any.`;
     }
     if (!servers.length && !routers.length) return `No DHCP server is on ${from.name}'s segment.`;
+    if (!servers.length) {
+      const vlan = getVlanForDevice(from.id);
+      const facing = routers.flatMap((r) => routerInterfacesWithNames(r, true).filter((i) => i.config.ipv4Address && i.peer && l2Reachable(from.id, i.peer.id, null)).map((i) => ({ router: r, tag: i.config.vlanTag ?? null })));
+      if (facing.length && facing.every((f) => f.tag != null && f.tag !== vlan)) {
+        const tags = [...new Set(facing.map((f) => f.tag))].sort((a, b) => a - b);
+        return `${from.name} is in VLAN ${vlan}, but ${facing[0].router.name} leases addresses only on its sub-interface${tags.length === 1 ? "" : "s"} for VLAN ${tags.join(", ")}.`;
+      }
+    }
     return null;
   }
   function resolutionCause(flow) {
@@ -9524,7 +9532,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     if (!target) return `No device has the address ${targetIp}.`;
     if (target.device.poweredOff) return `${target.device.name} is powered off.`;
     if (!target.cabled) return target.ifaceName ? `${targetIp} is ${target.device.name}'s ${target.ifaceName}, which has no cable.` : `${target.device.name} is not cabled to anything.`;
-    if (onLink(from, targetIp)) return vlanCause(from, target, target.device.name);
+    if (onLink(from, targetIp)) return vlanCause(from, target, target.device.type === "router" ? targetIp : target.device.name);
     if (isHost(target.device.type) && from.config?.ipv4Address && !onLink(target.device, from.config.ipv4Address)) {
       return gatewayCause(target.device, from.name, true);
     }
@@ -9656,6 +9664,18 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     } else {
       iface.arpTable.push({ ipv4Address: ip, macAddress: mac });
     }
+  }
+  function noteArpDrop(frame, headedTo, reason) {
+    const arp = frame.payload;
+    if (arp.type !== "arp") return;
+    const ip = arp.operation === "request" ? arp.targetIp : arp.senderIp;
+    (state.simulation.arpDrops[ip] ||= []).push({ reason, atOwner: !!headedTo && ownsIp(headedTo, ip) });
+  }
+  function hostNicDropsTagged(device, frame) {
+    if (frame.vlanTag == null) return false;
+    logStep(device, "sim-drop", `Dropped ${frameLabel(frame)} \u2014 it is tagged VLAN ${frame.vlanTag}, and ${device.name}'s network card is not a VLAN interface (a host belongs on an access port, which removes the tag)`);
+    noteArpDrop(frame, device, `it reached ${device.name} still tagged VLAN ${frame.vlanTag}, and a host's network card takes untagged frames only`);
+    return true;
   }
   function logStep(device, kind, summary) {
     const sim = state.simulation;
@@ -10080,6 +10100,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     if (device.poweredOff) return outgoing;
     const config = device.config;
     if (!config) return outgoing;
+    if (hostNicDropsTagged(device, frame)) return outgoing;
     if (frame.payload.type === "dot11") return handleDot11(device, frame, fromDeviceId);
     if (frame.payload.type === "dot1x") return handleDot1x(device, frame, fromDeviceId);
     frame = { ...frame, srcMac: normaliseMacAddress(frame.srcMac), dstMac: normaliseMacAddress(frame.dstMac) };
@@ -10312,6 +10333,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   }
   function processAtServer(device, frame, fromDeviceId) {
     const config = device.config;
+    if (!device.poweredOff && config && hostNicDropsTagged(device, frame)) return [];
     if (!device.poweredOff && config && frame.payload.type === "ipv4") {
       const ipv4 = frame.payload;
       const running = config.dnsmasqRunning !== false;
@@ -11488,13 +11510,17 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     let ingressIface = null;
     if (fromDeviceId) {
       const peerIfaces = ifaces.filter((iface) => iface.peerId === fromDeviceId);
-      if (peerIfaces.length > 1) {
-        const sameTag = peerIfaces.filter(
-          (iface) => frame.vlanTag != null ? iface.vlanTag === frame.vlanTag : iface.vlanTag == null
-        );
-        ingressIface = sameTag.find((iface) => normaliseMacAddress(iface.macAddress || "") === frame.dstMac) ?? sameTag[0] ?? null;
-      } else {
-        ingressIface = peerIfaces[0] || null;
+      const tag = frame.vlanTag ?? null;
+      const sameTag = peerIfaces.filter((iface) => (iface.vlanTag ?? null) === tag);
+      ingressIface = sameTag.find((iface) => normaliseMacAddress(iface.macAddress || "") === frame.dstMac) ?? sameTag[0] ?? null;
+      if (!ingressIface && peerIfaces.length) {
+        const port = ifaceName(device, peerIfaces[0]).split(".")[0];
+        const tags = peerIfaces.map((iface) => iface.vlanTag).filter((t) => t != null).sort((a, b) => a - b);
+        const subs = tags.length === 1 ? `the sub-interface for VLAN ${tags[0]}` : `the sub-interfaces for VLAN ${tags.join(", ")}`;
+        const reason = tag == null ? `it arrived untagged on ${port}, which has only ${subs} (an untagged frame belongs to the port's own address)` : `it is tagged VLAN ${tag} and ${port} has no sub-interface for that VLAN (it has ${tags.length ? `VLAN ${tags.join(", ")}` : "none"})`;
+        logStep(device, "sim-drop", `Dropped ${frameLabel(frame)} \u2014 ${reason}`);
+        noteArpDrop(frame, device, tag == null ? `${device.name}'s ${port} answers only for VLAN ${tags.join(", ")} and the frame arrived untagged` : `${device.name}'s ${port} has no sub-interface for VLAN ${tag}`);
+        return outgoing;
       }
     }
     if (!ingressIface) {
@@ -12452,12 +12478,6 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     kali: (device, frame, fromDeviceId) => processAttacker(device, frame, fromDeviceId, attackCtx)
     // a Kali PC tallies its own hand-run attacks
   };
-  function noteArpDrop(frame, headedTo, reason) {
-    const arp = frame.payload;
-    if (arp.type !== "arp") return;
-    const ip = arp.operation === "request" ? arp.targetIp : arp.senderIp;
-    (state.simulation.arpDrops[ip] ||= []).push({ reason, atOwner: !!headedTo && ownsIp(headedTo, ip) });
-  }
   function isControlFrame(frame) {
     const t = frame.payload.type;
     if (t === "dot11" || t === "bpdu") return true;

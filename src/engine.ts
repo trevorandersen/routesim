@@ -16,7 +16,7 @@ import type { CaptureEntry } from "./types";
 import { originReason } from "./explain";
 import { runHint, hintLine } from "./hints";
 import type { FailedFlow } from "./hints";
-import { logStep, resetIfaceNames, linkPeer, ownsIp } from "./handlers/shared";
+import { logStep, resetIfaceNames, linkPeer, ownsIp, noteArpDrop } from "./handlers/shared";
 import type { OutgoingFrame } from "./handlers/shared";
 import { processAtFirewall } from "./handlers/firewall";
 import { generateApipaAddress, assignApipa } from "./handlers/dhcp";
@@ -1049,17 +1049,6 @@ const PROCESSORS: Partial<Record<DeviceType, (device: Device, frame: EthernetFra
   attacker: (device, frame, fromDeviceId) => processAttacker(device, frame, fromDeviceId, attackCtx),
   kali: (device, frame, fromDeviceId) => processAttacker(device, frame, fromDeviceId, attackCtx),  // a Kali PC tallies its own hand-run attacks
 };
-
-// Files why an ARP frame was dropped under the address it was resolving (a
-// request's target, a reply's sender), so the post-mortem of an unanswered ARP
-// can quote the real cause. Non-ARP frames are not recorded; this runs only on
-// the drop paths, never on a delivered frame.
-function noteArpDrop(frame: EthernetFrame, headedTo: Device | undefined, reason: string): void {
-  const arp = frame.payload;
-  if (arp.type !== "arp") return;
-  const ip = arp.operation === "request" ? arp.targetIp : arp.senderIp;
-  (state.simulation.arpDrops[ip] ||= []).push({ reason, atOwner: !!headedTo && ownsIp(headedTo, ip) });
-}
 
 // Link-layer control frames bypass the data gate (they key the auth/STP state
 // the gate reads). 802.1X EAPOL/EAP between supplicant and authenticator is such

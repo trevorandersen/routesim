@@ -351,6 +351,6 @@ This section is the record of what has been fixed; the findings above are left a
 | D20 | Clear leaves the previous network's packet explanation accessible | Open | |
 | D21 | The share encoder creates links its decoder refuses | Open | |
 | X1 | Grouping two PCs on unconnected switches makes an edit on one flush the other's learned MAC table | Fixed | `3a6ef0c` |
-| X2 | One group link runs the spanning tree and the panel sync once per workstation, showing partial states | Open | |
+| X2 | One group link runs the spanning tree and the panel sync once per workstation, showing partial states | Fixed | `6df6f4d` |
 | X3 | A switch-only command (`vlan`) is accepted on a PC | Open | |
 | X4 | An edit that changes nothing takes an undo point and empties the redo stack | Open | |

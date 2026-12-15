@@ -9,7 +9,7 @@ import type { EthernetFrame, SimLogEntry, RouterInterface, Device, Link, DeviceC
 import { state } from "../state";
 import { getDevice, routerInterfacesWithNames } from "../devices";
 import { normaliseArpTable } from "../normalise";
-import { sameSubnet, prefixOf, isValidIpv4 } from "../utils";
+import { sameSubnet, prefixOf, isValidIpv4, isValidMac, normaliseMacAddress } from "../utils";
 import { createArpRequest, frameLabel } from "../frame";
 
 export interface OutgoingFrame {
@@ -195,6 +195,38 @@ export function hostNicDropsTagged(device: Device, frame: EthernetFrame): boolea
   if (frame.vlanTag == null) return false;
   logStep(device, "sim-drop", `Dropped ${frameLabel(frame)} — it is tagged VLAN ${frame.vlanTag}, and ${device.name}'s network card is not a VLAN interface (a host belongs on an access port, which removes the tag)`);
   noteArpDrop(frame, device, `it reached ${device.name} still tagged VLAN ${frame.vlanTag}, and a host's network card takes untagged frames only`);
+  return true;
+}
+
+// A network card takes a frame addressed to its own address, to broadcast, or
+// to a group address — and no other. Unicast for another address reaches a
+// host when a switch floods it (it has not learnt that address), when a hub
+// repeats it, or when the SENDER holds an out-of-date ARP entry: the frame
+// then carries this host's IP inside an Ethernet address no card on the wire
+// has. It is dropped here, before anything is answered or learnt from it.
+//
+// A host used to decide by the IP destination alone, so a neighbour with a
+// stale entry — after `mac B …`, or loaded from a file — still got its ping
+// answered, the trace showing delivery to the old address (review D08).
+// Routers already check at ingress (processAtRouter).
+//
+// The drop is SAID only when the packet inside was for this host's IP: that is
+// the case with a lesson in it (whose ARP entry is wrong). A frame merely
+// flooded past a bystander was ignored silently before and still is. 802.11
+// and 802.1X frames have their own addressing and are not judged here. True
+// when the frame was dropped.
+export function hostNicDropsForeign(device: Device, frame: EthernetFrame): boolean {
+  const payload = frame.payload;
+  if (payload.type !== "ipv4" && payload.type !== "arp") return false;
+  const own = normaliseMacAddress(device.config?.macAddress || "");
+  const dst = normaliseMacAddress(frame.dstMac);
+  if (!isValidMac(own) || dst === own || isGroupMac(dst)) return false;
+  const ip = device.config?.ipv4Address;
+  const forOurIp = !!ip && (payload.type === "ipv4" ? payload.dstIp === ip : payload.targetIp === ip);
+  if (forOurIp) {
+    logStep(device, "sim-drop", `Dropped ${frameLabel(frame)} — it is addressed to ${dst}, not to this network card (${own}). The packet inside is for ${ip}, so the sender's ARP entry for ${ip} is out of date (clear it on the sender: ip neigh flush all)`);
+    noteArpDrop(frame, device, `it reached ${device.name} addressed to ${dst}, and ${device.name}'s network card is ${own}`);
+  }
   return true;
 }
 

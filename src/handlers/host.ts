@@ -13,7 +13,7 @@ import { createArpRequest, createArpReply, createIcmpEchoRequest, createIcmpEcho
 import { hostnameToIp } from "../simulation";
 import { forwardIntercepted, recordArpPoison } from "../security/offensive/engine-logic";
 import type { AttackContext } from "../security/offensive/engine-logic";
-import { logStep, hostNicDropsTagged, learnArp, learnOnLinkArp, hostReplyPath, emitHostReply, hostHasReturnRoute } from "./shared";
+import { logStep, hostNicDropsTagged, hostNicDropsForeign, learnArp, learnOnLinkArp, hostReplyPath, emitHostReply, hostHasReturnRoute } from "./shared";
 import type { OutgoingFrame } from "./shared";
 import { allocateServerDhcpIp } from "./dhcp";
 import { handleDot11, handleDot1x } from "./access";
@@ -31,6 +31,7 @@ export function processAtComputer(device: Device, frame: EthernetFrame, fromDevi
   const config = device.config;
   if (!config) return outgoing;
   if (hostNicDropsTagged(device, frame)) return outgoing;
+  if (hostNicDropsForeign(device, frame)) return outgoing;   // unicast for another card (review D08)
   // A laptop drives the client side of the 802.11 association handshake.
   if (frame.payload.type === "dot11") return handleDot11(device, frame, fromDeviceId);
   // A host is the 802.1X supplicant (and a server may also be the RADIUS back end).
@@ -323,7 +324,7 @@ function buildFollowOnFrames(device: Device, config: DeviceConfig, dstIp: string
 // ICMP, TCP, its own client flows — falls through to the host handler.
 export function processAtServer(device: Device, frame: EthernetFrame, fromDeviceId: string | null): OutgoingFrame[] {
   const config = device.config;
-  if (!device.poweredOff && config && hostNicDropsTagged(device, frame)) return [];   // its services sit behind the same card
+  if (!device.poweredOff && config && (hostNicDropsTagged(device, frame) || hostNicDropsForeign(device, frame))) return [];   // its services sit behind the same card
   if (!device.poweredOff && config && frame.payload.type === "ipv4") {
     const ipv4 = frame.payload as Ipv4Payload;
     const running = config.dnsmasqRunning !== false;

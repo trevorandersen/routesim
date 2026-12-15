@@ -5734,6 +5734,20 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       for (const iface of device.config.interfaces ?? []) if (iface.arpTable?.length) iface.arpTable = iface.arpTable.filter(keep);
     }
   }
+  function setMacAddress(device, mac) {
+    ensureConfig(device);
+    const old = normaliseMacAddress(device.config.macAddress || "");
+    const next = normaliseMacAddress(mac);
+    if (old === next) return false;
+    device.config.macAddress = next;
+    if (!old) return true;
+    forgetArpEntries(/* @__PURE__ */ new Set([old]), device.id);
+    for (const bridge of state.devices) {
+      const table = bridge.config?.macTable;
+      if (Array.isArray(table) && table.length) bridge.config.macTable = table.filter((e) => e.type === "STATIC" || normaliseMacAddress(e.macAddress) !== old);
+    }
+    return true;
+  }
   function clearNetwork() {
     _stopSimulation?.();
     const endedScenarioId = state.activeScenarioId;
@@ -9813,6 +9827,20 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     noteArpDrop(frame, device, `it reached ${device.name} still tagged VLAN ${frame.vlanTag}, and a host's network card takes untagged frames only`);
     return true;
   }
+  function hostNicDropsForeign(device, frame) {
+    const payload = frame.payload;
+    if (payload.type !== "ipv4" && payload.type !== "arp") return false;
+    const own = normaliseMacAddress(device.config?.macAddress || "");
+    const dst = normaliseMacAddress(frame.dstMac);
+    if (!isValidMac(own) || dst === own || isGroupMac(dst)) return false;
+    const ip = device.config?.ipv4Address;
+    const forOurIp = !!ip && (payload.type === "ipv4" ? payload.dstIp === ip : payload.targetIp === ip);
+    if (forOurIp) {
+      logStep(device, "sim-drop", `Dropped ${frameLabel(frame)} \u2014 it is addressed to ${dst}, not to this network card (${own}). The packet inside is for ${ip}, so the sender's ARP entry for ${ip} is out of date (clear it on the sender: ip neigh flush all)`);
+      noteArpDrop(frame, device, `it reached ${device.name} addressed to ${dst}, and ${device.name}'s network card is ${own}`);
+    }
+    return true;
+  }
   function logStep(device, kind, summary) {
     const sim = state.simulation;
     const entry = {
@@ -10245,6 +10273,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const config = device.config;
     if (!config) return outgoing;
     if (hostNicDropsTagged(device, frame)) return outgoing;
+    if (hostNicDropsForeign(device, frame)) return outgoing;
     if (frame.payload.type === "dot11") return handleDot11(device, frame, fromDeviceId);
     if (frame.payload.type === "dot1x") return handleDot1x(device, frame, fromDeviceId);
     frame = { ...frame, srcMac: normaliseMacAddress(frame.srcMac), dstMac: normaliseMacAddress(frame.dstMac) };
@@ -10477,7 +10506,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   }
   function processAtServer(device, frame, fromDeviceId) {
     const config = device.config;
-    if (!device.poweredOff && config && hostNicDropsTagged(device, frame)) return [];
+    if (!device.poweredOff && config && (hostNicDropsTagged(device, frame) || hostNicDropsForeign(device, frame))) return [];
     if (!device.poweredOff && config && frame.payload.type === "ipv4") {
       const ipv4 = frame.payload;
       const running = config.dnsmasqRunning !== false;
@@ -12776,7 +12805,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         const owner = state.devices.find((d) => macsOwnedBy(d).includes(mac));
         const whose = owner ? `which belongs to ${owner.name}${owner.type === "router" ? "'s interface" : ""} with no cable now` : "which no device on the network owns";
         const remedy = device.type === "router" ? "the simulator never ages ARP entries out, so flush the router's cache with `ip neigh flush all` (privileged mode) and retry" : "the simulator never ages ARP entries out, so flush the cache with `ip neigh flush all` and retry";
-        found.push({ device, reason: `Stale ARP entry: ${entry.ipv4Address} (${role}) is cached at ${entry.macAddress}, ${whose} \u2014 a router takes up only frames sent to its own interface MAC, so frames sent there are ignored; ${remedy}` });
+        found.push({ device, reason: `Stale ARP entry: ${entry.ipv4Address} (${role}) is cached at ${entry.macAddress}, ${whose} \u2014 a network card takes up only frames sent to its own address, so frames sent there are ignored; ${remedy}` });
       }
     };
     for (const d of state.devices) {
@@ -13130,8 +13159,7 @@ ${body}
     const normalised = normaliseMacAddress(mac);
     if (!isValidMac(normalised)) return `Invalid MAC address: ${mac}`;
     pushUndo();
-    ensureConfig(device);
-    device.config.macAddress = normalised;
+    setMacAddress(device, normalised);
     sync().syncPanel();
     sync().render();
     return `eth0 link-layer address set to ${normalised}.`;
@@ -22601,8 +22629,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     const mac = normaliseMacAddress(args[1] || "");
     if (!isValidMac(mac)) return err(`Invalid MAC address: ${args[1]}`);
     pushUndo();
-    ensureConfig(device);
-    device.config.macAddress = mac;
+    setMacAddress(device, mac);
     if (device.type === "switch") sync().recomputeStp();
     sync().syncPanel();
     sync().render();

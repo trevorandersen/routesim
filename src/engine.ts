@@ -1198,9 +1198,10 @@ function explainUnansweredArp(device: Device, ip: string, frames: EthernetFrame[
 // next hop toward either end, that maps the
 // address to a MAC nothing presents on a cable any more — a changed NIC
 // address, a router interface whose cable was moved (re-cabling the port gives
-// it a new MAC), or a cache imported from another topology. A router takes up
-// only frames sent to its own interface MAC, so a routed flow addressed there
-// dies with no ARP left to explain it. Reported only on a failed run.
+// it a new MAC), or a cache imported from another topology. A network card —
+// a router interface, and a host's (review D08: hostNicDropsForeign) — takes up
+// only frames sent to its own address, so a flow addressed there dies with no
+// ARP left to explain it. Reported only on a failed run.
 function staleArpEntries(origin: Device | undefined): { device: Device; reason: string }[] {
   if (!origin) return [];
   const sim = state.simulation;
@@ -1228,7 +1229,7 @@ function staleArpEntries(origin: Device | undefined): { device: Device; reason: 
       const remedy = device.type === "router"
         ? "the simulator never ages ARP entries out, so flush the router's cache with `ip neigh flush all` (privileged mode) and retry"
         : "the simulator never ages ARP entries out, so flush the cache with `ip neigh flush all` and retry";
-      found.push({ device, reason: `Stale ARP entry: ${entry.ipv4Address} (${role}) is cached at ${entry.macAddress}, ${whose} — a router takes up only frames sent to its own interface MAC, so frames sent there are ignored; ${remedy}` });
+      found.push({ device, reason: `Stale ARP entry: ${entry.ipv4Address} (${role}) is cached at ${entry.macAddress}, ${whose} — a network card takes up only frames sent to its own address, so frames sent there are ignored; ${remedy}` });
     }
   };
   for (const d of state.devices) {

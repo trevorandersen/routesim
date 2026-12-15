@@ -1038,6 +1038,31 @@ function forgetArpEntries(gone: Set<string>, skipId?: string): void {
   }
 }
 
+// A network card's address changes. The ONE place it does (the console's `mac`,
+// the shell's `ip link set … address`, and through that the inspector field), so
+// what the rest of the network had learnt about the old address goes with it:
+// every ARP entry pointing at it, and every switch's learnt entry for it. As
+// with a deleted device this stands in for ageing — the simulation has no clock
+// — and without it a neighbour kept sending to an address no card holds, which
+// the card now rightly drops (review D08; hostNicDropsForeign), so the host
+// would be unreachable until someone cleared the cache by hand. The device's
+// own cache is left alone: its neighbours have not changed. Model only — the
+// caller owns the undo point and the redraw. True when the address changed.
+export function setMacAddress(device: Device, mac: string): boolean {
+  ensureConfig(device);
+  const old = normaliseMacAddress(device.config.macAddress || "");
+  const next = normaliseMacAddress(mac);
+  if (old === next) return false;
+  device.config.macAddress = next;
+  if (!old) return true;
+  forgetArpEntries(new Set([old]), device.id);
+  for (const bridge of state.devices) {
+    const table = bridge.config?.macTable;
+    if (Array.isArray(table) && table.length) bridge.config.macTable = table.filter(e => e.type === "STATIC" || normaliseMacAddress(e.macAddress) !== old);
+  }
+  return true;
+}
+
 // Returns the id of the scenario that ended with the network, or null — the
 // surface that called it says so (the console's `clear`, the ribbon's Clear).
 export function clearNetwork(): string | null {

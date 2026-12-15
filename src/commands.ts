@@ -12,7 +12,7 @@ import { USER_ADDABLE_TYPES, isHost, isDot1xSupplicant, defaultPortCount, isCont
 import { dom } from "./dom";
 import {
   addDevice, addLink, removeLink, linkBetween, linkTarget, regionRefusal, deleteSelection, clearNetwork, collapseLan, expandLan, gatherGroup, resizeGroup, groupMembers,
-  getDevice, moveDevice, linkName, deviceNameBlockReason, routerInterfacesWithNames, isPhysicalLink, linkedPortsFor, linkPortName, setLinkShutdown, setDevicePower, setSwitchManaged } from "./devices";
+  getDevice, moveDevice, linkName, deviceNameBlockReason, routerInterfacesWithNames, isPhysicalLink, linkedPortsFor, linkPortName, setLinkShutdown, setDevicePower, setSwitchManaged, setMacAddress } from "./devices";
 import {
   startSimulation, stopSimulation, pauseSimulation, resumeSimulation, stepOnce, animatedRunBlockReason, takePreemptionNote,
   runSimulationHeadless, runTraceroute, STORM_DIAGNOSIS, captureEntriesFor, startDhcpFor,
@@ -322,8 +322,7 @@ function cmdMac(args: string[]): CommandResult {
   const mac = normaliseMacAddress(args[1] || "");
   if (!isValidMac(mac)) return err(`Invalid MAC address: ${args[1]}`);
   pushUndo();
-  ensureConfig(device);
-  device.config.macAddress = mac;
+  setMacAddress(device, mac);   // and what the network had learnt about the old one goes (review D08)
   // A switch's MAC is the tie-break in its bridge id: the tree may change.
   if (device.type === "switch") sync().recomputeStp();
   sync().syncPanel();

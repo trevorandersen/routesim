@@ -8,7 +8,7 @@ import { isValidIpv4, isValidMac, normaliseMacAddress, parseIpv4Token, prefixOf,
 import { normaliseArpTable, ensureConfig } from "../normalise";
 import { buildPingEvents, buildDhcpEvents, buildConnectEvents, buildResolveEvents, buildHttpEvents, parseHttpTarget, findPingTarget, hostnameToIp } from "../simulation";
 import { startSimulation, runTraceroute, animatedRunBlockReason, STORM_DIAGNOSIS } from "../engine";
-import { applyHostname } from "../devices";
+import { applyHostname, setMacAddress } from "../devices";
 import { isHost } from "../device-registry";
 import { terminalLine } from "./core";
 import { refusalHint, hintLine } from "../hints";
@@ -129,8 +129,7 @@ export function setHostMac(device: Device, mac: string): string {
   const normalised = normaliseMacAddress(mac);
   if (!isValidMac(normalised)) return `Invalid MAC address: ${mac}`;
   pushUndo();
-  ensureConfig(device);
-  device.config.macAddress = normalised;
+  setMacAddress(device, normalised);   // and what the network had learnt about the old one goes (review D08)
   sync().syncPanel();
   sync().render();
   return `eth0 link-layer address set to ${normalised}.`;

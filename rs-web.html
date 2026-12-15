@@ -5910,6 +5910,31 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   function isPhysicalLink(link) {
     return !link.proxy;
   }
+  function settingRefusal(device, setting) {
+    const what = `${device.name} (${DEVICE_SPECS[device.type]?.label ?? device.type})`;
+    const unmanaged = device.type === "switch" && !device.config?.managed;
+    if (setting === "host-address") {
+      if (isHost(device.type)) return null;
+      return `${what} is not a host \u2014 an IP address, gateway and nameserver are set on a computer, laptop or server.` + (device.type === "router" ? ` A router's addresses belong to its interfaces: interface ${device.name} <neighbour> ip <addr/prefix>.` : "");
+    }
+    if (setting === "mac") {
+      if (isHost(device.type) || device.type === "switch" && !unmanaged) return null;
+      if (unmanaged) return `${device.name} is an unmanaged switch, which has no address of its own \u2014 turn its management plane on first (managed ${device.name} on).`;
+      return `${what} has no MAC address to set \u2014 set one on a host or a managed switch.` + (device.type === "router" ? " A router's interfaces each have their own." : "");
+    }
+    if (setting === "vlan") {
+      if (device.type !== "switch") return `${what} is not a switch \u2014 VLANs and port settings belong to a managed switch.`;
+      return unmanaged ? `${device.name} is an unmanaged switch, which has no VLANs or port settings \u2014 turn its management plane on first (managed ${device.name} on).` : null;
+    }
+    if (device.type === "router") return null;
+    return `${what} is not a router \u2014 "interface" gives a router's interface its address.` + (isHost(device.type) ? ` For a host: ip ${device.name} <addr/prefix>.` : "");
+  }
+  function routerPeerRefusal(router, peer, address = "<addr/prefix>") {
+    if (physicalPeerIds(router.id).includes(peer.id)) return null;
+    const free = routerInterfacesWithNames(router).find((i) => !i.peer && !i.name.includes("."))?.name ?? "Ethernet1";
+    const inside = peer.type === "lan" ? ` ${peer.name} is a collapsed LAN: name the switch inside it that ${router.name} is cabled to, or expand it.` : ` Cable them first (link ${router.name} ${peer.name}) \u2014 or give a free port its address by name in ${router.name}'s shell: cli ${router.name} enable, cli ${router.name} configure terminal, cli ${router.name} interface ${free}, cli ${router.name} ip address ${address}.`;
+    return `${router.name} has no cable to ${peer.name}, so it has no interface facing ${peer.name}.${inside}`;
+  }
   function physicalPeerIds(id) {
     return linksFor(id).filter(isPhysicalLink).map((link) => link.from === id ? link.to : link.from);
   }
@@ -22760,6 +22785,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   function hostMutator(args, fn) {
     const device = resolveDevice(args[0]);
     if (typeof device === "string") return err(device);
+    const no = settingRefusal(device, "host-address");
+    if (no) return err(no);
     const msg = fn(device, args[1]);
     return msg.startsWith("Invalid") ? err(msg) : ok(msg);
   }
@@ -22775,6 +22802,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   function cmdMac(args) {
     const device = resolveDevice(args[0]);
     if (typeof device === "string") return err(device);
+    const no = settingRefusal(device, "mac");
+    if (no) return err(no);
     const mac = normaliseMacAddress(args[1] || "");
     if (!isValidMac(mac)) return err(`Invalid MAC address: ${args[1]}`);
     pushUndo();
@@ -22815,6 +22844,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       vlanTag = Number(args[vlanIdx + 1]);
       if (!(Number.isInteger(vlanTag) && vlanTag >= 1 && vlanTag <= 4094)) return err(`interface: vlan tag must be 1-4094.`);
     }
+    const no = settingRefusal(router, "router-interface") ?? routerPeerRefusal(router, peer, args[ipIdx + 1]);
+    if (no) return err(no);
     const msg = setRouterInterfaceIp(router, peer.id, args[ipIdx + 1], vlanTag);
     if (msg.startsWith("Invalid")) return err(msg);
     return ok(msg || `Set ${router.name} interface to ${peer.name}: ${args[ipIdx + 1]}${vlanTag ? ` (VLAN ${vlanTag})` : ""}.`);
@@ -22830,6 +22861,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   function cmdVlan(args) {
     const sw = resolveDevice(args[0]);
     if (typeof sw === "string") return err(sw);
+    const no = settingRefusal(sw, "vlan");
+    if (no) return err(no);
     const action = (args[1] || "").toLowerCase();
     const id = args[2];
     if (action === "add") return mutatorResult(addSwitchVlan(sw, id, args.slice(3).join(" ")));
@@ -22839,6 +22872,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   function cmdPort(args) {
     const sw = resolveDevice(args[0]);
     if (typeof sw === "string") return err(sw);
+    const no = settingRefusal(sw, "vlan");
+    if (no) return err(no);
     const port = args[1];
     const sub = (args[2] || "").toLowerCase();
     if (sub === "vlan") return mutatorResult(setSwitchPortVlan(sw, port, args[3]));

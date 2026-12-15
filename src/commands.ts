@@ -12,7 +12,7 @@ import { USER_ADDABLE_TYPES, isHost, isDot1xSupplicant, defaultPortCount, isCont
 import { dom } from "./dom";
 import {
   addDevice, addLink, removeLink, linkBetween, linkTarget, regionRefusal, deleteSelection, clearNetwork, collapseLan, expandLan, gatherGroup, resizeGroup, groupMembers,
-  getDevice, moveDevice, linkName, deviceNameBlockReason, routerInterfacesWithNames, isPhysicalLink, linkedPortsFor, linkPortName, setLinkShutdown, setDevicePower, setSwitchManaged, setMacAddress } from "./devices";
+  getDevice, moveDevice, linkName, deviceNameBlockReason, routerInterfacesWithNames, isPhysicalLink, linkedPortsFor, linkPortName, setLinkShutdown, setDevicePower, setSwitchManaged, setMacAddress, settingRefusal, routerPeerRefusal } from "./devices";
 import {
   startSimulation, stopSimulation, pauseSimulation, resumeSimulation, stepOnce, animatedRunBlockReason, takePreemptionNote,
   runSimulationHeadless, runTraceroute, STORM_DIAGNOSIS, captureEntriesFor, startDhcpFor,
@@ -308,6 +308,9 @@ function cmdGroupSize(args: string[]): CommandResult {
 function hostMutator(args: string[], fn: (d: Device, v: string) => string): CommandResult {
   const device = resolveDevice(args[0]);
   if (typeof device === "string") return err(device);
+  // Only a host has these settings: on anything else they were stored, read by
+  // nothing, and dropped by the save (review D17) — settingRefusal, devices.ts.
+  const no = settingRefusal(device, "host-address"); if (no) return err(no);
   const msg = fn(device, args[1]);
   return msg.startsWith("Invalid") ? err(msg) : ok(msg);
 }
@@ -319,6 +322,7 @@ function cmdNameserver(args: string[]): CommandResult { return hostMutator(args,
 function cmdMac(args: string[]): CommandResult {
   const device = resolveDevice(args[0]);
   if (typeof device === "string") return err(device);
+  const no = settingRefusal(device, "mac"); if (no) return err(no);
   const mac = normaliseMacAddress(args[1] || "");
   if (!isValidMac(mac)) return err(`Invalid MAC address: ${args[1]}`);
   pushUndo();
@@ -369,6 +373,11 @@ function cmdInterface(args: string[]): CommandResult {
     vlanTag = Number(args[vlanIdx + 1]);
     if (!(Number.isInteger(vlanTag) && vlanTag >= 1 && vlanTag <= 4094)) return err(`interface: vlan tag must be 1-4094.`);
   }
+  // A router, and one with a cable to that peer — asked before anything is
+  // touched. With no cable, a row keyed on the peer was created in memory and
+  // "set", but no save has a place for it (review D17).
+  const no = settingRefusal(router, "router-interface") ?? routerPeerRefusal(router, peer, args[ipIdx + 1]);
+  if (no) return err(no);
   const msg = setRouterInterfaceIp(router, peer.id, args[ipIdx + 1], vlanTag);
   if (msg.startsWith("Invalid")) return err(msg);
   // setRouterInterfaceIp returns "" on success — synthesise a confirmation so the
@@ -391,6 +400,7 @@ function cmdRoute(args: string[]): CommandResult {
 function cmdVlan(args: string[]): CommandResult {
   const sw = resolveDevice(args[0]);
   if (typeof sw === "string") return err(sw);
+  const no = settingRefusal(sw, "vlan"); if (no) return err(no);   // a managed switch only (review X3)
   const action = (args[1] || "").toLowerCase();
   const id = args[2];
   if (action === "add") return mutatorResult(addSwitchVlan(sw, id, args.slice(3).join(" ")));   // optional name: vlan SW add 10 Sales
@@ -402,6 +412,7 @@ function cmdPort(args: string[]): CommandResult {
   // port <sw> <EthN> vlan <id> | mode <access|trunk> | native <id> | allowed add|remove <id>
   const sw = resolveDevice(args[0]);
   if (typeof sw === "string") return err(sw);
+  const no = settingRefusal(sw, "vlan"); if (no) return err(no);   // a managed switch only (review X3)
   const port = args[1]; const sub = (args[2] || "").toLowerCase();
   if (sub === "vlan") return mutatorResult(setSwitchPortVlan(sw, port, args[3]));
   if (sub === "mode") {

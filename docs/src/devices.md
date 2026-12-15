@@ -80,6 +80,22 @@ A **workstation group** (`type: "group"`, the Computer tool group, shortcut `G`)
 - **`registerDeviceCallbacks({ setTool, setNetworkPanel, openTerminal, stopSimulation, linkUp? })`** — lets `devices.ts` trigger UI/engine work without importing `ui.ts`/`engine.ts`/`terminal/`: `setTool`/`setNetworkPanel` (UI changes after CRUD), `openTerminal` (open a device's CLI), `stopSimulation` (`clearNetwork` tears the run down first). `linkUp` is vestigial — `addLink` fires it, but `app.ts` no longer registers it since first boot moved to Play. Wired in `app.ts`; tests register the pieces they need. See [architecture.md](../architecture.md#6-the-callback-bridges).
 - **`configureDevice(device)`** — selects a device, shows its config, and **reverts to the select tool** (configuring is a one-shot action, not a sticky mode — so the configure tool is single-use and double-clicking from any tool lands back in select). Also fires `openTerminal` — which `app.ts` gates on `canOpenTerminal` (see [terminal.md](terminal.md)), so configuring a CLI device auto-opens its terminal while unmanaged switches/LANs just show their config.
 
+
+## What a device can be told (`settingRefusal`, `routerPeerRefusal`)
+
+A console command names **any** device, so each configuring verb asks whether the device has the setting before it touches anything — and before the undo point. `settingRefusal(device, setting)` returns the reason it does not, in the learner's terms, or `null`:
+
+| Setting | Who has it | Asked by |
+|---|---|---|
+| `host-address` | hosts (`isHost`) | `ip`, `gateway`, `nameserver` |
+| `mac` | hosts and managed switches | `mac` |
+| `vlan` | managed switches | `vlan`, `port` |
+| `router-interface` | routers | `interface` |
+
+`routerPeerRefusal(router, peer, address)` adds the second half for `interface`: the router must have a **physical** cable to the peer (`physicalPeerIds` — a collapsed LAN hides the cable to its switch but the interface is as real as before; the LAN node itself is a drawing and is refused with that explanation). With no cable, the message offers the by-name workflow for a free port, naming the first free port.
+
+Before this, `ip <router> …`, `vlan <pc> add 10` and `interface <router> <uncabled peer> ip …` all answered "done", stored a value nothing reads, and the save dropped it (reviews D17, X3). The invariant — **an edit the console accepts is an edit the save keeps; a refused one changes nothing, including the undo and redo history** — is held by `tests/console-capabilities.test.ts`, which sweeps every configuring verb over every addable device type, so a verb added later is covered too.
+
 ## How it fits
 
 The data layer beneath the UI: `canvas.ts` renders `state.devices`/`state.links`, `ui.ts` calls the CRUD/hit-testing functions on pointer events, and `engine.ts`/`simulation.ts` traverse the topology through `getDevice`/`linksFor`/`linkedPortsFor`. The lookup indexes here are the single biggest steady-state performance lever.

@@ -1327,6 +1327,59 @@ export function isPhysicalLink(link: Link): boolean {
 // excluding the LAN's proxy links. Collapse is presentation; persistence must
 // ask "is this cable real?", not "is it drawn?" — otherwise saving while a LAN
 // is collapsed dropped every router interface facing it.
+// ── What a device can be told ───────────────────────────────────────────────
+//
+// A console command names ANY device, so it has to ask whether the device has
+// the setting before it changes anything — and before the undo point. Without
+// that, `ip <router> …`, `vlan <pc> add 10` and `interface <router> <uncabled
+// peer> ip …` all answered "done", stored a value nothing reads, and the save
+// dropped it: the edit was gone after a reload (review D17, X3). One function,
+// keyed by what is being set, so every verb gives the same answer — and
+// tests/console-capabilities.test.ts sweeps every configuring verb over every
+// device type to hold the rule: an edit the console accepts is an edit the
+// save keeps.
+export type DeviceSetting = "host-address" | "mac" | "vlan" | "router-interface";
+
+/** Why `device` cannot take this setting, in the learner's terms — or null when it can. */
+export function settingRefusal(device: Device, setting: DeviceSetting): string | null {
+  const what = `${device.name} (${DEVICE_SPECS[device.type]?.label ?? device.type})`;
+  const unmanaged = device.type === "switch" && !device.config?.managed;
+  if (setting === "host-address") {
+    if (isHost(device.type)) return null;
+    return `${what} is not a host — an IP address, gateway and nameserver are set on a computer, laptop or server.`
+      + (device.type === "router" ? ` A router's addresses belong to its interfaces: interface ${device.name} <neighbour> ip <addr/prefix>.` : "");
+  }
+  if (setting === "mac") {
+    if (isHost(device.type) || (device.type === "switch" && !unmanaged)) return null;
+    if (unmanaged) return `${device.name} is an unmanaged switch, which has no address of its own — turn its management plane on first (managed ${device.name} on).`;
+    return `${what} has no MAC address to set — set one on a host or a managed switch.`
+      + (device.type === "router" ? " A router's interfaces each have their own." : "");
+  }
+  if (setting === "vlan") {
+    if (device.type !== "switch") return `${what} is not a switch — VLANs and port settings belong to a managed switch.`;
+    return unmanaged ? `${device.name} is an unmanaged switch, which has no VLANs or port settings — turn its management plane on first (managed ${device.name} on).` : null;
+  }
+  if (device.type === "router") return null;
+  return `${what} is not a router — "interface" gives a router's interface its address.`
+    + (isHost(device.type) ? ` For a host: ip ${device.name} <addr/prefix>.` : "");
+}
+
+/**
+ * Why `router` has no interface facing `peer` — or null when a cable joins
+ * them. PHYSICAL membership, not what is drawn: a collapsed LAN hides the real
+ * cable to its switch, and that interface is as real as before (review D17).
+ * With no cable there is no peer to key the row on; a free port takes its
+ * address by NAME, in the router's shell, and that is what the message offers.
+ */
+export function routerPeerRefusal(router: Device, peer: Device, address = "<addr/prefix>"): string | null {
+  if (physicalPeerIds(router.id).includes(peer.id)) return null;
+  const free = routerInterfacesWithNames(router).find(i => !i.peer && !i.name.includes("."))?.name ?? "Ethernet1";
+  const inside = peer.type === "lan"
+    ? ` ${peer.name} is a collapsed LAN: name the switch inside it that ${router.name} is cabled to, or expand it.`
+    : ` Cable them first (link ${router.name} ${peer.name}) — or give a free port its address by name in ${router.name}'s shell: cli ${router.name} enable, cli ${router.name} configure terminal, cli ${router.name} interface ${free}, cli ${router.name} ip address ${address}.`;
+  return `${router.name} has no cable to ${peer.name}, so it has no interface facing ${peer.name}.${inside}`;
+}
+
 export function physicalPeerIds(id: string): string[] {
   return linksFor(id)
     .filter(isPhysicalLink)

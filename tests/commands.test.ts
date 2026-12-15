@@ -211,21 +211,21 @@ describe("commands — input validation", () => {
   beforeEach(reset);
 
   it("vlan reports ok:false on an invalid VLAN id (not a silent success)", () => {
-    exec("add switch SW1 at 0 0");
+    exec("add switch SW1 at 0 0"); exec("managed SW1 on");   // a managed switch: only one takes VLAN settings (review X3)
     const r = exec("vlan SW1 add notanumber");
     expect(r.ok).toBe(false);
     expect(r.output.join("")).toContain("Invalid VLAN ID");
   });
 
   it("port reports ok:false on an unknown interface", () => {
-    exec("add switch SW1 at 0 0");
+    exec("add switch SW1 at 0 0"); exec("managed SW1 on");   // a managed switch: only one takes VLAN settings (review X3)
     const r = exec("port SW1 Ethernet99 vlan 5");
     expect(r.ok).toBe(false);
     expect(r.output.join("")).toContain("Unknown interface");
   });
 
   it("port mode rejects a non-access/trunk value", () => {
-    exec("add switch SW1 at 0 0");
+    exec("add switch SW1 at 0 0"); exec("managed SW1 on");   // a managed switch: only one takes VLAN settings (review X3)
     expect(exec("port SW1 Ethernet1 mode trnuk").ok).toBe(false);
   });
 

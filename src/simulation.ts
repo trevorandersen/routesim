@@ -1,6 +1,6 @@
 import type { SimEvent, EthernetFrame, Device, NamedRouterIface, OspfRunState, RipRunState } from "./types";
 import { state } from "./state";
-import { getDevice, linkedPortsFor, linksFor, linkAuthorizedForData, linkDataBlockReason, linkName, linkPortName, dot1xLinkInfo, isPhysicalLink } from "./devices";
+import { getDevice, linkedPortsFor, linksFor, linkAuthorizedForData, linkDataBlockReason, linkName, linkPortName, dot1xLinkInfo, isPhysicalLink, switchPortCarries } from "./devices";
 import { runStpConvergence, isStpParticipant } from "./stp";
 import { normalisePortVlans, normalisePortModes, normaliseTrunkAllowedVlans, memoPortVlans } from "./normalise";
 import { isValidIpv4, sameSubnet, prefixOf, deriveMac, networkOf, prefixLengthOfCidr, ipv4ToInt, intToIpv4 } from "./utils";
@@ -27,16 +27,10 @@ export interface PingSetup {
 
 // ─── Utilities kept from original simulation ─────────────────────────────────
 
-// Does a managed switch's port carry the VLAN? A trunk carries any allowed
-// VLAN (an empty allowed list = all); an access port carries its assigned one.
-function portCarries(sw: Device, portName: string, vlanId: number): boolean {
-  const mode = normalisePortModes(sw.config?.portModes || {})[portName] || "access";
-  if (mode === "trunk") {
-    const allowed = normaliseTrunkAllowedVlans(sw.config?.trunkAllowedVlans || {})[portName];
-    return !(allowed && allowed.length > 0 && !allowed.includes(vlanId));
-  }
-  return (normalisePortVlans(sw.config?.portVlans || {})[portName] || 1) === vlanId;
-}
+// Does a managed switch's port carry the VLAN? The rule itself is
+// switchPortCarries (devices.ts), shared with the forwarding decision; callers
+// here have already established that the switch is managed.
+const portCarries = switchPortCarries;
 
 // The port of `sw` facing `peerId`, or null if no cable to that peer.
 function portToward(sw: Device, peerId: string): string | null {

@@ -1,7 +1,7 @@
 import type { PortOption, Device, Link, DeviceType, DeviceConfig, NamedRouterIface, RouterInterface, LinkedPort, SwitchPort, MutationResult, LinkResult } from "./types";
 import { state, sync, pushUndo, networkSnapshot, dropTerminalSessions, resetCaptureState, linksChanged, appendSessionLine } from "./state";
 import { dom } from "./dom";
-import { deviceSize, defaultDeviceConfig, ensureConfig, normaliseRouterInterfaces, normalisePortVlans, normalisePortModes } from "./normalise";
+import { deviceSize, defaultDeviceConfig, ensureConfig, normaliseRouterInterfaces, normalisePortVlans, normalisePortModes, normaliseTrunkAllowedVlans } from "./normalise";
 import { clampPortCount, clampApPortCount, clampRouterPortCount, escapeHtml, randomMac, isValidHostname, MAX_PHYSICAL_PORT, deriveMac, normaliseMacAddress, clampFirewallPortCount, defaultBridgeMac, bridgeMacOf, prefixOf } from "./utils";
 import { quoteArg } from "./tokenize";
 import { DEVICE_SPECS, USER_ADDABLE_TYPES, freshNameCounters, hasSingleNic, isHost, isDot1xSupplicant, defaultPortCount, isContainer, GROUP_MAX_SIZE } from "./device-registry";
@@ -912,6 +912,45 @@ export function setDevicePower(device: Device, on: boolean): MutationResult {
   return { ok: true, message: `${device.name} powered ${on ? "on" : "off"}.`, warnings: [] };
 }
 
+// ── Which VLANs a switch port carries, and what was learnt on it ─────────────
+// Does a managed switch's port carry the VLAN? ONE statement of the rule, for
+// the forwarding decision (handlers/switch.ts — flooding and known unicast
+// alike), for the reachability walk (simulation.ts) and for what a port edit
+// invalidates (below). A trunk carries any allowed VLAN (an empty allowed list
+// = all); an access port carries the one it is assigned to (default 1). An
+// unmanaged switch has no VLANs: every port carries everything.
+export function switchPortCarries(sw: Device, portName: string, vlan: number): boolean {
+  const config = sw.config;
+  if (!config?.managed) return true;
+  const mode = normalisePortModes(config.portModes || {})[portName] || "access";
+  if (mode === "trunk") {
+    const allowed = normaliseTrunkAllowedVlans(config.trunkAllowedVlans || {})[portName];
+    return !(allowed && allowed.length > 0 && !allowed.includes(vlan));
+  }
+  return (normalisePortVlans(config.portVlans || {})[portName] || 1) === vlan;
+}
+
+// A port's VLAN membership, mode or trunk settings changed: what the switch had
+// learnt there described the port as it WAS. Forget the learnt entries on
+// `port`, and any learnt entry anywhere whose port no longer carries its VLAN (a
+// removed VLAN, a narrowed trunk). Pass `null` for only that second, exact
+// check; pass nothing to forget every learnt entry (the whole switch changed
+// kind: managed ↔ unmanaged). Real switches flush a port's addresses when
+// its membership changes; here it also stands in for ageing. STATIC entries are
+// configuration and stay. Without this a learnt entry sent known unicast into
+// the port's NEW VLAN (review D09) — the forwarding path now refuses that too,
+// so this is what keeps `show mac address-table` honest. Model only: the
+// caller owns the undo point.
+export function forgetLearntMacs(sw: Device, port?: string | null): void {
+  const table = sw.config?.macTable;
+  if (!Array.isArray(table) || !table.length) return;
+  sw.config.macTable = table.filter(entry => {
+    if (entry.type === "STATIC") return true;
+    if (port === undefined || entry.port === port) return false;
+    return !entry.vlan || switchPortCarries(sw, entry.port, Number(entry.vlan));
+  });
+}
+
 // Turn a switch's management plane on or off (VLANs, STP, port security need
 // it). Only a managed switch runs spanning tree, so the tree is recomputed.
 export function setSwitchManaged(device: Device, managed: boolean): MutationResult {
@@ -920,6 +959,7 @@ export function setSwitchManaged(device: Device, managed: boolean): MutationResu
   pushUndo();
   ensureConfig(device);
   device.config.managed = managed;
+  forgetLearntMacs(device);   // entries learnt with (or without) VLANs describe the other kind of switch
   sync().recomputeStp();
   sync().syncPanel();
   sync().syncTerminal();   // an unmanaged switch has no CLI

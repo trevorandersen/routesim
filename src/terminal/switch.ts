@@ -7,7 +7,7 @@ import type { Device } from "../types";
 import { state, sync, pushUndo } from "../state";
 import { normaliseVlanId } from "../utils";
 import { normaliseMacTable, normaliseVlans, normalisePortVlans, normalisePortModes, normaliseTrunkAllowedVlans, ensureConfig } from "../normalise";
-import { switchInterfacesWithNames, switchIfaceByName, applyHostname } from "../devices";
+import { switchInterfacesWithNames, switchIfaceByName, applyHostname, forgetLearntMacs } from "../devices";
 import { runStpConvergence } from "../stp";
 import { terminalLine } from "./core";
 
@@ -242,6 +242,7 @@ export function removeSwitchVlan(device: Device, vlanId: string): string {
     if (!trunkAllowed[port].length) delete trunkAllowed[port];
   });
   device.config.trunkAllowedVlans = trunkAllowed;
+  forgetLearntMacs(device, null);   // what was learnt in the removed VLAN (review D09)
   sync().syncPanel();
   sync().render();
   return `Removed VLAN ${id}.`;
@@ -265,6 +266,7 @@ export function setSwitchPortVlan(device: Device, portName: string, vlanId: stri
   }
   device.config.vlans = vlans.sort((a, b) => a.id - b.id);
   device.config.portVlans = portVlans;
+  forgetLearntMacs(device, iface.name);   // learnt while the port was in its old VLAN (review D09)
   sync().syncPanel();
   return `Assigned ${iface.name} to VLAN ${id}.`;
 }
@@ -282,6 +284,7 @@ export function setSwitchPortMode(device: Device, portName: string, mode: string
     portModes[iface.name] = mode as any;
   }
   device.config.portModes = portModes;
+  forgetLearntMacs(device, iface.name);   // an access port and a trunk carry different VLANs (review D09)
   sync().syncPanel();
   sync().render();
   return `Set ${iface.name} to ${mode} mode.`;
@@ -302,6 +305,7 @@ export function setSwitchTrunkNative(device: Device, portName: string, vlanId: s
     trunkNativeVlans[iface.name] = id;
   }
   device.config.trunkNativeVlans = trunkNativeVlans;
+  forgetLearntMacs(device, iface.name);   // untagged frames on the trunk now belong to another VLAN (review D09)
   sync().syncPanel();
   return `Set ${iface.name} trunk native VLAN to ${id}.`;
 }
@@ -326,6 +330,9 @@ export function modifySwitchTrunkAllowed(device: Device, portName: string, vlanI
     if (trunkAllowed[iface.name].length === 0) delete trunkAllowed[iface.name];
   }
   device.config.trunkAllowedVlans = trunkAllowed;
+  // Only what the trunk no longer carries: a removal — or the first `add`,
+  // which narrows a trunk that allowed every VLAN to one (review D09).
+  forgetLearntMacs(device, null);
   sync().syncPanel();
   return action === "add" ? `Added VLAN ${id} to ${iface.name} trunk allowed list.` : `Removed VLAN ${id} from ${iface.name} trunk allowed list.`;
 }
@@ -369,6 +376,7 @@ function sonicVlanMemberAdd(device: Device, vlanId: string, portName: string, ta
   device.config.portVlans = portVlans;
   device.config.trunkNativeVlans = trunkNative;
   device.config.trunkAllowedVlans = trunkAllowed;
+  forgetLearntMacs(device, name);   // the port's membership changed (review D09)
   sync().syncPanel();
   sync().render();
   return tagged
@@ -422,6 +430,7 @@ function sonicVlanMemberDel(device: Device, vlanId: string, portName: string): s
   device.config.portVlans = portVlans;
   device.config.trunkNativeVlans = trunkNative;
   device.config.trunkAllowedVlans = trunkAllowed;
+  forgetLearntMacs(device, name);   // the port's membership changed (review D09)
   sync().syncPanel();
   sync().render();
   return changed ? `Removed ${name} from VLAN ${id}.` : `VLAN ${id} is not a member of ${name}.`;

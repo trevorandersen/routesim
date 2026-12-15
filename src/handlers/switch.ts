@@ -6,7 +6,7 @@
  * engine.ts, so the engine stays out of every import cycle. See docs/src/engine.md.
  */
 import type { EthernetFrame, BpduPayload, Device } from "../types";
-import { linkedPortsFor } from "../devices";
+import { linkedPortsFor, switchPortCarries } from "../devices";
 import { normalisePortVlans, normalisePortModes, normaliseTrunkAllowedVlans, normaliseMacTable } from "../normalise";
 import { normaliseMacAddress, deriveMac } from "../utils";
 import { createBpduFrame, BROADCAST_MAC, frameLabel } from "../frame";
@@ -109,7 +109,13 @@ export function processAtSwitch(device: Device, frame: EthernetFrame, fromDevice
   if (ingressPortName && frame.srcMac !== BROADCAST_MAC) {
     config.macTable = normaliseMacTable(config.macTable || []);
     const vlanStr = managed ? String(ingressVlan || 1) : "";
-    const existing = config.macTable.find((e) => e.macAddress === frame.srcMac);
+    // Learning is per VLAN: the table is keyed by (VLAN, address), as a real
+    // bridge's is. One address can legitimately be in two VLANs — a router on
+    // a stick presents its port's address in every VLAN of the trunk — and
+    // keyed by address alone each sighting overwrote the other's VLAN, so
+    // traffic to the router was flooded forever (review D09). An entry with no
+    // VLAN recorded (learnt while unmanaged, or typed without one) is adopted.
+    const existing = config.macTable.find((e) => e.macAddress === frame.srcMac && (!vlanStr || !e.vlan || e.vlan === vlanStr));
     if (existing) {
       existing.port = ingressPortName;
       if (vlanStr) existing.vlan = vlanStr;
@@ -124,17 +130,9 @@ export function processAtSwitch(device: Device, frame: EthernetFrame, fromDevice
     logStep(device, "sim-learn", `MAC learn ${frame.srcMac} → ${ingressPortName}${managed ? ` (VLAN ${ingressVlan})` : ""}`);
   }
 
-  // Helper: can this egress port carry this VLAN?
-  function portCarriesVlan(portName: string, vlan: number): boolean {
-    if (!managed) return true;
-    const mode = portModes[portName] || "access";
-    if (mode === "trunk") {
-      const allowed = trunkAllowedVlans[portName];
-      return !allowed || allowed.length === 0 || allowed.includes(vlan);
-    }
-    // Access port: only carries its assigned VLAN
-    return (portVlans[portName] || 1) === vlan;
-  }
+  // Can this egress port carry this VLAN? The one rule (devices.ts), asked on
+  // EVERY forwarding path below — flooding and known unicast alike.
+  const portCarriesVlan = (portName: string, vlan: number): boolean => switchPortCarries(device, portName, vlan);
 
   // Forwarding decision
   const isBroadcast = frame.dstMac === BROADCAST_MAC;
@@ -163,11 +161,24 @@ export function processAtSwitch(device: Device, frame: EthernetFrame, fromDevice
     // a stale entry must never strand the frame (the old "dest port is ingress"
     // drop) — forget it and treat the destination as unknown.
     const portIdx = entry ? ports.findIndex((_, idx) => `Ethernet${idx + 1}` === entry.port) : -1;
-    if (entry && !ports[portIdx]?.peer) {
+    let usable = !!entry && !!ports[portIdx]?.peer;
+    if (entry && !usable) {
       if (entry.type !== "STATIC") config.macTable = config.macTable.filter(e => e !== entry);
       logStep(device, "sim-learn", `Stale MAC entry ${frame.dstMac} → ${entry.port} — no cable on that port now, so the entry is ${entry.type === "STATIC" ? "ignored" : "forgotten"}`);
     }
-    if (entry && ports[portIdx]?.peer) {
+    // …or names a port that does not carry this frame's VLAN. Flooding has
+    // always asked; a known destination used to go straight to the port its
+    // entry named, so after that port moved to another VLAN the frame crossed
+    // the VLAN boundary — the request was delivered and only the reply failed,
+    // which the ping's verdict hid (review D09). A port edit forgets what was
+    // learnt on it (forgetLearntMacs), so this too is a backstop — for an entry
+    // from a file, or a STATIC one — and it must hold whatever the table says.
+    if (entry && usable && ingressVlan != null && !portCarriesVlan(entry.port, ingressVlan)) {
+      usable = false;
+      if (entry.type !== "STATIC") config.macTable = config.macTable.filter(e => e !== entry);
+      logStep(device, "sim-learn", `Stale MAC entry ${frame.dstMac} → ${entry.port} — that port does not carry VLAN ${ingressVlan} now, so the entry is ${entry.type === "STATIC" ? "ignored" : "forgotten"}`);
+    }
+    if (entry && usable) {
       if (portIdx !== ingressIdx) {
         forwardPorts = [portIdx];
         logStep(device, "sim-forward", `Forward ${frameLabel(frame)} → ${entry.port} (known unicast)`);

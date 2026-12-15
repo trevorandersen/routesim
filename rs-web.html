@@ -5647,12 +5647,32 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     sync().syncTerminal();
     return { ok: true, message: `${device.name} powered ${on ? "on" : "off"}.`, warnings: [] };
   }
+  function switchPortCarries(sw, portName, vlan) {
+    const config = sw.config;
+    if (!config?.managed) return true;
+    const mode = normalisePortModes(config.portModes || {})[portName] || "access";
+    if (mode === "trunk") {
+      const allowed = normaliseTrunkAllowedVlans(config.trunkAllowedVlans || {})[portName];
+      return !(allowed && allowed.length > 0 && !allowed.includes(vlan));
+    }
+    return (normalisePortVlans(config.portVlans || {})[portName] || 1) === vlan;
+  }
+  function forgetLearntMacs(sw, port) {
+    const table = sw.config?.macTable;
+    if (!Array.isArray(table) || !table.length) return;
+    sw.config.macTable = table.filter((entry) => {
+      if (entry.type === "STATIC") return true;
+      if (port === void 0 || entry.port === port) return false;
+      return !entry.vlan || switchPortCarries(sw, entry.port, Number(entry.vlan));
+    });
+  }
   function setSwitchManaged(device, managed) {
     if (device.type !== "switch") return { ok: false, error: `${device.name} is not a switch.`, warnings: [] };
     if (!!device.config?.managed === managed) return { ok: true, message: `${device.name} is already ${managed ? "managed" : "unmanaged"}.`, warnings: [] };
     pushUndo();
     ensureConfig(device);
     device.config.managed = managed;
+    forgetLearntMacs(device);
     sync().recomputeStp();
     sync().syncPanel();
     sync().syncTerminal();
@@ -7246,14 +7266,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   }
 
   // src/simulation.ts
-  function portCarries(sw, portName, vlanId) {
-    const mode = normalisePortModes(sw.config?.portModes || {})[portName] || "access";
-    if (mode === "trunk") {
-      const allowed = normaliseTrunkAllowedVlans(sw.config?.trunkAllowedVlans || {})[portName];
-      return !(allowed && allowed.length > 0 && !allowed.includes(vlanId));
-    }
-    return (normalisePortVlans(sw.config?.portVlans || {})[portName] || 1) === vlanId;
-  }
+  var portCarries = switchPortCarries;
   function portToward(sw, peerId) {
     const idx = linkedPortsFor(sw.id).findIndex((p) => p?.peer?.id === peerId);
     return idx < 0 ? null : `Ethernet${idx + 1}`;
@@ -10659,7 +10672,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     if (ingressPortName && frame.srcMac !== BROADCAST_MAC) {
       config.macTable = normaliseMacTable(config.macTable || []);
       const vlanStr = managed ? String(ingressVlan || 1) : "";
-      const existing = config.macTable.find((e) => e.macAddress === frame.srcMac);
+      const existing = config.macTable.find((e) => e.macAddress === frame.srcMac && (!vlanStr || !e.vlan || e.vlan === vlanStr));
       if (existing) {
         existing.port = ingressPortName;
         if (vlanStr) existing.vlan = vlanStr;
@@ -10673,15 +10686,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       }
       logStep(device, "sim-learn", `MAC learn ${frame.srcMac} \u2192 ${ingressPortName}${managed ? ` (VLAN ${ingressVlan})` : ""}`);
     }
-    function portCarriesVlan(portName, vlan) {
-      if (!managed) return true;
-      const mode = portModes[portName] || "access";
-      if (mode === "trunk") {
-        const allowed = trunkAllowedVlans[portName];
-        return !allowed || allowed.length === 0 || allowed.includes(vlan);
-      }
-      return (portVlans[portName] || 1) === vlan;
-    }
+    const portCarriesVlan = (portName, vlan) => switchPortCarries(device, portName, vlan);
     const isBroadcast = frame.dstMac === BROADCAST_MAC;
     let forwardPorts = [];
     const floodPorts = () => ports.map((_, idx) => idx).filter((idx) => idx !== ingressIdx).filter((idx) => ingressVlan == null || portCarriesVlan(`Ethernet${idx + 1}`, ingressVlan));
@@ -10697,11 +10702,17 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         return true;
       });
       const portIdx = entry ? ports.findIndex((_, idx) => `Ethernet${idx + 1}` === entry.port) : -1;
-      if (entry && !ports[portIdx]?.peer) {
+      let usable = !!entry && !!ports[portIdx]?.peer;
+      if (entry && !usable) {
         if (entry.type !== "STATIC") config.macTable = config.macTable.filter((e) => e !== entry);
         logStep(device, "sim-learn", `Stale MAC entry ${frame.dstMac} \u2192 ${entry.port} \u2014 no cable on that port now, so the entry is ${entry.type === "STATIC" ? "ignored" : "forgotten"}`);
       }
-      if (entry && ports[portIdx]?.peer) {
+      if (entry && usable && ingressVlan != null && !portCarriesVlan(entry.port, ingressVlan)) {
+        usable = false;
+        if (entry.type !== "STATIC") config.macTable = config.macTable.filter((e) => e !== entry);
+        logStep(device, "sim-learn", `Stale MAC entry ${frame.dstMac} \u2192 ${entry.port} \u2014 that port does not carry VLAN ${ingressVlan} now, so the entry is ${entry.type === "STATIC" ? "ignored" : "forgotten"}`);
+      }
+      if (entry && usable) {
         if (portIdx !== ingressIdx) {
           forwardPorts = [portIdx];
           logStep(device, "sim-forward", `Forward ${frameLabel(frame)} \u2192 ${entry.port} (known unicast)`);
@@ -15522,6 +15533,7 @@ No RIP routes.`;
       if (!trunkAllowed[port].length) delete trunkAllowed[port];
     });
     device.config.trunkAllowedVlans = trunkAllowed;
+    forgetLearntMacs(device, null);
     sync().syncPanel();
     sync().render();
     return `Removed VLAN ${id}.`;
@@ -15544,6 +15556,7 @@ No RIP routes.`;
     }
     device.config.vlans = vlans.sort((a, b) => a.id - b.id);
     device.config.portVlans = portVlans;
+    forgetLearntMacs(device, iface.name);
     sync().syncPanel();
     return `Assigned ${iface.name} to VLAN ${id}.`;
   }
@@ -15560,6 +15573,7 @@ No RIP routes.`;
       portModes[iface.name] = mode;
     }
     device.config.portModes = portModes;
+    forgetLearntMacs(device, iface.name);
     sync().syncPanel();
     sync().render();
     return `Set ${iface.name} to ${mode} mode.`;
@@ -15579,6 +15593,7 @@ No RIP routes.`;
       trunkNativeVlans[iface.name] = id;
     }
     device.config.trunkNativeVlans = trunkNativeVlans;
+    forgetLearntMacs(device, iface.name);
     sync().syncPanel();
     return `Set ${iface.name} trunk native VLAN to ${id}.`;
   }
@@ -15602,6 +15617,7 @@ No RIP routes.`;
       if (trunkAllowed[iface.name].length === 0) delete trunkAllowed[iface.name];
     }
     device.config.trunkAllowedVlans = trunkAllowed;
+    forgetLearntMacs(device, null);
     sync().syncPanel();
     return action === "add" ? `Added VLAN ${id} to ${iface.name} trunk allowed list.` : `Removed VLAN ${id} from ${iface.name} trunk allowed list.`;
   }
@@ -15642,6 +15658,7 @@ No RIP routes.`;
     device.config.portVlans = portVlans;
     device.config.trunkNativeVlans = trunkNative;
     device.config.trunkAllowedVlans = trunkAllowed;
+    forgetLearntMacs(device, name);
     sync().syncPanel();
     sync().render();
     return tagged ? `Added ${name} as a tagged member of VLAN ${id}.` : `Added ${name} as an untagged member of VLAN ${id}.`;
@@ -15685,6 +15702,7 @@ No RIP routes.`;
     device.config.portVlans = portVlans;
     device.config.trunkNativeVlans = trunkNative;
     device.config.trunkAllowedVlans = trunkAllowed;
+    forgetLearntMacs(device, name);
     sync().syncPanel();
     sync().render();
     return changed ? `Removed ${name} from VLAN ${id}.` : `VLAN ${id} is not a member of ${name}.`;

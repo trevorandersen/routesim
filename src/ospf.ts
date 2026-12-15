@@ -41,7 +41,7 @@ import type { Device, NamedRouterIface, OspfRoute, OspfRouteKind, OspfLsa, OspfL
 import { state } from "./state";
 import { routerInterfacesWithNames } from "./devices";
 import { routerIfacesShareSegment } from "./simulation";
-import { internetDefaultGateway } from "./routing";
+import { internetDefaultGateway, isLiveInterface } from "./routing";
 import { prefixOf, parseIpv4, intToIpv4, cidrOf, cidrText, cachedCidr, cidrHas } from "./utils";
 
 /** Cost = reference bandwidth / link bandwidth (FRR's default reference). */
@@ -133,7 +133,11 @@ function buildOspfRouter(device: Device, index: number): OspfRouter {
     const addr = parseIpv4(iface.config?.ipv4Address ?? "");
     if (addr === null || !iface.peer) continue;
     const network = cidrText(cidrOf(addr, prefixOf(iface.config)));
-    connectedNets.add(network);
+    // Connected means LIVE — the route table's rule (routing.ts). A shut
+    // interface used to keep its network in this never-learn set while the
+    // route table dropped the connected route, so the network was reachable by
+    // neither (review D05). It stays in `ifaces` (down) for the neighbour view.
+    if (isLiveInterface(iface)) connectedNets.add(network);
     if (addr > highest) highest = addr;
     // The most specific covering statement decides the area, as in FRR.
     let area: number | null = null;

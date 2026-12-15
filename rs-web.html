@@ -8837,15 +8837,24 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   }
 
   // src/routing.ts
+  function isLiveInterface(iface) {
+    return parseIpv4(iface.config?.ipv4Address ?? "") !== null && !!iface.peer && !iface.link?.shutdown;
+  }
+  function liveConnected(ifaces) {
+    const live = [];
+    for (const iface of ifaces) {
+      if (!isLiveInterface(iface)) continue;
+      const addr = parseIpv4(iface.config.ipv4Address);
+      const cidr = cidrOf(addr, prefixOf(iface.config));
+      live.push({ iface, addr, cidr, network: cidrText(cidr) });
+    }
+    return live;
+  }
   function buildRoutingTable(router) {
     const table = [];
     const ifaces = routerInterfacesWithNames(router, true);
     const seen = /* @__PURE__ */ new Set();
-    for (const iface of ifaces) {
-      const addr = parseIpv4(iface.config?.ipv4Address ?? "");
-      if (addr === null || !iface.peer || iface.link?.shutdown) continue;
-      const cidr = cidrOf(addr, prefixOf(iface.config));
-      const network = cidrText(cidr);
+    for (const { iface, cidr, network } of liveConnected(ifaces)) {
       if (seen.has(network)) continue;
       seen.add(network);
       table.push({ network, cidr, nextHop: "", interface: iface.name, type: "C", metric: 0, peerId: iface.peerId, vlanTag: iface.config?.vlanTag ?? null });
@@ -8935,11 +8944,9 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       const ripActive = addr !== null && networks.some((c) => c !== null && cidrHas(c, addr));
       const network = addr === null ? null : cidrText(cidrOf(addr, prefixOf(iface.config)));
       ripIfaces.push({ iface, ripActive, network });
-      if (network === null || !iface.peer) continue;
+      if (network === null || !isLiveInterface(iface)) continue;
       connectedNets.add(network);
-      if (ripActive && !iface.link?.shutdown) {
-        connectedAds.push({ network, metric: 1, sourceInterface: iface.name });
-      }
+      if (ripActive) connectedAds.push({ network, metric: 1, sourceInterface: iface.name });
     }
     const def = internetDefaultGateway(ifaces);
     const defaultAd = def ? { network: "0.0.0.0/0", metric: 1, sourceInterface: def.ifaceName } : null;
@@ -9129,7 +9136,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       const addr = parseIpv4(iface.config?.ipv4Address ?? "");
       if (addr === null || !iface.peer) continue;
       const network = cidrText(cidrOf(addr, prefixOf(iface.config)));
-      connectedNets.add(network);
+      if (isLiveInterface(iface)) connectedNets.add(network);
       if (addr > highest) highest = addr;
       let area = null;
       let bestPrefix = -1;

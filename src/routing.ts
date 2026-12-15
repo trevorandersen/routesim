@@ -19,17 +19,49 @@ import { normaliseStaticRoutes } from "./normalise";
 import { routerIfacesShareSegment } from "./simulation";
 import { prefixOf, internetGatewayIp, parseIpv4, cidrOf, cidrText, cachedCidr, cidrHas } from "./utils";
 
+// ── What a router is connected to, right now ─────────────────────────────────
+// ONE answer, for the three things that need it: the route table's connected
+// routes, and the "I am already on this network — never learn it" set that RIP
+// and OSPF each keep. An interface is live when it has an address, a cable, and
+// that cable is not shut. A router has no route to a network through a dead
+// interface, so it is not "on" that network and must be free to learn another
+// way there.
+//
+// The three used to decide separately. The route table left out a shut
+// interface; both protocols kept its prefix as connected and so refused the
+// backup path a neighbour offered — shut a router's cable to a LAN it also
+// reaches through a neighbour, and the LAN vanished from its table for good
+// (review D05). Unplugging the same cable worked, because an uncabled interface
+// was left out everywhere.
+//
+// (Whether an interface SPEAKS a protocol — a network statement covers it, it
+// is not passive — is a different question, answered by each protocol. A
+// passive interface is still connected.)
+export interface LiveInterface { iface: NamedRouterIface; addr: number; cidr: NonNullable<ReturnType<typeof cachedCidr>>; network: string }
+
+export function isLiveInterface(iface: NamedRouterIface): boolean {
+  return parseIpv4(iface.config?.ipv4Address ?? "") !== null && !!iface.peer && !iface.link?.shutdown;
+}
+
+// The live interfaces of a router's cabled interfaces, each with its parsed network.
+export function liveConnected(ifaces: readonly NamedRouterIface[]): LiveInterface[] {
+  const live: LiveInterface[] = [];
+  for (const iface of ifaces) {
+    if (!isLiveInterface(iface)) continue;
+    const addr = parseIpv4(iface.config.ipv4Address!)!;
+    const cidr = cidrOf(addr, prefixOf(iface.config));
+    live.push({ iface, addr, cidr, network: cidrText(cidr) });
+  }
+  return live;
+}
+
 export function buildRoutingTable(router: Device): RouteEntry[] {
   const table: RouteEntry[] = [];
   const ifaces = routerInterfacesWithNames(router, true);   // only cabled interfaces carry routes
   const seen = new Set<string>();
 
-  // 1. Connected routes — interfaces with valid IPs and an active peer
-  for (const iface of ifaces) {
-    const addr = parseIpv4(iface.config?.ipv4Address ?? "");
-    if (addr === null || !iface.peer || iface.link?.shutdown) continue;  // a shut cable carries no routes / RIP
-    const cidr = cidrOf(addr, prefixOf(iface.config));
-    const network = cidrText(cidr);
+  // 1. Connected routes — one per network a live interface is on (liveConnected).
+  for (const { iface, cidr, network } of liveConnected(ifaces)) {
     if (seen.has(network)) continue;
     seen.add(network);
     table.push({ network, cidr, nextHop: "", interface: iface.name, type: "C", metric: 0, peerId: iface.peerId, vlanTag: iface.config?.vlanTag ?? null });
@@ -205,11 +237,12 @@ function buildRipRouterView(device: Device): RipRouterView {
     const ripActive = addr !== null && networks.some(c => c !== null && cidrHas(c, addr));
     const network = addr === null ? null : cidrText(cidrOf(addr, prefixOf(iface.config)));
     ripIfaces.push({ iface, ripActive, network });
-    if (network === null || !iface.peer) continue;
-    connectedNets.add(network);   // (a shut cable still counts here — as before)
-    if (ripActive && !iface.link?.shutdown) {   // a shut cable carries no routes / RIP
-      connectedAds.push({ network, metric: 1, sourceInterface: iface.name });
-    }
+    // Connected means LIVE (isLiveInterface): the route table's rule. A shut
+    // cable used to count here and not there, so its network was neither
+    // connected nor learnable (review D05).
+    if (network === null || !isLiveInterface(iface)) continue;
+    connectedNets.add(network);
+    if (ripActive) connectedAds.push({ network, metric: 1, sourceInterface: iface.name });
   }
 
   // Originate a default route when cabled to the internet (like Cisco's

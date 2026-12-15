@@ -35,7 +35,10 @@ hosts that hear them, face the data gate like any IP packet, match a firewall's
 
 A router takes a route that is new, or one with a lower metric than the route it
 holds; an equal or worse one changes nothing. It never learns a network it is
-directly connected to, and an internet edge never learns a default (it has its
+directly connected to — connected **now**, by a live interface (`liveConnected`
+in `routing.ts`, the route table's own rule): when its cable to a network is
+shut it is no longer on that network, and takes a neighbour's route to it
+(review D05) — and an internet edge never learns a default (it has its
 own way out). Each of these is stated in the receiver's log line, which is the
 frame's "Why?" explanation.
 

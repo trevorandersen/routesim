@@ -146,6 +146,13 @@ default follows the **learner level** — on at Basic, off from Intermediate up
 
 ## In the routing table
 
+A router never installs an OSPF route to a network it is connected to — connected
+**now**, by a live interface (`isLiveInterface` in `routing.ts`, the route
+table's own rule). A shut interface stays in the router's interface list (down)
+but its network leaves the never-learn set, so the router takes the path a
+neighbour offers; it used to be kept there while the route table dropped the
+connected route, leaving the network reachable by neither (review D05).
+
 `buildRoutingTable` installs OSPF routes as type `"O"` (with `ospfKind`) after
 connected, static and the implicit internet default, and **before RIP**: where
 both protocols offer a prefix, OSPF's administrative distance (110) beats RIP's

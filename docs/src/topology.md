@@ -55,6 +55,12 @@ Two separate rules are kept separate, so a test can tell which one broke:
 - `state.ts` — `flushLearnedMacs` (which switches forget what they learnt when
   the cabling changes) walks `reach(…)` over `physicalAdjacency`, stopping at
   routers and the internet cloud (review X1).
+- `devices.ts` — `collectLanMembers` (what collapsing a switch would hide) is
+  `reach(…)` from the switch stopping at routers, then `visibleOwner` to map
+  what it found onto the canvas; `syncView` is `projectCables` applied to the
+  live network — it marks each cable shown or hidden and keeps exactly one
+  line per pair of shown elements (review D12). `cablesBehind(link)` reads the
+  cables a line stands for from the same projection.
 
 Tested by `tests/topology.test.ts` on hand-made graphs with no editor and no
 global state.

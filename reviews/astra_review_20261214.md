@@ -330,7 +330,7 @@ This section is the record of what has been fixed; the findings above are left a
 | ID | Finding | Status | Commit |
 |---|---|---|---|
 | D01 | Editing a router changes a previously saved topology | Fixed | `72deb14` |
-| D02 | Autosave claims success when storage rejects the change | Open | |
+| D02 | Autosave claims success when storage rejects the change | Fixed | `77c9439` |
 | D03 | Configuring an untagged router port overwrites its first VLAN | Open | |
 | D04 | A router accepts an untagged host on a VLAN-only interface | Open | |
 | D05 | A shut interface prevents RIP and OSPF from taking a backup route | Open | |

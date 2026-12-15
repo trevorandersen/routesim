@@ -335,7 +335,7 @@ This section is the record of what has been fixed; the findings above are left a
 | D04 | A router accepts an untagged host on a VLAN-only interface | Fixed | `8fed60c` |
 | D05 | A shut interface prevents RIP and OSPF from taking a backup route | Fixed | `a23bba2` |
 | D06 | One OSPF border router cannot connect its two non-backbone areas | Fixed | `b4a6d96` |
-| D07 | DHCP leases can collide with a gateway or a second router | Open | |
+| D07 | DHCP leases can collide with a gateway or a second router | Fixed | `5eaf3b0` |
 | D08 | A host answers frames for its old MAC address | Open | |
 | D09 | A learned switch entry sends a frame into the wrong VLAN after a port edit | Open | |
 | D10 | Removing an imported group can delete an unrelated visible router | Fixed | `6aaea86` |

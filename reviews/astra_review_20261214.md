@@ -344,7 +344,7 @@ This section is the record of what has been fixed; the findings above are left a
 | D13 | Imported configuration checks can pass missing values and fail identical lists | Open | |
 | D14 | Successful self-pings score as failures | Open | |
 | D15 | Instant DNS failures point learners at a nameserver they do not need | Open | |
-| D16 | A powered-off host can still originate traffic | Open | |
+| D16 | A powered-off host can still originate traffic | Fixed | `dfc340c` |
 | D17 | The console accepts address edits that disappear on save | Open | |
 | D18 | Script export drops connected subinterfaces without an IP address | Open | |
 | D19 | Shrinking a group leaves a dangling selection | Fixed | `2aa58df` |

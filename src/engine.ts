@@ -173,6 +173,19 @@ function beginRun(setup: PingSetup, originDeviceId: string, targetIp: string, mo
   }
   resetRunState(setup, originDeviceId, targetIp, mode, targetPort, headless);
   holdBackPoweredOffSenders(setup);
+  // A host pinging its own address (PingSetup.loopback): the reply is already
+  // in — answered by the host itself, with nothing sent. The run has no frames
+  // and ends on its first step, as a success, through the same finish as any
+  // other run (review D14).
+  const self = setup.loopback ? getDevice(originDeviceId) : undefined;
+  if (self && setup.loopback) {
+    const sim = state.simulation;
+    sim.pingTargetIp = setup.loopback;
+    sim.pingSuccess = true;
+    sim.pingTtl = 64;
+    sim.pingResponderIp = setup.loopback;
+    logStep(self, "sim-icmp", `${setup.loopback} is this host's own address — answered by ${self.name} itself, nothing is sent on the wire`);
+  }
   return null;
 }
 
@@ -348,6 +361,10 @@ export function startSimulation(setup: PingSetup, originDeviceId: string, target
   sync().syncTerminal();   // locks the terminal input for the run's lifetime (derived from sim.status)
   sync().syncSimLog();
   updateSimControls(); // reveal the floating transport pill + set the pause icon
+  // A run with no frames at all (a host pinging its own address) has nothing
+  // to animate: it ends here, through the ordinary finish, rather than starting
+  // a frame loop that has nothing to move.
+  if (sim.transits.length === 0 && sim.events.length === 0) { processNextStep(); return null; }
   startAnimationLoop();
   // With a seeded first-leg transit, the animation loop drives processing once
   // it lands; only kick the queue directly if nothing was seeded.

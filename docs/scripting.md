@@ -23,6 +23,8 @@ await routesim.shareLink()                      // a link that opens the current
 await routesim.openLink(url)                    // open the network a link carries → true when it loaded
 ```
 
+A host pinging **its own address** succeeds with nothing on the wire: `run ping A A` (or A's own address) is `ok: true`, `reachable (ttl=64) — 0 steps`, and a scenario `ping` check from a host to itself passes (it used to print a reply beside `ok: false`, and a `ping-fail` check on the pair passed — review D14).
+
 `CommandResult` is `{ ok: boolean, output: string[], data?: unknown }`. For `run ping`/`run dhcp`, `data` is the `SimResult` (`{ success, ttl, assignedIp, assignedGateway, storm, diagnosis, log, steps }`) and `ok` reflects reachability. A failed `run` appends the run's post-mortem (`diagnosis`) to `output` — a broadcast storm, or an ARP nobody answered (naming the gateway when it is the cause) — and `run ping` notes an ICMP error it got back (`unreachable (Time to live exceeded from 10.0.0.1)`).
 
 ## URL settings

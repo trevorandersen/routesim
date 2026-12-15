@@ -7406,12 +7406,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     } else {
       return `ping: cannot resolve ${targetText}`;
     }
-    if (target && target.id === source.id) {
-      return `PING ${srcIp}
-64 bytes from ${srcIp}: icmp_seq=1 ttl=64 time=0.1 ms
-
---- ${srcIp} ping statistics ---
-1 packets transmitted, 1 received, 0% packet loss`;
+    if (dstIp === srcIp || target && target.id === source.id) {
+      return { events: [], pendingArp: {}, loopback: srcIp };
     }
     const vlanTag = null;
     const pendingArp = {};
@@ -12085,6 +12081,15 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     }
     resetRunState(setup, originDeviceId, targetIp, mode, targetPort, headless);
     holdBackPoweredOffSenders(setup);
+    const self = setup.loopback ? getDevice(originDeviceId) : void 0;
+    if (self && setup.loopback) {
+      const sim2 = state.simulation;
+      sim2.pingTargetIp = setup.loopback;
+      sim2.pingSuccess = true;
+      sim2.pingTtl = 64;
+      sim2.pingResponderIp = setup.loopback;
+      logStep(self, "sim-icmp", `${setup.loopback} is this host's own address \u2014 answered by ${self.name} itself, nothing is sent on the wire`);
+    }
     return null;
   }
   function holdBackPoweredOffSenders(setup) {
@@ -12242,6 +12247,10 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     sync().syncTerminal();
     sync().syncSimLog();
     updateSimControls();
+    if (sim.transits.length === 0 && sim.events.length === 0) {
+      processNextStep();
+      return null;
+    }
     startAnimationLoop();
     if (sim.autoPlay && sim.transits.length === 0) processNextStep();
     return null;

@@ -225,13 +225,14 @@ describe("buildPingEvents", () => {
     expect(arp.targetIp).toBe("192.168.10.1"); // gateway IP
   });
 
-  it("returns self-ping string for ping to self", () => {
+  // A self-ping is a run with no frames, not a string: a string is a refusal to
+  // every caller, and this is a success (review D14; tests/self-ping.test.ts).
+  it("a ping to self is a run with no frames (loopback), not a refusal", () => {
     const topo = basicTopology();
     state.devices = topo.devices as any;
     state.links = topo.links as any;
     const result = buildPingEvents(topo.devices[0], "192.168.1.10");
-    expect(typeof result).toBe("string");
-    expect(result as string).toContain("0% packet loss");
+    expect(result).toEqual({ events: [], pendingArp: {}, loopback: "192.168.1.10" });
   });
 
   it("returns error when source has no link", () => {

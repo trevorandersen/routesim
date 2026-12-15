@@ -18,6 +18,11 @@ export interface PingSetup {
   // The requested path for an HTTP flow (mode "http"); the engine sends the GET
   // once the TCP handshake completes.
   httpPath?: string;
+  // The host is pinging its OWN address: there are no frames, and the run is a
+  // success the moment it starts (the engine sets the outcome — beginRun). A
+  // run like any other, so every caller grades it the same way: it used to be
+  // a string, which every caller reads as a refusal (review D14).
+  loopback?: string;
   // The state an animated OSPF exchange starts from (mode "ospf"): what each
   // router holds and who it already neighbours. Built by buildOspfEvents.
   ospfRun?: OspfRunState;
@@ -208,9 +213,10 @@ export function buildPingEvents(source: Device, targetText: string, options: { t
     return `ping: cannot resolve ${targetText}`;
   }
 
-  // Self-ping: instant
-  if (target && target.id === source.id) {
-    return `PING ${srcIp}\n64 bytes from ${srcIp}: icmp_seq=1 ttl=64 time=0.1 ms\n\n--- ${srcIp} ping statistics ---\n1 packets transmitted, 1 received, 0% packet loss`;
+  // Self-ping: the host answers itself, and nothing goes on the wire. A run
+  // with no frames, not a string (review D14).
+  if (dstIp === srcIp || (target && target.id === source.id)) {
+    return { events: [], pendingArp: {}, loopback: srcIp };
   }
 
   const vlanTag = null;

@@ -6140,6 +6140,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const warnings = [];
     if (count < members.length) {
       const leaving = members.slice(count).map((member) => member.id);
+      if (state.selectedId && leaving.includes(state.selectedId)) state.selectedId = group.id;
+      if (state.configuringId && leaving.includes(state.configuringId)) state.configuringId = group.id;
       const neighbours = removeDevices(leaving);
       dropTerminalSessions(leaving);
       linksChanged(neighbours);
@@ -6251,6 +6253,14 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       if (kept.length !== state.links.length || kept.some((link, index) => link !== state.links[index])) state.links = kept;
       _lineCables = null;
     }
+    reconcileReferences();
+  }
+  function reconcileReferences() {
+    const gone = (id) => !!id && !getDevice(id);
+    if (gone(state.selectedId)) state.selectedId = null;
+    if (gone(state.configuringId)) state.configuringId = null;
+    if (gone(state.linkStartId)) state.linkStartId = null;
+    if (state.selectedLinkId && !state.links.some((link) => link.id === state.selectedLinkId)) state.selectedLinkId = null;
   }
   function pruneGroups() {
     const emptied = /* @__PURE__ */ new Set();

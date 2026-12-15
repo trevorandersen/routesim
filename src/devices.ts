@@ -1615,6 +1615,10 @@ export function resizeGroup(group: Device | null | undefined, count: number): Mu
   const warnings: string[] = [];
   if (count < members.length) {
     const leaving = members.slice(count).map(member => member.id);
+    // Whatever pointed at a workstation that is leaving points at its group
+    // instead (the removal below would otherwise just clear it — syncView).
+    if (state.selectedId && leaving.includes(state.selectedId)) state.selectedId = group.id;
+    if (state.configuringId && leaving.includes(state.configuringId)) state.configuringId = group.id;
     const neighbours = removeDevices(leaving);
     dropTerminalSessions(leaving);
     linksChanged(neighbours);
@@ -1701,7 +1705,7 @@ export function ungroup(group: Device | null | undefined): MutationResult {
 }
 
 // Rebuild everything that is DERIVED from the network, after any change to
-// devices, cables or what is hidden in what. Two things, in this order:
+// devices, cables or what is hidden in what. Three things, in this order:
 //
 //  1. Groups. A group's member list is the workstations that are still there
 //     and still its own (one deleted by name leaves it); a group left with
@@ -1712,6 +1716,8 @@ export function ungroup(group: Device | null | undefined): MutationResult {
 //     `proxy` link). The lines are never trusted and cannot go stale: they are
 //     recomputed from the cables, and a line that is still wanted keeps its
 //     identity so a selection of it survives.
+//  3. References. A selection, open panel, half-made cable or selected link
+//     that names something no longer there is cleared (reconcileReferences).
 //
 // Nothing here reads a line to learn about the network, and no mutator builds
 // one by hand: collapse, expand, group and ungroup only say what is hidden in
@@ -1743,6 +1749,21 @@ export function syncView(): void {
     if (kept.length !== state.links.length || kept.some((link, index) => link !== state.links[index])) state.links = kept;
     _lineCables = null;   // hidden marks changed in place: the cables behind each line are read afresh
   }
+  reconcileReferences();
+}
+
+// Whatever names a device or link that is no longer there is cleared: the
+// selection, the open panel, a half-made cable, the selected link. Each
+// removal path used to tidy the references it happened to think of — shrinking
+// a group left the selection on a removed workstation, and removing a device
+// by name left one of its cables selected (review D19). Every path that adds
+// or removes anything ends in syncView, so this is the one place.
+function reconcileReferences(): void {
+  const gone = (id: string | null) => !!id && !getDevice(id);
+  if (gone(state.selectedId)) state.selectedId = null;
+  if (gone(state.configuringId)) state.configuringId = null;
+  if (gone(state.linkStartId)) state.linkStartId = null;
+  if (state.selectedLinkId && !state.links.some(link => link.id === state.selectedLinkId)) state.selectedLinkId = null;
 }
 
 // A group's members are the workstations that still exist and are still its

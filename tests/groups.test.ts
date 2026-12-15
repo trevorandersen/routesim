@@ -5,7 +5,7 @@
 // stale) and that nothing about the network underneath is special.
 import { describe, it, expect, beforeEach } from "bun:test";
 import { registerNoopCallbacks, resetState } from "./helpers";
-import { state, undo } from "../src/state";
+import { state, undo, redo } from "../src/state";
 import { runConsoleCommand, runConsoleScript, exportTopologyScript } from "../src/commands";
 import {
   addDevice, addLink, deleteLink, deleteSelection, getDevice, groupMembers, groupOf, groupCabling, aggregateCables,
@@ -464,5 +464,59 @@ describe("an imported group owns only its own workstations (D10)", () => {
     group.config.members = [...group.config.members!, named("R").id];
     expect(run("groupsize Lab 1").ok).toBe(true);
     expect(state.devices.map(d => d.name).sort()).toEqual(["Lab", "PC-1", "R", "SRV", "Solo"]);
+  });
+});
+
+// ─── Review D19: nothing may point at a device or link that has gone ────────
+// Shrinking a group removes its last workstations, and only an EMPTIED group's
+// selection was cleared: a selected PC-8 that the shrink removed stayed
+// selected, and diagnostics reported a selection of a missing device. The
+// check now lives where everything derived is rebuilt (syncView), so no
+// removal path can leave a selection, an open panel, a half-made cable or a
+// selected line behind.
+describe("a removal leaves nothing selected that is gone (D19)", () => {
+  beforeEach(() => resetState());
+  const refs = () => ({ selected: getDevice(state.selectedId ?? "")?.name ?? state.selectedId, configuring: getDevice(state.configuringId ?? "")?.name ?? state.configuringId, linkStart: state.linkStartId, link: state.selectedLinkId });
+
+  it("the reviewer's steps: select PC-8, shrink the group to 2 — the group is selected instead, and undo and redo stay clean", () => {
+    expect(runConsoleScript("add group Lab\nselect PC-8").filter(r => !r.ok)).toEqual([]);
+    expect(state.selectedId).toBe(named("PC-8").id);
+    expect(run("groupsize Lab 2").ok).toBe(true);
+    expect(diagnoseRuntimeState()).toEqual([]);
+    expect(refs().selected).toBe("Lab");
+    undo();
+    expect(diagnoseRuntimeState()).toEqual([]);
+    expect(refs().selected).toBe("PC-8");                    // back, with the workstation
+    redo();
+    expect(diagnoseRuntimeState()).toEqual([]);
+    expect(groupMembers(named("Lab")).length).toBe(2);
+  });
+
+  it("an open panel and a half-made cable on a removed workstation go too; one on a surviving workstation stays", () => {
+    run("add group Lab");
+    state.selectedId = named("PC-2").id;
+    state.configuringId = named("PC-7").id;
+    state.linkStartId = named("PC-6").id;
+    expect(run("groupsize Lab 3").ok).toBe(true);
+    expect(refs()).toEqual({ selected: "PC-2", configuring: "Lab", linkStart: null, link: null });
+    expect(diagnoseRuntimeState()).toEqual([]);
+  });
+
+  it("a selected line that the shrink leaves with no cables is deselected", () => {
+    expect(runConsoleScript("add switch S1\nadd switch S2\nadd group Lab\ngroupsize Lab 4\nlink PC-1 S1\nlink PC-2 S1\nlink Lab S2").filter(r => !r.ok)).toEqual([]);
+    const toS2 = proxies().find(l => getDevice(l.to)!.name === "S2" || getDevice(l.from)!.name === "S2")!;
+    state.selectedId = null; state.selectedLinkId = toS2.id;
+    expect(run("groupsize Lab 2").ok).toBe(true);          // PC-3 and PC-4 were the ones on S2
+    expect(proxies().length).toBe(1);
+    expect(state.selectedLinkId).toBeNull();
+    expect(diagnoseRuntimeState()).toEqual([]);
+  });
+
+  it("removing a device by name while one of its cables is selected deselects the cable", () => {
+    expect(runConsoleScript("add computer A\nadd switch S\nlink A S").filter(r => !r.ok)).toEqual([]);
+    state.selectedId = null; state.selectedLinkId = cables()[0].id;
+    expect(run("remove A").ok).toBe(true);
+    expect(state.selectedLinkId).toBeNull();
+    expect(diagnoseRuntimeState()).toEqual([]);
   });
 });

@@ -394,3 +394,178 @@ describe("a collapsed LAN's line is a drawing of a region: an edit to it is refu
     });
   });
 });
+
+// ─── The drawing never changes the network ───────────────────────────────────
+// The property the whole step rests on: grouping PCs, collapsing a LAN,
+// expanding either — in any order, refused or not — is a change to the
+// DRAWING. So the same pings on the same warm network must take the same path
+// to the same devices, frame for frame, before and after each one: nothing
+// learnt may be flushed, no port renumbered, no cable re-ended. Random networks
+// from a seed; a failure names the seed and the command.
+describe("grouping and collapsing never change which devices a frame reaches", () => {
+  const random = (seed: number) => () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+  const pick = <T,>(list: readonly T[], next: () => number): T => list[Math.floor(next() * list.length)];
+
+  // Two to three switches, some joined and some not, two to four addressed PCs
+  // on each, and sometimes a router between two of them.
+  function network(next: () => number): { pcs: string[]; switches: string[] } {
+    const switches: string[] = [], pcs: string[] = [];
+    const count = 2 + Math.floor(next() * 2);
+    const lines: string[] = [];
+    for (let s = 1; s <= count; s++) {
+      switches.push(`S${s}`);
+      lines.push(`add switch S${s} at ${200 * s} 300`);
+      const hosts = 2 + Math.floor(next() * 3);
+      for (let h = 1; h <= hosts; h++) {
+        const name = `H${s}${h}`;
+        pcs.push(name);
+        lines.push(`add computer ${name} at ${200 * s + 30 * h} 100`, `link ${name} S${s}`, `ip ${name} 10.0.${next() < 0.7 ? 0 : s}.${s * 10 + h}/24`);
+      }
+    }
+    for (let s = 2; s <= count; s++) if (next() < 0.5) lines.push(`link S${s - 1} S${s}`);
+    if (next() < 0.5) lines.push("add router R at 400 500", "link R S1", `link R S${count}`, "interface R S1 ip 10.0.0.254/24", `interface R S${count} ip 10.0.${count}.254/24`);
+    build(lines.join("\n"));
+    return { pcs, switches };
+  }
+
+  // Every frame's journey for a fixed list of pings: who handled it, and how.
+  const journeys = (pairs: [string, string][]) => pairs.map(([from, to]) => {
+    const address = named(to).config.ipv4Address;
+    const result = run(`run ping ${from} ${address}`);
+    // The run's own log (a run that is refused has none — the simulator's log
+    // would still be the previous run's).
+    const data = result.data as { success?: boolean; log?: { deviceName: string; action: string }[] } | undefined;
+    return `${from}→${to} ${data?.success ? "ok" : "fail"}: ` + (data?.log ? data.log.map(entry => `${entry.deviceName}|${entry.action}`).join(" ; ") : result.output.join(" "));
+  });
+
+  for (let seed = 1; seed <= 30; seed++) {
+    it(`seed ${seed}`, () => {
+      const next = random(seed * 7919);
+      const { pcs, switches } = network(next);
+      const pairs = Array.from({ length: 5 }, (): [string, string] => { const a = pick(pcs, next); let b = pick(pcs, next); if (b === a) b = pcs[(pcs.indexOf(a) + 1) % pcs.length]; return [a, b]; });
+      journeys(pairs);                                   // cold: learn the tables
+      const baseline = journeys(pairs);                  // warm
+      expect(journeys(pairs)).toEqual(baseline);         // and stable when nothing changes
+      const wires = cableNames();
+      let made = 0;
+      for (let step = 0; step < 8; step++) {
+        const containers = state.devices.filter(d => d.type === "lan" || d.type === "group").map(d => d.name);
+        const free = pcs.filter(name => !named(name).hidden);
+        const roll = next();
+        const command = roll < 0.4 && free.length ? `group G${++made} ${[...new Set([pick(free, next), pick(free, next), pick(free, next)])].join(" ")}`
+          : roll < 0.7 ? `collapse ${pick(switches, next)}`
+          : containers.length ? `expand "${pick(containers, next)}"`
+          : `collapse ${pick(switches, next)}`;
+        const result = run(command);                     // may be refused — that must change nothing either
+        expect([seed, command, cableNames()]).toEqual([seed, command, wires]);
+        expect([seed, command, diagnoseRuntimeState()]).toEqual([seed, command, []]);
+        expect([seed, command, result.ok, journeys(pairs)]).toEqual([seed, command, result.ok, baseline]);
+      }
+    });
+  }
+});
+
+// ─── Faults the stress generator found once it could reach containers ───────
+describe("a container is not a device: nothing is cabled to one, and an empty one goes", () => {
+  const small = () => build(`
+    add computer A at 100 100
+    add switch S at 300 100
+    add router R at 500 100
+    add switch T at 300 300
+    link A S
+    link S R
+    collapse S as Small
+  `);
+
+  it("a cable cannot be made to a collapsed LAN — from a switch it was accepted, leaving a cable to a node that expanding removes", () => {
+    small();
+    const before = { cables: cableNames(), undo: state.undoStack.length };
+    const result = run("link T Small");
+    expect(result).toMatchObject({ ok: false, output: ["Small is a collapsed LAN, not a device — expand it and connect T to a device inside it."] });
+    expect(run("link Small R").ok).toBe(false);          // used to answer "already linked", of the line
+    expect({ cables: cableNames(), undo: state.undoStack.length }).toEqual(before);
+    expect(run("expand Small").ok).toBe(true);
+    expect(diagnoseRuntimeState()).toEqual([]);
+  });
+
+  it("a file that carries such a cable loads without it", () => {
+    small();
+    const file = JSON.parse(JSON.stringify(buildConfigPayload()));
+    const id = (name: string) => file.devices.find((d: { name: string }) => d.name === name).id;
+    file.links.push({ from: id("T"), to: id("Small") });
+    applyConfig(normaliseConfig(file));
+    expect(cableNames()).toEqual(["A–S", "R–S"]);
+    expect(lines()).toEqual(["R–Small"]);
+    expect(diagnoseRuntimeState()).toEqual([]);
+  });
+
+  it("a file cannot hide a device in nothing: it is shown", () => {
+    build("add computer A at 100 100\nadd switch S at 300 100\nlink A S");
+    const file = JSON.parse(JSON.stringify(buildConfigPayload()));
+    const a = file.devices.find((d: { name: string }) => d.name === "A");
+    a.hidden = true; a.collapsedBy = "no-such-lan";
+    const s = file.devices.find((d: { name: string }) => d.name === "S");
+    s.collapsedBy = a.id;                                 // shown, and "inside" something that is not a container
+    applyConfig(normaliseConfig(file));
+    expect(shown()).toEqual(["A", "S"]);
+    expect(state.devices.some(d => d.collapsedBy)).toBe(false);
+    expect(diagnoseRuntimeState()).toEqual([]);
+  });
+
+  it("removing the switch a LAN was collapsed around, by name, leaves the LAN expandable with nothing dangling", () => {
+    small();
+    expect(run("remove S").ok).toBe(true);
+    expect(diagnoseRuntimeState()).toEqual([]);
+    expect(run("expand Small").ok).toBe(true);
+    expect(state.selectedId).toBeNull();                  // the switch it would have selected is gone
+    expect(diagnoseRuntimeState()).toEqual([]);
+    expect(shown()).toEqual(["A", "R", "T"]);
+  });
+
+  it("a collapsed LAN whose devices are all removed by name goes with them", () => {
+    small();
+    expect(run("remove A").ok).toBe(true);
+    expect(shown()).toEqual(["R", "Small", "T"]);
+    expect(run("remove S").ok).toBe(true);
+    expect(shown()).toEqual(["R", "T"]);
+    expect(lines()).toEqual([]);
+    expect(diagnoseRuntimeState()).toEqual([]);
+  });
+});
+
+// The checks themselves: each kind of damage is reported, and a sound network is not.
+describe("diagnostics check what is hidden in what, and every drawn line", () => {
+  const sound = () => {
+    build(`
+      add switch S at 300 100
+      add router R at 500 100
+      link S R
+      add group Lab at 100 100
+      groupsize Lab 2
+      link Lab S
+      add computer X at 100 300
+    `);
+    expect(diagnoseRuntimeState()).toEqual([]);
+  };
+  const line = () => state.links.find(l => l.proxy)!;
+  const damaged: [string, () => void, string][] = [
+    ["a device hidden in nothing", () => { named("X").hidden = true; }, "X is hidden but inside no container that exists."],
+    ["a device hidden in a non-container", () => { named("X").hidden = true; named("X").collapsedBy = named("S").id; }, "X is hidden inside S, which is not a container."],
+    ["a shown device marked as inside", () => { named("X").collapsedBy = named("Lab").id; }, "X is shown but marked as inside Lab."],
+    ["a group listing a device it does not own", () => { named("Lab").config.members!.push(named("R").id); }, "Workstation group Lab lists R, which is not one of its hidden client PCs."],
+    ["a group listing a missing device", () => { named("Lab").config.members!.push("gone"); }, "Workstation group Lab lists missing device gone."],
+    ["a missing line", () => { state.links = state.links.filter(l => !l.proxy); }, "Hidden cables between Lab and S have no line."],
+    ["a line that stands for no cable", () => { state.links.push({ id: "stray", from: named("Lab").id, to: named("R").id, proxy: true }); }, "Line Lab ↔ R stands for no cable."],
+    ["a line drawn twice", () => { state.links.push({ ...line(), id: "again" }); }, "Line Lab ↔ S is drawn twice."],
+    ["a line with a flag of its own", () => { line().shutdown = true; }, "Line Lab ↔ S carries a shut flag of its own."],
+    ["a group's cable drawn as itself", () => { cables().find(l => l.hidden)!.hidden = false; }, "Cable PC-1 ↔ S is drawn but should be hidden."],
+    ["a shown cable marked hidden", () => { cables().find(l => !l.hidden)!.hidden = true; }, "Cable S ↔ R is hidden but should be drawn."],
+  ];
+  for (const [what, damage, issue] of damaged) {
+    it(`reports ${what}`, () => {
+      sound();
+      damage();
+      expect(diagnoseRuntimeState()).toContain(issue);
+    });
+  }
+});

@@ -114,7 +114,7 @@ Every source file, grouped by layer. Line counts are approximate and indicate we
 | `state.ts` | 630 | The `state` singleton, the `sync()` callback registry, undo and redo, terminal-session helpers, themes, built-in topologies. | `state`, `sync`, `registerCallbacks`, `pushUndo`, `undo`, `redo`, `networkSnapshot` | [state.md](src/state.md) |
 | `normalise.ts` | 600 | Turns untrusted or partial config into a valid shape. Defaults, router MAC generation, memoised port maps. The implicit import schema. | `normaliseConfig`, `ensureConfig`, `defaultDeviceConfig`, `memoPortModes` | [normalise.md](src/normalise.md) |
 | `devices.ts` | 1,270 | Device and link CRUD, hit testing, O(1) lookup indexes, interface naming, port occupancy and the picker's port list, LAN collapse, and its own callback bridge. | `addDevice`, `addLink`, `getDevice`, `linksFor`, `routerInterfacesWithNames`, `registerDeviceCallbacks` | [devices.md](src/devices.md) |
-| `diagnostics.ts` | 90 | Read-only structural invariants: dangling links, stale selections, orphaned sessions, a run over a missing link. Empty array means healthy. | `diagnoseState`, `diagnoseRuntimeState` | [testing.md](testing.md) |
+| `diagnostics.ts` | 150 | Read-only structural invariants: dangling links, stale selections, orphaned sessions, a run over a missing link, and (`diagnoseContainers`) what is hidden in what and that every drawn line is the projection of the cables. Empty array means healthy. | `diagnoseState`, `diagnoseRuntimeState` | [testing.md](testing.md) |
 
 ### L2 Network logic
 

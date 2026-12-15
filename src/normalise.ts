@@ -3,7 +3,7 @@ import type {
   RipConfig, OspfConfig, StaticRoute, DeviceConfig, DeviceType, Device, Link, FirewallRule, DnsRecord
 } from "./types";
 import { parseCidr, cidrText, normaliseMacAddress, isValidMac, isValidIpv4, clampPortCount, clampApPortCount, clampRouterPortCount, clampPrefixLength, normaliseVlanId, normaliseSsid, normaliseWifiPassword, normalisePortNumber, clampFirewallPortCount } from "./utils";
-import { DEVICE_SPECS, DEVICE_TYPES, DEFAULT_SSID, defaultConfigFor, defaultPortCount, GROUP_MAX_SIZE } from "./device-registry";
+import { DEVICE_SPECS, DEVICE_TYPES, DEFAULT_SSID, defaultConfigFor, defaultPortCount, GROUP_MAX_SIZE, isContainer } from "./device-registry";
 
 // Each element is coerced to an object before use: imported JSON may carry a
 // null / primitive in a table array, and dereferencing it raw threw a TypeError
@@ -625,6 +625,16 @@ export function normaliseConfig(parsed: any): { devices: Device[]; links: Link[]
   });
 
   checkGroups(devices);
+  // A hidden device is inside a container. One that names no container in the
+  // file (a missing id, or a device that is not a LAN or a group) could never
+  // be shown again — there is nothing to expand — so it is shown: the one
+  // reading the file allows. A shown device is inside nothing.
+  const containerIds = new Set(devices.filter((device: Device) => isContainer(device.type)).map((device: Device) => device.id));
+  for (const device of devices as Device[]) {
+    if (device.collapsedBy && containerIds.has(device.collapsedBy) && device.hidden) continue;
+    device.hidden = false;
+    delete device.collapsedBy;
+  }
 
   const links: Link[] = [];
   const seenLinks = new Set<string>();
@@ -651,6 +661,10 @@ export function normaliseConfig(parsed: any): { devices: Device[]; links: Link[]
     const from = String(link.from);
     const to = String(link.to);
     if (from === to) return;
+    // A container (collapsed LAN, workstation group) has no ports: a cable with
+    // one at an end is a cable to nothing, and is dropped. Its lines are kept
+    // here and redrawn from the cables when the file is applied.
+    if (!link.proxy && (containerIds.has(from) || containerIds.has(to))) return;
     const key = [from, to].sort().join("::");
     if (seenLinks.has(key)) return;
     seenLinks.add(key);

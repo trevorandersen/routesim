@@ -4136,6 +4136,12 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       };
     });
     checkGroups(devices);
+    const containerIds = new Set(devices.filter((device) => isContainer(device.type)).map((device) => device.id));
+    for (const device of devices) {
+      if (device.collapsedBy && containerIds.has(device.collapsedBy) && device.hidden) continue;
+      device.hidden = false;
+      delete device.collapsedBy;
+    }
     const links = [];
     const seenLinks = /* @__PURE__ */ new Set();
     const seenPorts = /* @__PURE__ */ new Set();
@@ -4156,6 +4162,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       const from = String(link.from);
       const to = String(link.to);
       if (from === to) return;
+      if (!link.proxy && (containerIds.has(from) || containerIds.has(to))) return;
       const key = [from, to].sort().join("::");
       if (seenLinks.has(key)) return;
       seenLinks.add(key);
@@ -5350,6 +5357,12 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     if (fromId === toId) return { ok: false, error: "Cannot link a device to itself.", warnings: [], created: false };
     if (!from || !to) return { ok: false, error: "No such device.", warnings: [], created: false };
     if (from.type === "group" || to.type === "group") return connectGroup(from, to);
+    const lan = from.type === "lan" ? from : to.type === "lan" ? to : null;
+    if (lan) {
+      state.linkStartId = null;
+      sync().render();
+      return { ok: false, error: `${lan.name} is a collapsed LAN, not a device \u2014 expand it and connect ${(lan === from ? to : from).name} to a device inside it.`, warnings: [], created: false };
+    }
     const existing = state.links.find(
       (link2) => link2.from === fromId && link2.to === toId || link2.from === toId && link2.to === fromId
     );
@@ -5985,7 +5998,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     });
     state.devices = state.devices.filter((device) => device.id !== lanId);
     syncView();
-    state.selectedId = lan.config?.anchorId || null;
+    state.selectedId = getDevice(lan.config?.anchorId ?? null)?.id ?? null;
     state.configuringId = null;
     state.linkStartId = null;
     sync().syncPanel();
@@ -6223,7 +6236,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     return { ok: true, message: `Ungrouped ${group.name} into ${members.length} ${plural(members.length, "PC")}.`, warnings: [] };
   }
   function syncView() {
-    pruneGroups();
+    pruneContainers();
     if (state.devices.some((device) => device.hidden) || state.links.some((link) => link.proxy || link.hidden)) {
       const { hidden, edges } = projectCables(state.devices, state.links);
       for (const link of state.links) {
@@ -6258,18 +6271,23 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     if (gone(state.linkStartId)) state.linkStartId = null;
     if (state.selectedLinkId && !state.links.some((link) => link.id === state.selectedLinkId)) state.selectedLinkId = null;
   }
-  function pruneGroups() {
-    const emptied = /* @__PURE__ */ new Set();
-    for (const group of state.devices) {
-      if (group.type !== "group") continue;
-      const members = groupMembers(group);
-      if (members.length !== (group.config?.members ?? []).length) ensureConfig(group).members = members.map((member) => member.id);
-      if (!members.length) emptied.add(group.id);
+  function pruneContainers() {
+    for (; ; ) {
+      const held = /* @__PURE__ */ new Set();
+      for (const device of state.devices) if (device.collapsedBy) held.add(device.collapsedBy);
+      const emptied = /* @__PURE__ */ new Set();
+      for (const container of state.devices) {
+        if (!isContainer(container.type)) continue;
+        if (container.type === "group") {
+          const members = groupMembers(container);
+          if (members.length !== (container.config?.members ?? []).length) ensureConfig(container).members = members.map((member) => member.id);
+          if (!members.length) emptied.add(container.id);
+        } else if (!held.has(container.id)) emptied.add(container.id);
+      }
+      if (!emptied.size) return;
+      state.devices = state.devices.filter((device) => !emptied.has(device.id));
+      state.links = state.links.filter((link) => !emptied.has(link.from) && !emptied.has(link.to));
     }
-    if (!emptied.size) return;
-    state.devices = state.devices.filter((device) => !emptied.has(device.id));
-    state.links = state.links.filter((link) => !emptied.has(link.from) && !emptied.has(link.to));
-    if (state.selectedId && emptied.has(state.selectedId)) state.selectedId = null;
   }
   function findRouterInterface(interfaces, peerId, vlanTag) {
     const tag = vlanTag ?? null;
@@ -22137,6 +22155,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       if (!deviceIds.has(link.to)) issues.push(`Link ${link.id} has missing endpoint ${link.to}.`);
       if (link.from === link.to) issues.push(`Link ${link.id} connects ${link.from} to itself.`);
     }
+    issues.push(...diagnoseContainers(app.devices, app.links));
     const checkDeviceRef = (label, id) => {
       if (id && !deviceIds.has(id)) issues.push(`${label} references missing device ${id}.`);
     };
@@ -22180,6 +22199,46 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     }
     return [...new Set(issues)];
   }
+  function diagnoseContainers(devices, links) {
+    const issues = [];
+    const byId = new Map(devices.map((device) => [device.id, device]));
+    const label = (device) => device.name || device.id;
+    for (const device of devices) {
+      const holder = device.collapsedBy ? byId.get(device.collapsedBy) : void 0;
+      if (device.hidden && !holder) issues.push(`${label(device)} is hidden but inside no container that exists.`);
+      if (device.hidden && holder && !isContainer(holder.type)) issues.push(`${label(device)} is hidden inside ${label(holder)}, which is not a container.`);
+      if (!device.hidden && device.collapsedBy) issues.push(`${label(device)} is shown but marked as inside ${holder ? label(holder) : device.collapsedBy}.`);
+      if (holder?.type === "group" && !(holder.config?.members ?? []).includes(device.id)) issues.push(`${label(device)} is marked as a workstation of ${label(holder)}, which does not list it.`);
+      if (device.type !== "group") continue;
+      const ids = device.config?.members ?? [];
+      if (!ids.length) issues.push(`Workstation group ${label(device)} is empty.`);
+      if (new Set(ids).size !== ids.length) issues.push(`Workstation group ${label(device)} lists a workstation twice.`);
+      for (const id of ids) {
+        const member = byId.get(id);
+        if (!member) issues.push(`Workstation group ${label(device)} lists missing device ${id}.`);
+        else if (member.type !== "computer" || member.collapsedBy !== device.id || !member.hidden) issues.push(`Workstation group ${label(device)} lists ${label(member)}, which is not one of its hidden client PCs.`);
+      }
+    }
+    const { hidden, edges } = projectCables(devices, links);
+    const wanted = new Map(edges.map((edge) => [pairKey(edge.a, edge.b), edge]));
+    const drawn = /* @__PURE__ */ new Set();
+    for (const link of links) {
+      const ends = `${byId.get(link.from)?.name ?? link.from} \u2194 ${byId.get(link.to)?.name ?? link.to}`;
+      if (!link.proxy) {
+        if (!!link.hidden !== hidden.has(link)) issues.push(`Cable ${ends} is ${link.hidden ? "hidden" : "drawn"} but should be ${link.hidden ? "drawn" : "hidden"}.`);
+        continue;
+      }
+      const key = pairKey(link.from, link.to);
+      if (!wanted.has(key)) issues.push(`Line ${ends} stands for no cable.`);
+      else if (drawn.has(key)) issues.push(`Line ${ends} is drawn twice.`);
+      drawn.add(key);
+      if (link.shutdown) issues.push(`Line ${ends} carries a shut flag of its own.`);
+    }
+    for (const [key, edge] of wanted) {
+      if (!drawn.has(key)) issues.push(`Hidden cables between ${byId.get(edge.a)?.name ?? edge.a} and ${byId.get(edge.b)?.name ?? edge.b} have no line.`);
+    }
+    return issues;
+  }
   function diagnoseRuntimeState() {
     return diagnoseState(state);
   }
@@ -22195,7 +22254,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     return min + Math.floor(random() * (max - min + 1));
   }
   function ref(device) {
-    return /^\S+$/.test(device.name) ? device.name : device.id;
+    return quoteArg(device.name);
   }
   function differentPair(devices, random) {
     if (devices.length < 2) return null;
@@ -22205,44 +22264,65 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   }
   function nextCommand(app, step, random) {
     const devices = app.devices.filter((device) => device.type !== "lan" && device.type !== "group");
+    const shown = app.devices.filter((device) => !device.hidden);
     const hosts = devices.filter((device) => isHost(device.type));
     const switches = devices.filter((device) => device.type === "switch");
+    const groups = app.devices.filter((device) => device.type === "group");
+    const containers = app.devices.filter((device) => device.type === "lan" || device.type === "group");
     const visibleLinks = app.links.filter((link) => !link.hidden);
-    const roll = integer(random, 0, 13);
+    const ends = (link) => {
+      const from = app.devices.find((device) => device.id === link.from);
+      const to = app.devices.find((device) => device.id === link.to);
+      return from && to ? [from, to] : null;
+    };
+    const roll = integer(random, 0, 19);
     if (roll === 0 && devices.length < 18) {
       const type = pick(["computer", "server", "switch", "router", "firewall", "hub"], random);
       return `add ${type} Stress-${step} at ${integer(random, 20, 900)} ${integer(random, 20, 650)}`;
     }
-    if (roll === 1 && devices.length) {
-      return `move ${ref(pick(devices, random))} ${integer(random, -200, 1200)} ${integer(random, -200, 900)}`;
+    if (roll === 1 && shown.length) {
+      return `move ${ref(pick(shown, random))} ${integer(random, -200, 1200)} ${integer(random, -200, 900)}`;
     }
     if (roll === 2) {
-      const pair = differentPair(devices, random);
+      const pair = differentPair(random() < 0.8 ? shown : devices, random);
       if (pair) return `link ${ref(pair[0])} ${ref(pair[1])}`;
     }
     if (roll === 3 && visibleLinks.length) {
-      const link = pick(visibleLinks, random);
-      const from = app.devices.find((device) => device.id === link.from);
-      const to = app.devices.find((device) => device.id === link.to);
-      if (from && to) return `unlink ${ref(from)} ${ref(to)}`;
+      const pair = ends(pick(visibleLinks, random));
+      if (pair) return `unlink ${ref(pair[0])} ${ref(pair[1])}`;
     }
-    if (roll === 4 && devices.length > 4) return `remove ${ref(pick(devices, random))}`;
+    if (roll === 4 && devices.length > 4) return `remove ${ref(pick(random() < 0.8 ? devices : app.devices, random))}`;
     if (roll === 5 && hosts.length) {
       const host = pick(hosts, random);
       return `ip ${ref(host)} 10.${integer(random, 1, 220)}.${integer(random, 0, 254)}.${integer(random, 1, 254)}/24`;
     }
     if (roll === 6 && switches.length) return `managed ${ref(pick(switches, random))} on`;
     if (roll === 7 && visibleLinks.length) {
-      const link = pick(visibleLinks, random);
-      const from = app.devices.find((device) => device.id === link.from);
-      const to = app.devices.find((device) => device.id === link.to);
-      if (from && to) return `linkset ${ref(from)} ${ref(to)} latency ${integer(random, 0, 250)}`;
+      const pair = ends(pick(visibleLinks, random));
+      if (pair) return `linkset ${ref(pair[0])} ${ref(pair[1])} latency ${integer(random, 0, 250)}`;
     }
     if (roll === 8) return random() < 0.55 ? "undo" : "redo";
     if (roll === 9) return `theme ${pick(["warm-light", "dark", "blueprint"], random)}`;
     if (roll === 10) return `zoom ${(integer(random, 25, 250) / 100).toFixed(2)}`;
     if (roll === 11) return `topology ${pick(["basic", "vlan-roas", "router-mesh", "wifi-vlan"], random)}`;
-    if (roll === 12 && devices.length) return `select ${ref(pick(devices, random))}`;
+    if (roll === 12 && app.devices.length) return `select ${ref(pick(app.devices, random))}`;
+    if (roll === 13 && devices.length < 30) return `add group StressGroup-${step} at ${integer(random, 20, 900)} ${integer(random, 20, 650)}`;
+    if (roll === 14 && groups.length) return `groupsize ${ref(pick(groups, random))} ${integer(random, 1, 6)}`;
+    if (roll === 15) {
+      const computers = devices.filter((device) => device.type === "computer");
+      if (computers.length) {
+        const first = integer(random, 0, computers.length - 1);
+        const count = Math.min(computers.length, integer(random, 1, 3));
+        const chosen = Array.from({ length: count }, (_, n) => computers[(first + n) % computers.length]);
+        return `group StressGathered-${step} ${chosen.map(ref).join(" ")}`;
+      }
+    }
+    if (roll === 16 && switches.length) return `collapse ${ref(pick(switches, random))}`;
+    if (roll === 17 && containers.length) return `expand ${ref(pick(containers, random))}`;
+    if (roll === 18 && app.links.length) {
+      const pair = ends(pick(random() < 0.6 ? visibleLinks.length ? visibleLinks : app.links : app.links, random));
+      if (pair) return `${random() < 0.6 ? "shut" : "noshut"} ${ref(pair[0])} ${ref(pair[1])}`;
+    }
     if (hosts.length >= 2) {
       const pair = differentPair(hosts, random);
       return `run ping ${ref(pair[0])} ${ref(pair[1])}`;

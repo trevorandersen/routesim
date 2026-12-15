@@ -1,5 +1,7 @@
 import { state } from "./state";
-import type { AppState } from "./types";
+import type { AppState, Device, Link } from "./types";
+import { isContainer } from "./device-registry";
+import { projectCables, pairKey } from "./topology";
 
 /**
  * Fast, read-only consistency checks for browser automation and bug reports.
@@ -29,6 +31,8 @@ export function diagnoseState(app: AppState): string[] {
     if (!deviceIds.has(link.to)) issues.push(`Link ${link.id} has missing endpoint ${link.to}.`);
     if (link.from === link.to) issues.push(`Link ${link.id} connects ${link.from} to itself.`);
   }
+
+  issues.push(...diagnoseContainers(app.devices, app.links));
 
   const checkDeviceRef = (label: string, id: string | null) => {
     if (id && !deviceIds.has(id)) issues.push(`${label} references missing device ${id}.`);
@@ -82,6 +86,59 @@ export function diagnoseState(app: AppState): string[] {
   }
 
   return [...new Set(issues)];
+}
+
+/**
+ * What is hidden in what, and the lines drawn for it.
+ *
+ * Ownership is recorded on both sides (a container lists what it holds; each
+ * device names the container hiding it) and the lines are derived from the
+ * cables, so both can be checked against themselves:
+ *  - a hidden device is inside a container that exists, and a shown one is in none;
+ *  - a workstation group's list and its PCs' marks agree, and it holds only client PCs;
+ *  - every cable is marked shown or hidden as the projection of the cables says,
+ *    there is exactly one line for each pair of shown elements joined by hidden
+ *    cables and no other, and a line carries no state of its own.
+ */
+export function diagnoseContainers(devices: readonly Device[], links: readonly Link[]): string[] {
+  const issues: string[] = [];
+  const byId = new Map(devices.map(device => [device.id, device]));
+  const label = (device: Device) => device.name || device.id;
+  for (const device of devices) {
+    const holder = device.collapsedBy ? byId.get(device.collapsedBy) : undefined;
+    if (device.hidden && !holder) issues.push(`${label(device)} is hidden but inside no container that exists.`);
+    if (device.hidden && holder && !isContainer(holder.type)) issues.push(`${label(device)} is hidden inside ${label(holder)}, which is not a container.`);
+    if (!device.hidden && device.collapsedBy) issues.push(`${label(device)} is shown but marked as inside ${holder ? label(holder) : device.collapsedBy}.`);
+    if (holder?.type === "group" && !(holder.config?.members ?? []).includes(device.id)) issues.push(`${label(device)} is marked as a workstation of ${label(holder)}, which does not list it.`);
+    if (device.type !== "group") continue;
+    const ids = device.config?.members ?? [];
+    if (!ids.length) issues.push(`Workstation group ${label(device)} is empty.`);
+    if (new Set(ids).size !== ids.length) issues.push(`Workstation group ${label(device)} lists a workstation twice.`);
+    for (const id of ids) {
+      const member = byId.get(id);
+      if (!member) issues.push(`Workstation group ${label(device)} lists missing device ${id}.`);
+      else if (member.type !== "computer" || member.collapsedBy !== device.id || !member.hidden) issues.push(`Workstation group ${label(device)} lists ${label(member)}, which is not one of its hidden client PCs.`);
+    }
+  }
+  const { hidden, edges } = projectCables(devices, links);
+  const wanted = new Map(edges.map(edge => [pairKey(edge.a, edge.b), edge]));
+  const drawn = new Set<string>();
+  for (const link of links) {
+    const ends = `${byId.get(link.from)?.name ?? link.from} ↔ ${byId.get(link.to)?.name ?? link.to}`;
+    if (!link.proxy) {
+      if (!!link.hidden !== hidden.has(link)) issues.push(`Cable ${ends} is ${link.hidden ? "hidden" : "drawn"} but should be ${link.hidden ? "drawn" : "hidden"}.`);
+      continue;
+    }
+    const key = pairKey(link.from, link.to);
+    if (!wanted.has(key)) issues.push(`Line ${ends} stands for no cable.`);
+    else if (drawn.has(key)) issues.push(`Line ${ends} is drawn twice.`);
+    drawn.add(key);
+    if (link.shutdown) issues.push(`Line ${ends} carries a shut flag of its own.`);
+  }
+  for (const [key, edge] of wanted) {
+    if (!drawn.has(key)) issues.push(`Hidden cables between ${byId.get(edge.a)?.name ?? edge.a} and ${byId.get(edge.b)?.name ?? edge.b} have no line.`);
+  }
+  return issues;
 }
 
 export function diagnoseRuntimeState(): string[] {

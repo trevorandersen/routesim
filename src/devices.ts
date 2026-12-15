@@ -457,6 +457,16 @@ export function addLink(fromId: string, toId: string, fromPort?: number, toPort?
   if (!from || !to) return { ok: false, error: "No such device.", warnings: [], created: false };
   // A workstation group is cabled one wire per workstation (connectGroup).
   if (from.type === "group" || to.type === "group") return connectGroup(from, to);
+  // A collapsed LAN is a drawing of a region, with no ports of its own: a cable
+  // "to" it would be a cable to nothing — one end on a node that expanding the
+  // LAN removes. (It was accepted from a switch, and answered "already linked"
+  // from a router the LAN already drew a line to.)
+  const lan = from.type === "lan" ? from : to.type === "lan" ? to : null;
+  if (lan) {
+    state.linkStartId = null;
+    sync().render();
+    return { ok: false, error: `${lan.name} is a collapsed LAN, not a device — expand it and connect ${(lan === from ? to : from).name} to a device inside it.`, warnings: [], created: false };
+  }
   const existing = state.links.find(link =>
     (link.from === fromId && link.to === toId) || (link.from === toId && link.to === fromId)
   );
@@ -1421,7 +1431,9 @@ export function expandLan(lan: Device | null | undefined): MutationResult {
   });
   state.devices = state.devices.filter(device => device.id !== lanId);
   syncView();
-  state.selectedId = lan.config?.anchorId || null;
+  // Back to the switch it was collapsed around — if that is still there (it
+  // can be removed by name while the LAN hides it).
+  state.selectedId = getDevice(lan.config?.anchorId ?? null)?.id ?? null;
   state.configuringId = null;
   state.linkStartId = null;
   sync().syncPanel();
@@ -1741,9 +1753,9 @@ export function ungroup(group: Device | null | undefined): MutationResult {
 // Rebuild everything that is DERIVED from the network, after any change to
 // devices, cables or what is hidden in what. Three things, in this order:
 //
-//  1. Groups. A group's member list is the workstations that are still there
-//     and still its own (one deleted by name leaves it); a group left with
-//     none goes.
+//  1. Containers. A group's member list is the workstations that are still
+//     there and still its own (one deleted by name leaves it); a group or
+//     collapsed LAN left holding nothing goes.
 //  2. The view of the cables (projectCables in topology.ts): a cable between
 //     two shown devices is drawn as itself, any other is hidden, and each pair
 //     of shown elements joined by hidden cables gets exactly ONE line (a
@@ -1758,7 +1770,7 @@ export function ungroup(group: Device | null | undefined): MutationResult {
 // what. Cheap when nothing is hidden. **Call it from any new mutator that adds
 // or removes devices or links.**
 export function syncView(): void {
-  pruneGroups();
+  pruneContainers();
   if (state.devices.some(device => device.hidden) || state.links.some(link => link.proxy || link.hidden)) {
     const { hidden, edges } = projectCables(state.devices, state.links);
     for (const link of state.links) {
@@ -1801,19 +1813,27 @@ function reconcileReferences(): void {
 }
 
 // A group's members are the workstations that still exist and are still its
-// own (one deleted by name leaves it); a group left with none is removed.
-function pruneGroups(): void {
-  const emptied = new Set<string>();
-  for (const group of state.devices) {
-    if (group.type !== "group") continue;
-    const members = groupMembers(group);
-    if (members.length !== (group.config?.members ?? []).length) ensureConfig(group).members = members.map(member => member.id);
-    if (!members.length) emptied.add(group.id);
+// own (one deleted by name leaves it). A container left holding nothing — a
+// group with no workstations, a collapsed LAN whose devices were all removed
+// by name — is removed: there is nothing for it to stand for or expand into.
+function pruneContainers(): void {
+  for (;;) {
+    const held = new Set<string>();
+    for (const device of state.devices) if (device.collapsedBy) held.add(device.collapsedBy);
+    const emptied = new Set<string>();
+    for (const container of state.devices) {
+      if (!isContainer(container.type)) continue;
+      if (container.type === "group") {
+        const members = groupMembers(container);
+        if (members.length !== (container.config?.members ?? []).length) ensureConfig(container).members = members.map(member => member.id);
+        if (!members.length) emptied.add(container.id);
+      } else if (!held.has(container.id)) emptied.add(container.id);
+    }
+    if (!emptied.size) return;
+    state.devices = state.devices.filter(device => !emptied.has(device.id));
+    state.links = state.links.filter(link => !emptied.has(link.from) && !emptied.has(link.to));   // only its lines: nothing is cabled to a container
+    // Again: a LAN that held only the container just removed is now empty too.
   }
-  if (!emptied.size) return;
-  state.devices = state.devices.filter(device => !emptied.has(device.id));
-  state.links = state.links.filter(link => !emptied.has(link.from) && !emptied.has(link.to));   // only its lines: nothing is cabled to a group
-  if (state.selectedId && emptied.has(state.selectedId)) state.selectedId = null;
 }
 
 // A cabled router interface IS the pair (peer, VLAN tag): the port's parent is

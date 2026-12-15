@@ -341,7 +341,7 @@ This section is the record of what has been fixed; the findings above are left a
 | D10 | Removing an imported group can delete an unrelated visible router | Fixed | `6aaea86` |
 | D11 | Link actions can change a drawing while leaving the cables live | Fixed | `1ec8e45` |
 | D12 | Grouping workstations can merge disconnected LANs on screen or hide a real cable | Fixed | `5143fa4` |
-| D13 | Imported configuration checks can pass missing values and fail identical lists | Open | |
+| D13 | Imported configuration checks can pass missing values and fail identical lists | Fixed | `1b89917` |
 | D14 | Successful self-pings score as failures | Fixed | `0307ebd` |
 | D15 | Instant DNS failures point learners at a nameserver they do not need | Fixed | `749b767` |
 | D16 | A powered-off host can still originate traffic | Fixed | `dfc340c` |

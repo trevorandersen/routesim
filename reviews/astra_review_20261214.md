@@ -347,7 +347,7 @@ This section is the record of what has been fixed; the findings above are left a
 | D16 | A powered-off host can still originate traffic | Open | |
 | D17 | The console accepts address edits that disappear on save | Open | |
 | D18 | Script export drops connected subinterfaces without an IP address | Open | |
-| D19 | Shrinking a group leaves a dangling selection | Open | |
+| D19 | Shrinking a group leaves a dangling selection | Fixed | `2aa58df` |
 | D20 | Clear leaves the previous network's packet explanation accessible | Open | |
 | D21 | The share encoder creates links its decoder refuses | Open | |
 | X1 | Grouping two PCs on unconnected switches makes an edit on one flush the other's learned MAC table | Fixed | `3a6ef0c` |

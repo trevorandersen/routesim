@@ -431,7 +431,10 @@ export function handleGlobalKeydown(event: KeyboardEvent): void {
     }
     return;
   }
-  if (event.key === "Delete" || event.key === "Backspace") deleteSelection();
+  if (event.key === "Delete" || event.key === "Backspace") {
+    const refused = deleteSelection();
+    if (refused) dom.modeLabel.textContent = mutationText(refused);
+  }
   if (event.key.toLowerCase() === "v") setTool("select");
   if (event.key.toLowerCase() === "c") armTool("computer");
   if (event.key.toLowerCase() === "e") armTool("server");
@@ -671,8 +674,11 @@ export function setupUI(): void {
     // Double-clicking a link toggles its admin status (up ⇄ shut).
     const link = findLinkAt(world);
     if (link) {
-      const updated = toggleLinkShutdown(link.id);
-      if (updated) dom.modeLabel.textContent = `${linkName(updated)} is now ${updated.shutdown ? "administratively down (shut)" : "up"}.`;
+      // The mutator says what happened to what the line stands for — the label
+      // used to be written here from the line's own flag, and so announced a
+      // shut that no cable had taken (review D11).
+      const result = toggleLinkShutdown(link.id);
+      if (result) dom.modeLabel.textContent = mutationText(result);
     }
   });
 

@@ -5544,15 +5544,21 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   }
   function deleteLink(linkId) {
     const gone = state.links.find((l) => l.id === linkId);
-    if (!gone) return false;
-    const bundle = aggregateCables(gone);
-    if (bundle.length) {
+    return !!gone && removeLink(gone).ok;
+  }
+  function removeLink(gone) {
+    const linkId = gone.id;
+    const target = linkTarget(gone);
+    if (target.kind === "region") return { ok: false, error: regionRefusal(target), warnings: [] };
+    const name = `${getDevice(gone.from)?.name ?? gone.from} \u2194 ${getDevice(gone.to)?.name ?? gone.to}`;
+    if (target.kind === "bundle") {
+      const bundle = target.cables;
       pushUndo();
       asOneChange(() => bundle.forEach((cable) => deleteLink(cable.id)));
       if (state.selectedLinkId === linkId) state.selectedLinkId = null;
       sync().syncPanel();
       sync().render();
-      return true;
+      return { ok: true, message: `Unlinked ${name} (${bundle.length} ${plural(bundle.length, "cable")}).`, warnings: [] };
     }
     pushUndo();
     const release = releaseRouterPorts([gone]);
@@ -5563,9 +5569,25 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     if (state.selectedLinkId === linkId) state.selectedLinkId = null;
     sync().syncPanel();
     linksChanged([gone.from, gone.to]);
-    return true;
+    return { ok: true, message: `Unlinked ${name}.`, warnings: [] };
   }
   function setLinkShutdown(link, down) {
+    const target = linkTarget(link);
+    if (target.kind === "region") return { ok: false, error: regionRefusal(target), warnings: [] };
+    if (target.kind === "bundle") {
+      const { cables } = target;
+      const subject = `${linkName(link)}: ${cables.length === 1 ? "its cable is" : cables.length === 2 ? "both cables are" : `all ${cables.length} cables are`}`;
+      const changing = cables.filter((cable) => !!cable.shutdown !== down);
+      if (!changing.length) return { ok: true, message: `${subject} already ${down ? "administratively down (shut)" : "up"}.`, warnings: [] };
+      pushUndo();
+      for (const cable of changing) {
+        if (down) cable.shutdown = true;
+        else delete cable.shutdown;
+      }
+      linksChanged([...new Set(changing.flatMap((cable) => [cable.from, cable.to]))]);
+      sync().syncPanel();
+      return { ok: true, message: `${subject} now ${down ? "administratively down (shut)" : "up (no shut)"}.`, warnings: [] };
+    }
     const name = linkName(link);
     if (!!link.shutdown === down) return { ok: true, message: `${name} is already ${down ? "administratively down (shut)" : "up"}.`, warnings: [] };
     pushUndo();
@@ -5578,13 +5600,15 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   function toggleLinkShutdown(linkId) {
     const link = state.links.find((l) => l.id === linkId);
     if (!link) return null;
-    setLinkShutdown(link, !link.shutdown);
+    const target = linkTarget(link);
+    const isDown = target.kind === "cable" ? !!link.shutdown : target.cables.every((cable) => cable.shutdown);
+    const result = setLinkShutdown(link, !isDown);
     state.selectedLinkId = link.id;
     state.selectedId = null;
     state.configuringId = null;
     sync().syncPanel();
     sync().render();
-    return link;
+    return result;
   }
   function setDevicePower(device, on) {
     if (device.type === "group") {
@@ -5618,8 +5642,9 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   }
   function deleteSelection() {
     if (!state.selectedId && state.selectedLinkId) {
-      deleteLink(state.selectedLinkId);
-      return;
+      const link = state.links.find((l) => l.id === state.selectedLinkId);
+      const result = link && removeLink(link);
+      return result && !result.ok ? result : void 0;
     }
     if (!state.selectedId) return;
     const selected = getDevice(state.selectedId);
@@ -6020,12 +6045,36 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     }
     return _lineCables.get(pairKey(link.from, link.to)) ?? [];
   }
-  function aggregateCables(link) {
-    if (!link?.proxy) return [];
+  function linkTarget(link) {
+    if (!link.proxy) return { kind: "cable", link };
     const a = getDevice(link.from), b = getDevice(link.to);
-    if (a?.type !== "group" && b?.type !== "group") return [];
-    if (a?.type === "lan" || b?.type === "lan") return [];
-    return cablesBehind(link);
+    const lan = a?.type === "lan" ? a : b?.type === "lan" ? b : void 0;
+    const cables = cablesBehind(link);
+    return lan ? { kind: "region", link, cables, lan, peer: lan === a ? b : a } : { kind: "bundle", link, cables };
+  }
+  function cableEnds(cable, container) {
+    const from = getDevice(cable.from), to = getDevice(cable.to);
+    const inside = (device) => {
+      for (let at = device, hops = 0; at?.hidden && at.collapsedBy && hops < 8; at = getDevice(at.collapsedBy), hops++) if (at.collapsedBy === container?.id) return true;
+      return false;
+    };
+    const [first, second] = container && !inside(from) && inside(to) ? [to, from] : [from, to];
+    return `${first?.name ?? cable.from} \u2194 ${second?.name ?? cable.to}`;
+  }
+  function regionRefusal(target) {
+    const { lan, peer, cables } = target;
+    const names = cables.slice(0, 3).map((cable) => cableEnds(cable, lan)).join(", ") + (cables.length > 3 ? ", \u2026" : "");
+    const one = cables.length === 1;
+    return `${lan.name} is a collapsed LAN: its line to ${peer?.name ?? "the device outside it"} is a drawing of ${one ? `the cable ${names}` : `${cables.length} cables (${names})`}, not a cable. Expand ${lan.name} to change ${one ? "it" : "them"}, or name the cable by its two ends.`;
+  }
+  function linkBetween(aId, bId) {
+    const joins = (link) => link.from === aId && link.to === bId || link.from === bId && link.to === aId;
+    return state.links.find((link) => !link.proxy && joins(link)) ?? state.links.find((link) => link.proxy && joins(link));
+  }
+  function aggregateCables(link) {
+    if (!link) return [];
+    const target = linkTarget(link);
+    return target.kind === "bundle" ? target.cables : [];
   }
   function groupCabling(group) {
     const byPeer = /* @__PURE__ */ new Map();
@@ -6194,6 +6243,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       }
       const wanted = new Map(edges.map((edge) => [pairKey(edge.a, edge.b), edge]));
       const kept = state.links.filter((link) => !link.proxy || wanted.delete(pairKey(link.from, link.to)));
+      for (const link of kept) if (link.proxy && link.shutdown) delete link.shutdown;
       for (const edge of wanted.values()) {
         const from = isContainer(getDevice(edge.a)?.type ?? "computer") ? edge.a : edge.b;
         kept.push({ id: newId(), from, to: from === edge.a ? edge.b : edge.a, proxy: true, collapsedBy: from });
@@ -7654,8 +7704,9 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     if (statusText) parts.push(statusText);
     return parts.join(" \xB7 ");
   }
-  function aggregateLabel(cables) {
-    return `\xD7${cables} ${cables === 1 ? "cable" : "cables"}`;
+  function aggregateLabel(cables, down = 0) {
+    const count = `\xD7${cables} ${cables === 1 ? "cable" : "cables"}`;
+    return down <= 0 ? count : down >= cables ? `${count} \xB7 down` : `${count} \xB7 ${down} down`;
   }
   function groupLabelLines(group, showAddresses) {
     const members = groupMembers(group);
@@ -7759,8 +7810,11 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const linkSelected = state.selectedLinkId === link.id;
     const active2 = linkSelected || state.selectedId === from.id || state.selectedId === to.id || state.linkStartId === from.id || state.linkStartId === to.id;
     const bundle = aggregateCables(link);
-    const captureLink = state.inspectedCapture?.linkId === link.id || bundle.some((cable) => cable.id === state.inspectedCapture?.linkId);
-    const shut = bundle.length ? bundle.every((cable) => cable.shutdown) : !!link.shutdown;
+    const behind = link.proxy ? cablesBehind(link) : [];
+    const captureLink = state.inspectedCapture?.linkId === link.id || behind.some((cable) => cable.id === state.inspectedCapture?.linkId);
+    const downCount = behind.filter((cable) => cable.shutdown).length;
+    const shut = behind.length ? downCount === behind.length : !!link.shutdown;
+    const mixed = bundle.length > 0 && downCount > 0 && !shut;
     const wireless = !!link.wireless;
     const unauth = wireless && !wifiLinkAuthenticated(link);
     const blocked = !!link.stpBlocked && !shut && !unauth;
@@ -7790,6 +7844,11 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       for (const offset of [-4, 0, 4]) {
         const nx = -dy / len * offset;
         const ny = dx / len * offset;
+        if (mixed && offset === -4) {
+          ctx.save();
+          ctx.strokeStyle = cssColor("--danger");
+          ctx.setLineDash([6, 5]);
+        } else if (mixed && offset === 0) ctx.restore();
         ctx.beginPath();
         ctx.moveTo(from.x + nx, from.y + ny);
         ctx.lineTo(to.x + nx, to.y + ny);
@@ -7826,7 +7885,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     ctx.fill();
     ctx.stroke();
     const status = linkStatusLabel({ shut, unauth, blocked, macsec });
-    const label = bundle.length ? [aggregateLabel(bundle.length), status?.text].filter(Boolean).join(" \xB7 ") : linkLabelText(link, status?.text ?? null);
+    const label = bundle.length ? [aggregateLabel(bundle.length, downCount), shut ? null : status?.text].filter(Boolean).join(" \xB7 ") : linkLabelText(link, status?.text ?? null);
     if (label) {
       ctx.globalAlpha = 1;
       ctx.font = FONT_SMALL;
@@ -17923,9 +17982,13 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     });
   }
   function renderLinkPanel(link) {
-    const bundle = aggregateCables(link);
-    if (bundle.length) {
-      renderAggregatePanel(link, bundle);
+    const target = linkTarget(link);
+    if (target.kind === "bundle") {
+      renderAggregatePanel(link, target.cables);
+      return;
+    }
+    if (target.kind === "region") {
+      renderRegionPanel(target);
       return;
     }
     const fromDev = getDevice(link.from);
@@ -18311,31 +18374,74 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     const peer = group === a ? b : a;
     if (!group || !peer) return;
     const members = new Set(group.config?.members ?? []);
+    const down = cables.filter((cable) => cable.shutdown).length;
+    const all = down === cables.length, mixed = down > 0 && !all;
     dom.detailsPanel.innerHTML = `
     ${panelHeading("Link")}
-    <p class="field-note">${escapeHtml(group.name)} \u2194 ${escapeHtml(peer.name)}: one line for ${cables.length} ${cables.length === 1 ? "cable" : "cables"}, one per workstation. Each is a real cable with its own port on ${escapeHtml(peer.name)}.</p>
+    <p class="field-note">${escapeHtml(group.name)} \u2194 ${escapeHtml(peer.name)}: one line for ${cables.length} ${cables.length === 1 ? "cable" : "cables"}, one per workstation. Each is a real cable with its own port${peer.type === "group" ? "" : ` on ${escapeHtml(peer.name)}`}.</p>
+    <div style="height: 10px"></div>
+    <div class="field">
+      <label for="aggregateShutdown">Administratively down (shut) \u2014 ${cables.length === 1 ? "the cable" : `all ${cables.length} cables`}</label>
+      <input id="aggregateShutdown" type="checkbox" ${all ? "checked" : ""}>
+      <p class="field-note">${mixed ? `${down} of ${cables.length} are shut now. Ticking shuts the rest; ` : "Applies to every cable behind this line, as one change; "}select a workstation below to shut one cable on its own.</p>
+    </div>
+    <div class="pill-row">
+      <span class="pill">${escapeHtml(group.name)}</span>
+      <span class="pill">${escapeHtml(peer.name)}</span>
+      <span class="pill ${down ? "pill-down" : ""}" id="aggregateState">${all ? "DOWN" : mixed ? `MIXED \xB7 ${down} of ${cables.length} down` : "UP"}</span>
+    </div>
     <div style="height: 10px"></div>
     <div class="field">
       <label id="aggregateCablesLabel">Cables</label>
       <div class="device-list" id="aggregateCableList" role="group" aria-labelledby="aggregateCablesLabel">
         ${cables.map((cable) => {
       const member = getDevice(members.has(cable.from) ? cable.from : cable.to);
+      const far = getDevice(member?.id === cable.from ? cable.to : cable.from);
       return `
         <button class="device-row aggregate-cable-row" data-member-id="${escapeHtml(member?.id ?? "")}" type="button">
           <span class="device-name">${escapeHtml(member?.name ?? "?")}</span>
-          <span class="device-type">${escapeHtml(peer.name)} ${escapeHtml(linkPortName(cable, peer.id) ?? "")}${cable.shutdown ? " \xB7 down" : ""}</span>
+          <span class="device-type">${escapeHtml(far?.name ?? "?")} ${escapeHtml(far ? linkPortName(cable, far.id) ?? "" : "")}${cable.shutdown ? " \xB7 down" : ""}</span>
         </button>`;
     }).join("")}
       </div>
     </div>
-    <button class="wide-button danger" id="deleteSelectedLink" type="button">Remove all ${cables.length} ${cables.length === 1 ? "cable" : "cables"}</button>
+    <button class="wide-button danger" id="deleteSelectedLink" type="button">Remove ${cables.length === 1 ? "the cable" : `all ${cables.length} cables`}</button>
   `;
+    const shutdownInput = document.getElementById("aggregateShutdown");
+    if (shutdownInput) {
+      shutdownInput.indeterminate = mixed;
+      shutdownInput.addEventListener("change", (event) => {
+        dom.modeLabel.textContent = mutationText(setLinkShutdown(link, event.target.checked));
+      });
+    }
     document.querySelectorAll(".aggregate-cable-row").forEach((row) => {
       row.addEventListener("click", () => selectInPanel(row.dataset.memberId || null));
     });
     document.getElementById("deleteSelectedLink")?.addEventListener("click", () => {
       deleteLink(link.id);
       dom.modeLabel.textContent = `Removed ${cables.length} ${cables.length === 1 ? "cable" : "cables"} between ${group.name} and ${peer.name}.`;
+    });
+  }
+  function renderRegionPanel(target) {
+    const { lan, peer, cables } = target;
+    dom.detailsPanel.innerHTML = `
+    ${panelHeading("Link")}
+    <p class="field-note">${escapeHtml(lan.name)} \u2194 ${escapeHtml(peer?.name ?? "?")}: the line a collapsed LAN draws for ${cables.length === 1 ? "the cable" : `the ${cables.length} cables`} that ${cables.length === 1 ? "leaves" : "leave"} it here. It is a drawing, not a cable, so there is nothing on it to shut, name or remove.</p>
+    <div style="height: 10px"></div>
+    <div class="field">
+      <label id="regionCablesLabel">${cables.length === 1 ? "Cable" : "Cables"} inside ${escapeHtml(lan.name)}</label>
+      <div class="device-list" role="group" aria-labelledby="regionCablesLabel">
+        ${cables.map((cable) => `
+        <div class="device-row region-cable-row">
+          <span class="device-name">${escapeHtml(cableEnds(cable, lan))}</span>
+          <span class="device-type">${cable.shutdown ? "down" : "up"}</span>
+        </div>`).join("")}
+      </div>
+    </div>
+    <button class="wide-button" id="expandRegion" type="button">Expand ${escapeHtml(lan.name)} to change ${cables.length === 1 ? "it" : "them"}</button>
+  `;
+    document.getElementById("expandRegion")?.addEventListener("click", () => {
+      dom.modeLabel.textContent = mutationText(expandLan(lan));
     });
   }
   var INSPECTOR_SECTIONS = [
@@ -21260,7 +21366,10 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       }
       return;
     }
-    if (event.key === "Delete" || event.key === "Backspace") deleteSelection();
+    if (event.key === "Delete" || event.key === "Backspace") {
+      const refused3 = deleteSelection();
+      if (refused3) dom.modeLabel.textContent = mutationText(refused3);
+    }
     if (event.key.toLowerCase() === "v") setTool("select");
     if (event.key.toLowerCase() === "c") armTool("computer");
     if (event.key.toLowerCase() === "e") armTool("server");
@@ -21469,8 +21578,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       }
       const link = findLinkAt(world);
       if (link) {
-        const updated = toggleLinkShutdown(link.id);
-        if (updated) dom.modeLabel.textContent = `${linkName(updated)} is now ${updated.shutdown ? "administratively down (shut)" : "up"}.`;
+        const result = toggleLinkShutdown(link.id);
+        if (result) dom.modeLabel.textContent = mutationText(result);
       }
     });
     const endCanvasDrag = () => {
@@ -22236,18 +22345,25 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     if (typeof a === "string") return err(a);
     const b = resolveDevice(args[1]);
     if (typeof b === "string") return err(b);
-    const link = state.links.find((l) => l.from === a.id && l.to === b.id || l.from === b.id && l.to === a.id);
+    const link = linkBetween(a.id, b.id);
     if (!link) return err(`No link between ${a.name} and ${b.name}.`);
-    deleteLink(link.id);
-    return ok(`Unlinked ${a.name} \u2194 ${b.name}.`);
+    const result = removeLink(link);
+    return result.ok ? ok(`Unlinked ${a.name} \u2194 ${b.name}.`) : err(mutationText(result));
   }
   function cmdLinkSet(args) {
     const a = resolveDevice(args[0]);
     if (typeof a === "string") return err(a);
     const b = resolveDevice(args[1]);
     if (typeof b === "string") return err(b);
-    const link = state.links.find((l) => isPhysicalLink(l) && (l.from === a.id && l.to === b.id || l.from === b.id && l.to === a.id));
+    const link = linkBetween(a.id, b.id);
     if (!link) return err(`No link between ${a.name} and ${b.name}.`);
+    const target = linkTarget(link);
+    if (target.kind === "region") return err(regionRefusal(target));
+    if (target.kind === "bundle") {
+      const example = target.cables[0];
+      const ends = example ? ` (for example ${getDevice(example.from)?.name} and ${getDevice(example.to)?.name})` : "";
+      return err(`${a.name} \u2194 ${b.name} is one line for ${target.cables.length} ${target.cables.length === 1 ? "cable" : "cables"}, and linkset changes one cable: name it by its two ends${ends}.`);
+    }
     const attr = (args[2] || "").toLowerCase();
     const value = args.slice(3).join(" ");
     if (attr === "name") {
@@ -22276,10 +22392,12 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     if (typeof a === "string") return err(a);
     const b = resolveDevice(args[1]);
     if (typeof b === "string") return err(b);
-    const link = state.links.find((l) => isPhysicalLink(l) && (l.from === a.id && l.to === b.id || l.from === b.id && l.to === a.id));
+    const link = linkBetween(a.id, b.id);
     if (!link) return err(`No link between ${a.name} and ${b.name}.`);
     const already = !!link.shutdown === down;
-    setLinkShutdown(link, down);
+    const result = setLinkShutdown(link, down);
+    if (!result.ok) return err(mutationText(result));
+    if (link.proxy) return ok(mutationText(result));
     return ok(`Link ${a.name} \u2194 ${b.name} is ${already ? "already" : "now"} ${down ? "administratively down (shut)" : "up (no shut)"}.`);
   }
   function cmdShut(args) {

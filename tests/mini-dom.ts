@@ -147,6 +147,7 @@ export class MiniElement {
   set value(v: string) { this.valueOverride = String(v); }
   get checked(): boolean { return this.checkedOverride ?? this.hasAttribute("checked"); }
   set checked(v: boolean) { this.checkedOverride = Boolean(v); }
+  indeterminate = false;   // a checkbox that stands for several things in different states
   setCustomValidity(message: string): void { this.validationMessage = message; }
   reportValidity(): boolean { return this.validationMessage === ""; }
   checkValidity(): boolean { return this.validationMessage === ""; }

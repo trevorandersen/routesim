@@ -178,9 +178,11 @@ describe("links — admin status (shutdown)", () => {
   it("toggleLinkShutdown flips state and selects the link (the canvas dbl-click path)", () => {
     const link = lan();
     expect(link.shutdown).toBeUndefined();
-    expect(toggleLinkShutdown(link.id)!.shutdown).toBe(true);
+    expect(toggleLinkShutdown(link.id)!.ok).toBe(true);   // the outcome, for the status line
+    expect(link.shutdown).toBe(true);
     expect(state.selectedLinkId).toBe(link.id);
-    expect(toggleLinkShutdown(link.id)!.shutdown).toBeUndefined(); // back up
+    expect(toggleLinkShutdown(link.id)!.ok).toBe(true);
+    expect(link.shutdown).toBeUndefined(); // back up
     expect(toggleLinkShutdown("no-such-link")).toBeNull();
   });
 });

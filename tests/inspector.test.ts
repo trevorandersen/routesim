@@ -605,7 +605,8 @@ describe("shut, power and managed recompute the spanning tree from every front d
     expect(blocked()).toBe(1);
     expect(state.undoStack.length).toBe(undoPoints + 6);
     const link = state.links.find(l => !l.stpBlocked)!;
-    expect(toggleLinkShutdown(link.id)!.shutdown).toBe(true);
+    expect(toggleLinkShutdown(link.id)!.ok).toBe(true);
+    expect(link.shutdown).toBe(true);
     expect(state.selectedLinkId).toBe(link.id);
     expect(blocked()).toBe(0);
   });

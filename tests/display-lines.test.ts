@@ -5,12 +5,18 @@
 // the network walks one, and no edit may change one while leaving the cables
 // behind it alone. These tests pin both halves — the drawing is always the
 // projection of the cables, and the network underneath never notices it.
-import { describe, it, expect, beforeEach } from "bun:test";
+import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import { registerNoopCallbacks, resetState } from "./helpers";
 import { state, undo, redo } from "../src/state";
 import { runConsoleCommand, runConsoleScript } from "../src/commands";
-import { aggregateCables, isPhysicalLink, collapseLan } from "../src/devices";
+import { aggregateCables, isPhysicalLink, collapseLan, setLinkShutdown, toggleLinkShutdown, deleteLink, deleteSelection, linkTarget } from "../src/devices";
+import { aggregateLabel } from "../src/canvas";
+import { syncPanel } from "../src/inspector";
+import { dom } from "../src/dom";
+import { installMiniDom, MiniEvent, type MiniElement } from "./mini-dom";
 import { diagnoseRuntimeState } from "../src/diagnostics";
+import { buildConfigPayload, applyConfig } from "../src/config";
+import { normaliseConfig } from "../src/normalise";
 import type { Device, Link } from "../src/types";
 
 registerNoopCallbacks();
@@ -177,5 +183,214 @@ describe("a cable whose two ends are in different groups is drawn between the gr
     expect(lines()).toEqual([]);
     expect(state.links.some(l => l.hidden)).toBe(false);
     expect(shown()).toEqual(["A", "B", "C", "R", "S1", "S2"]);
+  });
+});
+
+// ─── Review D11: an edit to a line is an edit to the cables behind it ───────
+// A drawn line is not a cable, so an edit made to the line itself changes a
+// drawing and nothing else: double-clicking a group's line announced it was
+// shut while both cables stayed up and the ping went through; `unlink` on a
+// collapsed LAN's line reported success and erased the line, leaving the cable.
+// Every edit now first works out what was pointed at (linkTarget): a cable, a
+// workstation group's bundle of cables — where the edit applies to every one,
+// as one change — or a collapsed LAN's drawing of a region, which is refused
+// in favour of expanding the LAN or naming the cable.
+describe("a workstation group's line acts on every cable behind it (D11)", () => {
+  const lab = () => build(`
+    add group Lab at 200 200
+    groupsize Lab 2
+    add switch S at 600 200
+    link Lab S
+    ip PC-1 10.0.0.1/24
+    ip PC-2 10.0.0.2/24
+  `);
+  const line = () => state.links.find(l => l.proxy)!;
+  const down = () => cables().map(l => !!l.shutdown);
+
+  it("the line resolves to a bundle of its cables; a cable resolves to itself", () => {
+    lab();
+    const target = linkTarget(line());
+    expect(target.kind).toBe("bundle");
+    expect(target.kind === "bundle" && target.cables.map(l => nameOf(l.from)).sort()).toEqual(["PC-1", "PC-2"]);
+    expect(linkTarget(cables()[0])).toEqual({ kind: "cable", link: cables()[0] });
+  });
+
+  it("double-clicking the line shuts both cables, the ping then fails, and the label says what happened", () => {
+    lab();
+    expect(pings("PC-1", "10.0.0.2")).toBe(true);
+    const undoPoints = state.undoStack.length;
+    const result = toggleLinkShutdown(line().id)!;
+    expect(result).toMatchObject({ ok: true, message: "Lab ↔ S: both cables are now administratively down (shut)." });
+    expect(down()).toEqual([true, true]);
+    expect(line().shutdown).toBeUndefined();                  // the line itself holds no state
+    expect(state.undoStack.length).toBe(undoPoints + 1);      // one change
+    expect(state.selectedLinkId).toBe(line().id);
+    expect(pings("PC-1", "10.0.0.2")).toBe(false);
+    undo();
+    expect(down()).toEqual([false, false]);
+    expect(pings("PC-1", "10.0.0.2")).toBe(true);
+    redo();
+    expect(down()).toEqual([true, true]);
+  });
+
+  it("the console names the line: shut Lab S / noshut Lab S", () => {
+    lab();
+    expect(run("shut Lab S")).toMatchObject({ ok: true, output: ["Lab ↔ S: both cables are now administratively down (shut)."] });
+    expect(down()).toEqual([true, true]);
+    expect(run("shut Lab S").output).toEqual(["Lab ↔ S: both cables are already administratively down (shut)."]);
+    expect(run("noshut Lab S").output).toEqual(["Lab ↔ S: both cables are now up (no shut)."]);
+    expect(down()).toEqual([false, false]);
+    expect(pings("PC-1", "10.0.0.2")).toBe(true);
+  });
+
+  it("a mixed state is shown as mixed, and a toggle from it shuts the rest", () => {
+    lab();
+    expect(run("shut PC-1 S").ok).toBe(true);
+    expect(down()).toEqual([true, false]);
+    expect(aggregateLabel(2, 1)).toBe("×2 cables · 1 down");
+    expect(aggregateLabel(2, 0)).toBe("×2 cables");
+    expect(aggregateLabel(2, 2)).toBe("×2 cables · down");
+    expect(toggleLinkShutdown(line().id)!.message).toBe("Lab ↔ S: both cables are now administratively down (shut).");
+    expect(down()).toEqual([true, true]);
+    expect(toggleLinkShutdown(line().id)!.message).toBe("Lab ↔ S: both cables are now up (no shut).");
+    expect(down()).toEqual([false, false]);
+  });
+
+  it("an unchanged request takes no undo point", () => {
+    lab();
+    const undoPoints = state.undoStack.length;
+    expect(setLinkShutdown(line(), false)).toMatchObject({ ok: true, message: "Lab ↔ S: both cables are already up." });
+    expect(state.undoStack.length).toBe(undoPoints);
+  });
+
+  it("linkset on the line is refused with the cable to name instead — it never edits the line", () => {
+    lab();
+    const result = run("linkset Lab S latency 20");
+    expect(result.ok).toBe(false);
+    expect(result.output.join(" ")).toBe("Lab ↔ S is one line for 2 cables, and linkset changes one cable: name it by its two ends (for example PC-1 and S).");
+    expect(state.links.some(l => l.latency)).toBe(false);
+  });
+
+  it("a line carried in from a file holds no state of its own", () => {
+    lab();
+    const file = JSON.parse(JSON.stringify(buildConfigPayload()));
+    file.links.find((l: { proxy?: boolean }) => l.proxy).shutdown = true;   // what the old double-click left in a saved file
+    applyConfig(normaliseConfig(file));
+    expect(line().shutdown).toBeUndefined();
+    expect(down()).toEqual([false, false]);
+    expect(aggregateCables(line()).length).toBe(2);
+  });
+
+  describe("in the inspector", () => {
+    let mini: ReturnType<typeof installMiniDom>;
+    beforeEach(() => { mini = installMiniDom(); });
+    afterEach(() => mini.uninstall());
+    const el = (id: string): MiniElement => {
+      const found = mini.panel.getElementById(id);
+      if (!found) throw new Error(`#${id} not rendered`);
+      return found;
+    };
+    const select = (link: Link) => { state.selectedId = null; state.configuringId = null; state.selectedLinkId = link.id; syncPanel(); };
+
+    it("the line's panel has one shut control for all its cables, and shows a mixed state", () => {
+      lab();
+      select(line());
+      expect(el("aggregateState").textContent).toBe("UP");
+      const box = el("aggregateShutdown");
+      box.checked = true; box.dispatchEvent(new MiniEvent("change"));
+      expect(down()).toEqual([true, true]);
+      expect(dom.modeLabel.textContent).toBe("Lab ↔ S: both cables are now administratively down (shut).");
+      select(line());
+      expect(el("aggregateState").textContent).toBe("DOWN");
+      expect(el("aggregateShutdown").checked).toBe(true);
+      run("noshut PC-2 S");
+      select(line());
+      expect(el("aggregateState").textContent).toBe("MIXED · 1 of 2 down");
+      expect(el("aggregateShutdown").indeterminate).toBe(true);
+    });
+  });
+});
+
+describe("a collapsed LAN's line is a drawing of a region: an edit to it is refused (D11)", () => {
+  const small = () => build(`
+    add computer A at 100 100
+    add switch S at 300 100
+    add router R at 500 100
+    link A S
+    link S R
+    ip A 10.0.0.2/24
+    gateway A 10.0.0.1
+    interface R S ip 10.0.0.1/24
+    collapse S as Small
+  `);
+  const line = () => state.links.find(l => l.proxy)!;
+  const REFUSAL = "Small is a collapsed LAN: its line to R is a drawing of the cable S ↔ R, not a cable. Expand Small to change it, or name the cable by its two ends.";
+
+  it("the line resolves to a region, with the cables that cross the LAN's edge", () => {
+    small();
+    const target = linkTarget(line());
+    expect(target.kind).toBe("region");
+    expect(target.kind === "region" && [target.lan.name, target.cables.map(l => `${nameOf(l.from)}–${nameOf(l.to)}`)]).toEqual(["Small", ["S–R"]]);
+  });
+
+  it("unlink Small R is refused, says why, and A still reaches R — nothing was erased", () => {
+    small();
+    const before = { lines: lines(), cables: cableNames(), undo: state.undoStack.length };
+    const result = run("unlink Small R");
+    expect(result).toMatchObject({ ok: false, output: [REFUSAL] });
+    expect({ lines: lines(), cables: cableNames(), undo: state.undoStack.length }).toEqual(before);
+    expect(pings("A", "10.0.0.1")).toBe(true);
+  });
+
+  it("shut, linkset, the canvas double-click and the Delete key are refused the same way", () => {
+    small();
+    const before = { lines: lines(), undo: state.undoStack.length };
+    expect(run("shut Small R")).toMatchObject({ ok: false, output: [REFUSAL] });
+    expect(run("linkset Small R latency 20")).toMatchObject({ ok: false, output: [REFUSAL] });
+    expect(toggleLinkShutdown(line().id)).toMatchObject({ ok: false, error: REFUSAL });
+    expect(deleteLink(line().id)).toBe(false);
+    state.selectedId = null; state.selectedLinkId = line().id;
+    expect(deleteSelection()).toMatchObject({ ok: false, error: REFUSAL });
+    expect({ lines: lines(), undo: state.undoStack.length }).toEqual(before);
+    expect(cables().some(l => l.shutdown || l.latency)).toBe(false);
+    expect(line().shutdown).toBeUndefined();
+  });
+
+  it("naming the cable itself still works while the LAN is collapsed, and the line then reads down", () => {
+    small();
+    expect(run("shut S R")).toMatchObject({ ok: true, output: ["Link S ↔ R is now administratively down (shut)."] });
+    expect(pings("A", "10.0.0.1")).toBe(false);
+    expect(run("unlink S R").ok).toBe(true);
+    expect(lines()).toEqual([]);                              // the cable went, so its line did
+  });
+
+  it("with several cables behind one line, the refusal counts and lists them", () => {
+    build(`
+      add switch S1 at 300 100
+      add switch S2 at 300 300
+      add router R at 500 200
+      link S1 S2
+      link S1 R
+      link S2 R
+      collapse S1 as Core
+    `);
+    expect(run("unlink Core R").output).toEqual(["Core is a collapsed LAN: its line to R is a drawing of 2 cables (S1 ↔ R, S2 ↔ R), not a cable. Expand Core to change them, or name the cable by its two ends."]);
+  });
+
+  describe("in the inspector", () => {
+    let mini: ReturnType<typeof installMiniDom>;
+    beforeEach(() => { mini = installMiniDom(); });
+    afterEach(() => mini.uninstall());
+
+    it("the line's panel lists the real cables and offers to expand — no name, shut or delete control", () => {
+      small();
+      state.selectedId = null; state.configuringId = null; state.selectedLinkId = line().id; syncPanel();
+      const id = (name: string) => mini.panel.getElementById(name);
+      expect([id("selectedLinkName"), id("selectedLinkShutdown"), id("deleteLink"), id("aggregateShutdown")]).toEqual([null, null, null, null]);
+      expect([...mini.panel.querySelectorAll(".region-cable-row")].map(row => row.textContent.replace(/\s+/g, " ").trim())).toEqual(["S ↔ R up"]);
+      id("expandRegion")!.click();
+      expect(shown()).toEqual(["A", "R", "S"]);
+      expect(dom.modeLabel.textContent).toBe("Expanded Small.");
+    });
   });
 });

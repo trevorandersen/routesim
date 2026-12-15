@@ -11,7 +11,7 @@ import {
   getDevice, isVisibleDevice, connectedIds, linkedPortsFor, linksFor, wifiLinkAuthenticated,
   linkName, isPhysicalLink,
   routerInterfacesWithNames, routerInterfaceFor, routerInterfaceForName, switchInterfacesWithNames,
-  deleteSelection, deleteLink, collapseLan, expandLan, ungroup, resizeGroup, groupMembers, groupOf, groupCabling, aggregateCables, linkPortName, isPoweredOff, GROUP_MAX_SIZE, configureDevice, hasHostname, applyHostname, deviceNameBlockReason,
+  deleteSelection, deleteLink, collapseLan, expandLan, ungroup, resizeGroup, groupMembers, groupOf, groupCabling, aggregateCables, linkTarget, cableEnds, type LinkTarget, linkPortName, isPoweredOff, GROUP_MAX_SIZE, configureDevice, hasHostname, applyHostname, deviceNameBlockReason,
   setLinkShutdown, setDevicePower, setSwitchManaged
 } from "./devices";
 import {
@@ -935,8 +935,13 @@ export function bindFirewallControls(device: Device, chains: string[]): void {
 
 // Renders the inspector panel for a selected link (frame history + clear).
 function renderLinkPanel(link: Link): void {
-  const bundle = aggregateCables(link);
-  if (bundle.length) { renderAggregatePanel(link, bundle); return; }
+  // What was selected decides the panel: a cable gets its fields; a group's
+  // line gets the cables it stands for and one control for all of them; a
+  // collapsed LAN's line gets the cables and the way to reach them — never the
+  // cable fields, which would edit a drawing (review D11).
+  const target = linkTarget(link);
+  if (target.kind === "bundle") { renderAggregatePanel(link, target.cables); return; }
+  if (target.kind === "region") { renderRegionPanel(target); return; }
   const fromDev = getDevice(link.from);
   const toDev = getDevice(link.to);
   const history = link.frameHistory || [];
@@ -1353,31 +1358,78 @@ function renderAggregatePanel(link: Link, cables: Link[]): void {
   const peer = group === a ? b : a;
   if (!group || !peer) return;
   const members = new Set(group.config?.members ?? []);
+  const down = cables.filter(cable => cable.shutdown).length;
+  const all = down === cables.length, mixed = down > 0 && !all;
   dom.detailsPanel.innerHTML = `
     ${panelHeading("Link")}
-    <p class="field-note">${escapeHtml(group.name)} ↔ ${escapeHtml(peer.name)}: one line for ${cables.length} ${cables.length === 1 ? "cable" : "cables"}, one per workstation. Each is a real cable with its own port on ${escapeHtml(peer.name)}.</p>
+    <p class="field-note">${escapeHtml(group.name)} ↔ ${escapeHtml(peer.name)}: one line for ${cables.length} ${cables.length === 1 ? "cable" : "cables"}, one per workstation. Each is a real cable with its own port${peer.type === "group" ? "" : ` on ${escapeHtml(peer.name)}`}.</p>
+    <div style="height: 10px"></div>
+    <div class="field">
+      <label for="aggregateShutdown">Administratively down (shut) — ${cables.length === 1 ? "the cable" : `all ${cables.length} cables`}</label>
+      <input id="aggregateShutdown" type="checkbox" ${all ? "checked" : ""}>
+      <p class="field-note">${mixed ? `${down} of ${cables.length} are shut now. Ticking shuts the rest; ` : "Applies to every cable behind this line, as one change; "}select a workstation below to shut one cable on its own.</p>
+    </div>
+    <div class="pill-row">
+      <span class="pill">${escapeHtml(group.name)}</span>
+      <span class="pill">${escapeHtml(peer.name)}</span>
+      <span class="pill ${down ? "pill-down" : ""}" id="aggregateState">${all ? "DOWN" : mixed ? `MIXED · ${down} of ${cables.length} down` : "UP"}</span>
+    </div>
     <div style="height: 10px"></div>
     <div class="field">
       <label id="aggregateCablesLabel">Cables</label>
       <div class="device-list" id="aggregateCableList" role="group" aria-labelledby="aggregateCablesLabel">
         ${cables.map(cable => {
           const member = getDevice(members.has(cable.from) ? cable.from : cable.to);
+          const far = getDevice(member?.id === cable.from ? cable.to : cable.from);
           return `
         <button class="device-row aggregate-cable-row" data-member-id="${escapeHtml(member?.id ?? "")}" type="button">
           <span class="device-name">${escapeHtml(member?.name ?? "?")}</span>
-          <span class="device-type">${escapeHtml(peer.name)} ${escapeHtml(linkPortName(cable, peer.id) ?? "")}${cable.shutdown ? " · down" : ""}</span>
+          <span class="device-type">${escapeHtml(far?.name ?? "?")} ${escapeHtml(far ? linkPortName(cable, far.id) ?? "" : "")}${cable.shutdown ? " · down" : ""}</span>
         </button>`;
         }).join("")}
       </div>
     </div>
-    <button class="wide-button danger" id="deleteSelectedLink" type="button">Remove all ${cables.length} ${cables.length === 1 ? "cable" : "cables"}</button>
+    <button class="wide-button danger" id="deleteSelectedLink" type="button">Remove ${cables.length === 1 ? "the cable" : `all ${cables.length} cables`}</button>
   `;
+  const shutdownInput = document.getElementById("aggregateShutdown") as HTMLInputElement | null;
+  if (shutdownInput) {
+    shutdownInput.indeterminate = mixed;   // some shut, some up: neither ticked nor clear
+    shutdownInput.addEventListener("change", (event) => {
+      dom.modeLabel.textContent = mutationText(setLinkShutdown(link, (event.target as HTMLInputElement).checked));
+    });
+  }
   document.querySelectorAll<HTMLElement>(".aggregate-cable-row").forEach(row => {
     row.addEventListener("click", () => selectInPanel(row.dataset.memberId || null));
   });
   document.getElementById("deleteSelectedLink")?.addEventListener("click", () => {
     deleteLink(link.id);
     dom.modeLabel.textContent = `Removed ${cables.length} ${cables.length === 1 ? "cable" : "cables"} between ${group.name} and ${peer.name}.`;
+  });
+}
+
+// A collapsed LAN's line: a drawing of where the LAN ends, standing for the
+// cables that cross that edge. It has no fields of its own to edit — the panel
+// shows the real cables and how to get at them.
+function renderRegionPanel(target: Extract<LinkTarget, { kind: "region" }>): void {
+  const { lan, peer, cables } = target;
+  dom.detailsPanel.innerHTML = `
+    ${panelHeading("Link")}
+    <p class="field-note">${escapeHtml(lan.name)} ↔ ${escapeHtml(peer?.name ?? "?")}: the line a collapsed LAN draws for ${cables.length === 1 ? "the cable" : `the ${cables.length} cables`} that ${cables.length === 1 ? "leaves" : "leave"} it here. It is a drawing, not a cable, so there is nothing on it to shut, name or remove.</p>
+    <div style="height: 10px"></div>
+    <div class="field">
+      <label id="regionCablesLabel">${cables.length === 1 ? "Cable" : "Cables"} inside ${escapeHtml(lan.name)}</label>
+      <div class="device-list" role="group" aria-labelledby="regionCablesLabel">
+        ${cables.map(cable => `
+        <div class="device-row region-cable-row">
+          <span class="device-name">${escapeHtml(cableEnds(cable, lan))}</span>
+          <span class="device-type">${cable.shutdown ? "down" : "up"}</span>
+        </div>`).join("")}
+      </div>
+    </div>
+    <button class="wide-button" id="expandRegion" type="button">Expand ${escapeHtml(lan.name)} to change ${cables.length === 1 ? "it" : "them"}</button>
+  `;
+  document.getElementById("expandRegion")?.addEventListener("click", () => {
+    dom.modeLabel.textContent = mutationText(expandLan(lan));
   });
 }
 

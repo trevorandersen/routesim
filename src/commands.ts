@@ -11,7 +11,7 @@ import { state, undo, redo, undoBlockReason, sync, pushUndo, pushUndoSnapshot, n
 import { USER_ADDABLE_TYPES, isHost, isDot1xSupplicant, defaultPortCount, isContainer } from "./device-registry";
 import { dom } from "./dom";
 import {
-  addDevice, addLink, deleteLink, deleteSelection, clearNetwork, collapseLan, expandLan, gatherGroup, resizeGroup, groupMembers,
+  addDevice, addLink, removeLink, linkBetween, linkTarget, regionRefusal, deleteSelection, clearNetwork, collapseLan, expandLan, gatherGroup, resizeGroup, groupMembers,
   getDevice, moveDevice, linkName, deviceNameBlockReason, routerInterfacesWithNames, isPhysicalLink, linkedPortsFor, linkPortName, setLinkShutdown, setDevicePower, setSwitchManaged } from "./devices";
 import {
   startSimulation, stopSimulation, pauseSimulation, resumeSimulation, stepOnce, animatedRunBlockReason, takePreemptionNote,
@@ -157,14 +157,15 @@ function cmdUnlink(args: string[]): CommandResult {
   if (typeof a === "string") return err(a);
   const b = resolveDevice(args[1]);
   if (typeof b === "string") return err(b);
-  const link = state.links.find(l =>
-    (l.from === a.id && l.to === b.id) || (l.from === b.id && l.to === a.id));
+  const link = linkBetween(a.id, b.id);
   if (!link) return err(`No link between ${a.name} and ${b.name}.`);
-  // Route through deleteLink so the removal is undoable and recomputes spanning
+  // Route through the mutator so the removal is undoable and recomputes spanning
   // tree — a direct state.links filter left both stale (a redundant link removed
-  // this way kept the survivor's port wrongly blocked until the next run).
-  deleteLink(link.id);
-  return ok(`Unlinked ${a.name} ↔ ${b.name}.`);
+  // this way kept the survivor's port wrongly blocked until the next run). It
+  // also knows what a LINE stands for: a group's line unplugs every cable behind
+  // it, and a collapsed LAN's line is refused rather than erased (review D11).
+  const result = removeLink(link);
+  return result.ok ? ok(`Unlinked ${a.name} ↔ ${b.name}.`) : err(mutationText(result));
 }
 
 function cmdLinkSet(args: string[]): CommandResult {
@@ -173,9 +174,17 @@ function cmdLinkSet(args: string[]): CommandResult {
   if (typeof a === "string") return err(a);
   const b = resolveDevice(args[1]);
   if (typeof b === "string") return err(b);
-  const link = state.links.find(l => isPhysicalLink(l) &&
-    ((l.from === a.id && l.to === b.id) || (l.from === b.id && l.to === a.id)));
+  const link = linkBetween(a.id, b.id);
   if (!link) return err(`No link between ${a.name} and ${b.name}.`);
+  // linkset changes ONE cable. A line is not one: say which cables it stands
+  // for instead of "No link" (or of editing the drawing).
+  const target = linkTarget(link);
+  if (target.kind === "region") return err(regionRefusal(target));
+  if (target.kind === "bundle") {
+    const example = target.cables[0];
+    const ends = example ? ` (for example ${getDevice(example.from)?.name} and ${getDevice(example.to)?.name})` : "";
+    return err(`${a.name} ↔ ${b.name} is one line for ${target.cables.length} ${target.cables.length === 1 ? "cable" : "cables"}, and linkset changes one cable: name it by its two ends${ends}.`);
+  }
   const attr = (args[2] || "").toLowerCase();
   const value = args.slice(3).join(" "); // names may contain spaces
   // pushUndo per-branch, AFTER value validation — a rejected linkset must not
@@ -203,11 +212,14 @@ function cmdLinkState(args: string[], down: boolean): CommandResult {
   if (typeof a === "string") return err(a);
   const b = resolveDevice(args[1]);
   if (typeof b === "string") return err(b);
-  const link = state.links.find(l => isPhysicalLink(l) &&
-    ((l.from === a.id && l.to === b.id) || (l.from === b.id && l.to === a.id)));
+  const link = linkBetween(a.id, b.id);
   if (!link) return err(`No link between ${a.name} and ${b.name}.`);
   const already = !!link.shutdown === down;
-  setLinkShutdown(link, down);   // the mutator the inspector toggle and the canvas double-click use
+  const result = setLinkShutdown(link, down);   // the mutator the inspector toggle and the canvas double-click use
+  // A line: the mutator says what it stood for and what became of each cable
+  // (a group's line), or why it was refused (a collapsed LAN's).
+  if (!result.ok) return err(mutationText(result));
+  if (link.proxy) return ok(mutationText(result));
   return ok(`Link ${a.name} ↔ ${b.name} is ${already ? "already" : "now"} ${down ? "administratively down (shut)" : "up (no shut)"}.`);
 }
 function cmdShut(args: string[]): CommandResult { return cmdLinkState(args, true); }

@@ -3,7 +3,7 @@ import { state, colors } from "./state";
 import { dom } from "./dom";
 import { cssColor, prefixOf } from "./utils";
 import { DEVICE_SPECS, isHost } from "./device-registry";
-import { getDevice, isVisibleDevice, routerInterfacesWithNames, linkedPortsFor, wifiLinkAuthenticated, macsecState, placementPreview, findDeviceAt, aggregateCables, groupMembers, isPoweredOff, GROUP_DEFAULT_SIZE } from "./devices";
+import { getDevice, isVisibleDevice, routerInterfacesWithNames, linkedPortsFor, wifiLinkAuthenticated, macsecState, placementPreview, findDeviceAt, aggregateCables, cablesBehind, groupMembers, isPoweredOff, GROUP_DEFAULT_SIZE } from "./devices";
 import { isRootBridge } from "./stp";
 import { memoPortModes } from "./normalise";
 import { getVlanForDevice } from "./simulation";
@@ -140,9 +140,12 @@ export function linkLabelText(link: Pick<Link, "name" | "latency" | "loss">, sta
   return parts.join(" · ");
 }
 
-// The text on a workstation group's aggregate line: how many cables it is.
-export function aggregateLabel(cables: number): string {
-  return `×${cables} ${cables === 1 ? "cable" : "cables"}`;
+// The text on a workstation group's aggregate line: how many cables it is,
+// and how many of them are shut — "· 3 down" when only some are (a mixed
+// line), "· down" when all are.
+export function aggregateLabel(cables: number, down = 0): string {
+  const count = `×${cables} ${cables === 1 ? "cable" : "cables"}`;
+  return down <= 0 ? count : down >= cables ? `${count} · down` : `${count} · ${down} down`;
 }
 
 // The lines under a workstation group's name: how many workstations it stands
@@ -282,9 +285,15 @@ export function drawLink(link: Link): void {
   // workstation: it is drawn as three parallel strands and labelled with the
   // count, glows for a packet captured on any of them, and reads "down" only
   // when every one of them is shut.
+  // Any line's state is read from the cables behind it — a line holds none of
+  // its own (a collapsed LAN's line used to show its own flag, which nothing
+  // real ever set).
   const bundle = aggregateCables(link);
-  const captureLink = state.inspectedCapture?.linkId === link.id || bundle.some(cable => cable.id === state.inspectedCapture?.linkId);
-  const shut = bundle.length ? bundle.every(cable => cable.shutdown) : !!link.shutdown;
+  const behind = link.proxy ? cablesBehind(link) : [];
+  const captureLink = state.inspectedCapture?.linkId === link.id || behind.some(cable => cable.id === state.inspectedCapture?.linkId);
+  const downCount = behind.filter(cable => cable.shutdown).length;
+  const shut = behind.length ? downCount === behind.length : !!link.shutdown;
+  const mixed = bundle.length > 0 && downCount > 0 && !shut;   // some of a group's cables are shut
   const wireless = !!link.wireless;
   // A wireless association with a wrong password never authenticates — draw it
   // red/dotted so it's clearly not a working link.
@@ -323,6 +332,9 @@ export function drawLink(link: Link): void {
     for (const offset of [-4, 0, 4]) {
       const nx = -dy / len * offset;
       const ny = dx / len * offset;
+      // A mixed line — some cables shut, some up — draws one strand as down.
+      if (mixed && offset === -4) { ctx.save(); ctx.strokeStyle = cssColor("--danger"); ctx.setLineDash([6, 5]); }
+      else if (mixed && offset === 0) ctx.restore();
       ctx.beginPath();
       ctx.moveTo(from.x + nx, from.y + ny);
       ctx.lineTo(to.x + nx, to.y + ny);
@@ -368,7 +380,7 @@ export function drawLink(link: Link): void {
   // the active colour) can no longer hide the cue.
   const status = linkStatusLabel({ shut, unauth, blocked, macsec });
   const label = bundle.length
-    ? [aggregateLabel(bundle.length), status?.text].filter(Boolean).join(" · ")
+    ? [aggregateLabel(bundle.length, downCount), shut ? null : status?.text].filter(Boolean).join(" · ")
     : linkLabelText(link, status?.text ?? null);
   if (label) {
     ctx.globalAlpha = 1;

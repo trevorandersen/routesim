@@ -746,20 +746,28 @@ export function linkPortName(link: Link, deviceId: string): string | null {
   return index >= 0 ? `Ethernet${index + 1}` : null;
 }
 
-// Remove a link by id. Returns true if one was removed.
+// Remove a link by id. Returns true if one was removed (removeLink says why not).
 export function deleteLink(linkId: string): boolean {
   const gone = state.links.find(l => l.id === linkId);
-  if (!gone) return false;
-  // A group's aggregate line stands for one cable per workstation: removing it
-  // unplugs them all, as one undo point.
-  const bundle = aggregateCables(gone);
-  if (bundle.length) {
+  return !!gone && removeLink(gone).ok;
+}
+
+// Remove what a link stands for. A cable is unplugged. A workstation group's
+// line unplugs every cable behind it, as one undo point. A collapsed LAN's line
+// is refused (linkTarget): erasing the drawing would leave the cable in place.
+export function removeLink(gone: Link): MutationResult {
+  const linkId = gone.id;
+  const target = linkTarget(gone);
+  if (target.kind === "region") return { ok: false, error: regionRefusal(target), warnings: [] };
+  const name = `${getDevice(gone.from)?.name ?? gone.from} ↔ ${getDevice(gone.to)?.name ?? gone.to}`;
+  if (target.kind === "bundle") {
+    const bundle = target.cables;
     pushUndo();
     asOneChange(() => bundle.forEach(cable => deleteLink(cable.id)));
     if (state.selectedLinkId === linkId) state.selectedLinkId = null;
     sync().syncPanel();
     sync().render();
-    return true;
+    return { ok: true, message: `Unlinked ${name} (${bundle.length} ${plural(bundle.length, "cable")}).`, warnings: [] };
   }
   pushUndo();
   const release = releaseRouterPorts([gone]);
@@ -772,7 +780,7 @@ export function deleteLink(linkId: string): boolean {
   // Later implicit ports renumber (flush the learnt MACs), and removing a
   // redundant link can unblock the surviving one.
   linksChanged([gone.from, gone.to]);
-  return true;
+  return { ok: true, message: `Unlinked ${name}.`, warnings: [] };
 }
 
 // ─── Shared state mutators: admin status, power, switch management ────────────
@@ -783,8 +791,25 @@ export function deleteLink(linkId: string): boolean {
 // roles stayed on screen until the next run (review R46). Every front door now
 // calls the one mutator, which recomputes BEFORE the panel re-renders.
 
-// Take a cable out of service (shut) or put it back (no shut).
+// Take a cable out of service (shut) or put it back (no shut). Pointed at a
+// workstation group's line, it applies to EVERY cable behind the line, as one
+// change — the line itself holds no state, so setting a flag on it changed a
+// drawing while the cables carried on (review D11). Pointed at a collapsed
+// LAN's line, it is refused.
 export function setLinkShutdown(link: Link, down: boolean): MutationResult {
+  const target = linkTarget(link);
+  if (target.kind === "region") return { ok: false, error: regionRefusal(target), warnings: [] };
+  if (target.kind === "bundle") {
+    const { cables } = target;
+    const subject = `${linkName(link)}: ${cables.length === 1 ? "its cable is" : cables.length === 2 ? "both cables are" : `all ${cables.length} cables are`}`;
+    const changing = cables.filter(cable => !!cable.shutdown !== down);
+    if (!changing.length) return { ok: true, message: `${subject} already ${down ? "administratively down (shut)" : "up"}.`, warnings: [] };
+    pushUndo();
+    for (const cable of changing) { if (down) cable.shutdown = true; else delete cable.shutdown; }
+    linksChanged([...new Set(changing.flatMap(cable => [cable.from, cable.to]))]);
+    sync().syncPanel();
+    return { ok: true, message: `${subject} now ${down ? "administratively down (shut)" : "up (no shut)"}.`, warnings: [] };
+  }
   const name = linkName(link);
   if (!!link.shutdown === down) return { ok: true, message: `${name} is already ${down ? "administratively down (shut)" : "up"}.`, warnings: [] };
   pushUndo();
@@ -797,18 +822,22 @@ export function setLinkShutdown(link: Link, down: boolean): MutationResult {
   return { ok: true, message: `${name} is now ${down ? "administratively down (shut)" : "up (no shut)"}.`, warnings: [] };
 }
 
-// Flip a link's admin status (shut ⇄ up) and select it. Returns the link (with
-// its new state) or null if not found. Backs the canvas double-click gesture.
-export function toggleLinkShutdown(linkId: string): Link | null {
+// Flip a link's admin status (shut ⇄ up) and select it. Returns what happened
+// — for the status line — or null if there is no such link. Backs the canvas
+// double-click gesture. A group's line with every cable shut comes back up;
+// with none or only some shut, the rest are shut (a mixed line is made whole).
+export function toggleLinkShutdown(linkId: string): MutationResult | null {
   const link = state.links.find(l => l.id === linkId);
   if (!link) return null;
-  setLinkShutdown(link, !link.shutdown);   // takes the undo point first, so undo also restores the selection
+  const target = linkTarget(link);
+  const isDown = target.kind === "cable" ? !!link.shutdown : target.cables.every(cable => cable.shutdown);
+  const result = setLinkShutdown(link, !isDown);   // takes the undo point first, so undo also restores the selection
   state.selectedLinkId = link.id;
   state.selectedId = null;
   state.configuringId = null;
   sync().syncPanel();
   sync().render();
-  return link;
+  return result;
 }
 
 // Power a device on or off. A powered-off switch leaves the spanning tree (and
@@ -850,11 +879,14 @@ export function setSwitchManaged(device: Device, managed: boolean): MutationResu
   return { ok: true, message: `${device.name} is now ${managed ? "managed" : "unmanaged"}.`, warnings: [] };
 }
 
-export function deleteSelection(): void {
+// Delete what is selected. Returns a result only when there is something to
+// say that the redraw does not already show — a refusal.
+export function deleteSelection(): MutationResult | void {
   // A selected link deletes first (devices and links are mutually exclusive).
   if (!state.selectedId && state.selectedLinkId) {
-    deleteLink(state.selectedLinkId);
-    return;
+    const link = state.links.find(l => l.id === state.selectedLinkId);
+    const result = link && removeLink(link);
+    return result && !result.ok ? result : undefined;
   }
   if (!state.selectedId) return;
   const selected = getDevice(state.selectedId);
@@ -1445,17 +1477,67 @@ export function cablesBehind(link: Link | null | undefined): Link[] {
   return _lineCables.get(pairKey(link.from, link.to)) ?? [];
 }
 
-// The cables behind a workstation group's AGGREGATE line (empty for any other
-// link): a line with a group at an end and no collapsed LAN at the other. That
-// line is the group's own — removing or shutting it acts on every cable it
-// stands for. A collapsed LAN's line is not: it is a drawing of a region, and
-// an edit to it is refused in favour of expanding the LAN (lineOfLan).
-export function aggregateCables(link: Link | null | undefined): Link[] {
-  if (!link?.proxy) return [];
+// What a link the user pointed at IS — asked before anything edits it, by
+// every front door (the mutators call it, so the canvas, the inspector and the
+// console cannot disagree):
+//
+//  - "cable"   a real cable or wireless association. Edits apply to it.
+//  - "bundle"  a workstation group's aggregate line. The cables behind it are
+//              the group's own, one per workstation, so the line is a handle
+//              for all of them: shut, no-shut and remove apply to every cable,
+//              as one change.
+//  - "region"  a collapsed LAN's line to something outside it. It is a drawing
+//              of where a region ends, standing for whichever cables cross that
+//              edge; an edit to it is refused (regionRefusal) in favour of
+//              expanding the LAN or naming the cable.
+//
+// A line never holds state of its own: nothing sets a flag on one.
+export type LinkTarget =
+  | { kind: "cable"; link: Link }
+  | { kind: "bundle"; link: Link; cables: Link[] }
+  | { kind: "region"; link: Link; cables: Link[]; lan: Device; peer: Device | undefined };
+
+export function linkTarget(link: Link): LinkTarget {
+  if (!link.proxy) return { kind: "cable", link };
   const a = getDevice(link.from), b = getDevice(link.to);
-  if (a?.type !== "group" && b?.type !== "group") return [];
-  if (a?.type === "lan" || b?.type === "lan") return [];
-  return cablesBehind(link);
+  const lan = a?.type === "lan" ? a : b?.type === "lan" ? b : undefined;
+  const cables = cablesBehind(link);
+  return lan ? { kind: "region", link, cables, lan, peer: lan === a ? b : a } : { kind: "bundle", link, cables };
+}
+
+// A cable named by its two ends, the end inside `container` first.
+export function cableEnds(cable: Link, container?: Device): string {
+  const from = getDevice(cable.from), to = getDevice(cable.to);
+  const inside = (device: Device | undefined) => {
+    for (let at = device, hops = 0; at?.hidden && at.collapsedBy && hops < 8; at = getDevice(at.collapsedBy), hops++) if (at.collapsedBy === container?.id) return true;
+    return false;
+  };
+  const [first, second] = container && !inside(from) && inside(to) ? [to, from] : [from, to];
+  return `${first?.name ?? cable.from} ↔ ${second?.name ?? cable.to}`;
+}
+
+// Why a collapsed LAN's line cannot be edited, and what to do instead.
+export function regionRefusal(target: Extract<LinkTarget, { kind: "region" }>): string {
+  const { lan, peer, cables } = target;
+  const names = cables.slice(0, 3).map(cable => cableEnds(cable, lan)).join(", ") + (cables.length > 3 ? ", …" : "");
+  const one = cables.length === 1;
+  return `${lan.name} is a collapsed LAN: its line to ${peer?.name ?? "the device outside it"} is a drawing of ${one ? `the cable ${names}` : `${cables.length} cables (${names})`}, not a cable. `
+    + `Expand ${lan.name} to change ${one ? "it" : "them"}, or name the cable by its two ends.`;
+}
+
+// The link two devices name, for a command: the real cable between them
+// (shown or hidden), else the line drawn between them.
+export function linkBetween(aId: string, bId: string): Link | undefined {
+  const joins = (link: Link) => (link.from === aId && link.to === bId) || (link.from === bId && link.to === aId);
+  return state.links.find(link => !link.proxy && joins(link)) ?? state.links.find(link => link.proxy && joins(link));
+}
+
+// The cables behind a workstation group's aggregate line (empty for any other
+// link — a cable, or a collapsed LAN's line).
+export function aggregateCables(link: Link | null | undefined): Link[] {
+  if (!link) return [];
+  const target = linkTarget(link);
+  return target.kind === "bundle" ? target.cables : [];
 }
 
 // What a group is cabled to: each device its workstations reach, with the
@@ -1652,6 +1734,7 @@ export function syncView(): void {
     }
     const wanted = new Map(edges.map(edge => [pairKey(edge.a, edge.b), edge]));
     const kept = state.links.filter(link => !link.proxy || wanted.delete(pairKey(link.from, link.to)));   // the first line of each wanted pair
+    for (const link of kept) if (link.proxy && link.shutdown) delete link.shutdown;   // a line holds no state of its own (a file may carry one)
     for (const edge of wanted.values()) {
       // Drawn from the container: a LAN or group at `from`, as collapse always made them.
       const from = isContainer(getDevice(edge.a)?.type ?? "computer") ? edge.a : edge.b;

@@ -4865,6 +4865,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   }
   function resetCaptureState() {
     state.simulation.capture = [];
+    state.simulation.trace = null;
     state.savedCaptures = [];
     state.dock.captureView = "live";
     state.dock.compareBaseId = "";

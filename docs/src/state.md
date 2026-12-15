@@ -64,3 +64,7 @@ A bridge's MAC table is learnt state derived from the cabling it was learnt over
 Covered by `tests/mac-flush.test.ts`; benchmarked as `flushLearnedMacs — 30 switches`.
 
 **`restoreSnapshot`** now drops terminal sessions whose device the restored topology lacks (`dropTerminalSessions` with just those ids), so undoing an add cannot leave a tab — or the active terminal — pointing at a vanished device. It also calls the `syncTerminal` bridge: the open shell's prompt is drawn from the restored devices (its hostname), and a router CLI mode that pointed at configuration the restore removed is reconciled there (`reconcileRouterSession`, [terminal.md](terminal.md); review R33). `tests/lifecycle.test.ts` pins all of this with `diagnoseState`.
+
+## Captures and the run trace end with their network
+
+`resetCaptureState()` drops everything recorded about past runs — the live capture, the saved captures, the inspected frame, **and `simulation.trace`**, the frames a headless `run` keeps for `why`. Every path that replaces the network calls it: Clear (`clearNetwork`), a load or import (`applyConfigWithoutUndo`), undo and redo (`restoreSnapshot`). The trace is what `why` reads first, and it was the one thing missed: after Clear, `why` still explained the previous network's last run, naming "a removed device" on an empty canvas (review D20). An ordinary edit or a look around does not clear it — the trace is cleared by the next run. Pinned by `tests/trace-lifetime.test.ts`.

@@ -702,8 +702,13 @@ export function syncUndoButton(): void {
 // Every path that replaces or tears down the topology (load/import, Clear,
 // undo/redo) calls this so neither the live nor saved captures can dangle
 // against a gone network. (Mid-run paths reset the live capture themselves.)
+// The trace a headless `run` leaves for `why` is a capture too, and the one
+// `why` reads FIRST: it was missed here, so after Clear `why` still explained
+// the last run of the network that had gone — "a removed device sent this…" on
+// an empty canvas (review D20).
 export function resetCaptureState(): void {
   state.simulation.capture = [];
+  state.simulation.trace = null;
   state.savedCaptures = [];
   state.dock.captureView = "live";
   state.dock.compareBaseId = "";

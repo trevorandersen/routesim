@@ -353,4 +353,4 @@ This section is the record of what has been fixed; the findings above are left a
 | X1 | Grouping two PCs on unconnected switches makes an edit on one flush the other's learned MAC table | Fixed | `3a6ef0c` |
 | X2 | One group link runs the spanning tree and the panel sync once per workstation, showing partial states | Fixed | `6df6f4d` |
 | X3 | A switch-only command (`vlan`) is accepted on a PC | Fixed | `19e91d5` |
-| X4 | An edit that changes nothing takes an undo point and empties the redo stack | Open | |
+| X4 | An edit that changes nothing takes an undo point and empties the redo stack | Fixed | `4d18eb1` |

@@ -97,9 +97,14 @@ describe("pause freezes the run (R10)", () => {
     pauseSimulation();
     resumeSimulation();
 
-    // Drive the resumed dot to the end of its wire.
+    // Drive the resumed dot to the end of its wire — a millisecond PAST it, not
+    // exactly onto it. Resume rebases startTime onto performance.now(), a large
+    // float, so `(startTime + span) - startTime` can come out a hair under
+    // `span` and leave progress at 0.99999…: the dot is then delivered by the
+    // next frame, as in a browser, but this test delivers only one tick. Ticking
+    // exactly on the boundary made it fail about one full run in seven.
     const t = state.simulation.transits[0];
-    animationTick(t.startTime + span(t));
+    animationTick(t.startTime + span(t) + 1);
     expect(state.simulation.capture.some(c => c.linkId === linkId)).toBe(true);
 
     stopSimulation();

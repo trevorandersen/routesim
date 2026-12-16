@@ -69,6 +69,8 @@ does not know (an imported scenario) restores as a plain network.
 A stored session that cannot be read — damaged, or written by a version this
 one cannot parse — is **discarded with a reason** (`The autosaved session could
 not be read, so it was discarded.`) and the page opens on the built-in network.
+If the browser will not let it be removed, the message says that instead of
+claiming it is gone (review R10).
 
 **A shared link beats the restore.** When the address bar carries `#net=…`, the
 link's network is opened *over* the restored session as one undo point: the

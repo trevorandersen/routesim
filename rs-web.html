@@ -24703,9 +24703,9 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       if (!session || typeof session !== "object" || !session.config) throw new Error("not a session");
       applyConfigWithoutUndo(parseConfig(JSON.stringify(session.config)));
     } catch {
-      remove(AUTOSAVE_KEY);
+      const gone = remove(AUTOSAVE_KEY);
       lastWritten = null;
-      dom.modeLabel.textContent = "The autosaved session could not be read, so it was discarded.";
+      dom.modeLabel.textContent = gone ? "The autosaved session could not be read, so it was discarded." : "The autosaved session could not be read, and this browser would not let it be removed, so this message may come back \u2014 clearing this site's data in the browser's settings removes it.";
       return false;
     }
     resumeSession(session, options.keepInstantDns);

@@ -264,6 +264,19 @@ describe("restoring", () => {
     }
   });
 
+  it("one that cannot be removed either is not called discarded (R10)", () => {
+    store.setItem(AUTOSAVE_KEY, "{not json");
+    store.removeItem = () => { throw new Error("SecurityError"); };
+    expect(boot()).toBe(false);
+    expect(dom.modeLabel.textContent).toBe("The autosaved session could not be read, and this browser would not let it be removed, so this message may come back — clearing this site's data in the browser's settings removes it.");
+    expect(store.data.get(AUTOSAVE_KEY)).toBe("{not json");
+    expect(state.devices.length).toBeGreaterThan(0);
+    store.removeItem = MemoryStore.prototype.removeItem;            // the next visit, with the store working again
+    expect(boot()).toBe(false);
+    expect(dom.modeLabel.textContent).toBe("The autosaved session could not be read, so it was discarded.");
+    expect(store.data.has(AUTOSAVE_KEY)).toBe(false);
+  });
+
   it("says when it was saved: the time today, the date before that", () => {
     expect(savedAtText(new Date(2026, 10, 17, 9, 5).toISOString(), NOW)).toBe("at 09:05");
     expect(savedAtText(new Date(2026, 10, 3, 18, 40).toISOString(), NOW)).toBe("on 3 Nov at 18:40");

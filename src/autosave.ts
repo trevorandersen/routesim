@@ -158,9 +158,12 @@ export function restoreAutosave(options: { keepInstantDns?: boolean; now?: Date 
   } catch {
     // Written by a version this one cannot read, or damaged: it will never
     // load, so do not keep tripping over it.
-    remove(AUTOSAVE_KEY);
+    // Whether it went is the store's to say (review R10).
+    const gone = remove(AUTOSAVE_KEY);
     lastWritten = null;
-    dom.modeLabel.textContent = "The autosaved session could not be read, so it was discarded.";
+    dom.modeLabel.textContent = gone
+      ? "The autosaved session could not be read, so it was discarded."
+      : "The autosaved session could not be read, and this browser would not let it be removed, so this message may come back — clearing this site's data in the browser's settings removes it.";
     return false;
   }
   // The scenario and name-resolution mode that stood with the network.

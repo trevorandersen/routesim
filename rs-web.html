@@ -21261,6 +21261,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     dom.modeLabel.textContent = "Exported topology script.";
   }
   function runImportedScript(text) {
+    const mark = undoMark();
     pushUndo();
     const wasComposite = state.isApplyingCompositeChange;
     state.isApplyingCompositeChange = true;
@@ -21270,9 +21271,11 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     } finally {
       state.isApplyingCompositeChange = wasComposite;
     }
+    const unchanged = retractEmptyUndo(mark) ? " Nothing changed." : "";
     const rejected = results.filter((r) => !r.ok);
-    if (!rejected.length) return `Ran imported script (${results.length} lines).`;
-    return `Imported script: ${rejected.length} of ${results.length} lines rejected \u2014 first: ${rejected[0].output.join(" ")}`;
+    if (!results.length) return "The script has no commands in it \u2014 nothing was run.";
+    if (!rejected.length) return `Ran imported script (${results.length} line${results.length === 1 ? "" : "s"}).${unchanged}`;
+    return `Imported script: ${rejected.length} of ${results.length} lines rejected \u2014 first: ${rejected[0].output.join(" ")}${unchanged}`;
   }
   async function importScript() {
     const text = await pickFile("text/plain,.txt,.routesim,.json");
@@ -22583,6 +22586,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       const to = app.devices.find((device) => device.id === link.to);
       return from && to ? [from, to] : null;
     };
+    if (app.redoStack.length && random() < 0.4) return "redo";
     const roll = integer(random, 0, 19);
     if (roll === 0 && devices.length < 18) {
       const type = pick(["computer", "server", "switch", "router", "firewall", "hub"], random);
@@ -23552,14 +23556,12 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   function cmdUndo() {
     const blocked = undoBlockReason();
     if (blocked) return err(blocked);
-    undo();
-    return ok("Undone.");
+    return undo() ? ok("Undone.") : err("Nothing to undo.");
   }
   function cmdRedo() {
     const blocked = undoBlockReason();
     if (blocked) return err(blocked);
-    redo();
-    return ok("Redone.");
+    return redo() ? ok("Redone.") : err("Nothing to redo.");
   }
   function cmdExport() {
     const script = exportTopologyScript();

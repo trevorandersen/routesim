@@ -166,6 +166,6 @@ describe("script import — one undo point and an honest report (G1-03)", () => 
     expect(msg).toContain("Unknown command");
     _undo();
     expect(_state.devices).toHaveLength(0);                     // one undo reverts the whole import
-    expect(_runImported("add computer Q at 0 0")).toBe("Ran imported script (1 lines).");
+    expect(_runImported("add computer Q at 0 0")).toBe("Ran imported script (1 line).");
   });
 });

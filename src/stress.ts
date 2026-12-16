@@ -74,6 +74,10 @@ function nextCommand(app: AppState, step: number, random: () => number): string 
     const to = app.devices.find(device => device.id === link.to);
     return from && to ? [from, to] : null;
   };
+  // Redo only means anything straight after an undo, before the next edit ends
+  // the branch: drawn like any other command it was almost always empty (and
+  // answered "Redone." regardless, so the run looked as if it covered redo).
+  if (app.redoStack.length && random() < 0.4) return "redo";
   const roll = integer(random, 0, 19);
 
   if (roll === 0 && devices.length < 18) {

@@ -1113,12 +1113,12 @@ function cmdLoad(args: string[]): CommandResult {
 function cmdUndo(): CommandResult {
   const blocked = undoBlockReason();
   if (blocked) return err(blocked);
-  undo(); return ok("Undone.");
+  return undo() ? ok("Undone.") : err("Nothing to undo.");
 }
 function cmdRedo(): CommandResult {
   const blocked = undoBlockReason();
   if (blocked) return err(blocked);
-  redo(); return ok("Redone.");
+  return redo() ? ok("Redone.") : err("Nothing to redo.");
 }
 
 function cmdExport(): CommandResult {

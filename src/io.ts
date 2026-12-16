@@ -5,7 +5,7 @@
  * A network can also travel as a link (share-link.ts is the codec; the two
  * actions that use it are at the end of this file).
  */
-import { state, pushUndo, undoBlockReason } from "./state";
+import { state, pushUndo, undoMark, retractEmptyUndo, undoBlockReason } from "./state";
 import { dom } from "./dom";
 import { buildConfigPayload, parseConfig, applyConfig, applyConfigWithoutUndo } from "./config";
 import { encodeShare, decodeShare, shareTokenFromHash, shareUrl, pageBase, SHARE_LONG_LINK, ShareTooLargeError, SHARE_MAX_BYTES } from "./share-link";
@@ -132,7 +132,15 @@ export function exportScript(): void {
 // results used to be discarded, so every import said "Ran imported script.").
 // Returns the status line; exported so the behaviour is testable without a
 // file picker.
+//
+// The import is one operation, settled as a whole (review R3): a script that
+// changes nothing — only comments, every line rejected, every value already so —
+// leaves the undo and redo history as it found it; one that succeeds in part
+// keeps what it did, in one undo step (lines after a rejected one still run).
+// If its last line starts an animated run, that run is part of the import: the
+// one point stays until the run is over and covers what it changes too.
 export function runImportedScript(text: string): string {
+  const mark = undoMark();
   pushUndo();
   // Restore the flag rather than clearing it: an import fired while another
   // composite change is open (the tutorial) must not end that one early.
@@ -140,9 +148,11 @@ export function runImportedScript(text: string): string {
   state.isApplyingCompositeChange = true;
   let results;
   try { results = runConsoleScript(text); } finally { state.isApplyingCompositeChange = wasComposite; }
+  const unchanged = retractEmptyUndo(mark) ? " Nothing changed." : "";
   const rejected = results.filter(r => !r.ok);
-  if (!rejected.length) return `Ran imported script (${results.length} lines).`;
-  return `Imported script: ${rejected.length} of ${results.length} lines rejected — first: ${rejected[0].output.join(" ")}`;
+  if (!results.length) return "The script has no commands in it — nothing was run.";
+  if (!rejected.length) return `Ran imported script (${results.length} line${results.length === 1 ? "" : "s"}).${unchanged}`;
+  return `Imported script: ${rejected.length} of ${results.length} lines rejected — first: ${rejected[0].output.join(" ")}${unchanged}`;
 }
 
 export async function importScript(): Promise<void> {

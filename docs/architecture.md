@@ -379,7 +379,7 @@ Many paths replace the whole network. All of them must leave no trace of the pre
 | Undo and redo | `state.undo` / `redo` → `restoreSnapshot` | `sync().stopSimulation` | Drops sessions for devices the snapshot lacks |
 | Clear the network | `devices.clearNetwork` | device callback `stopSimulation` | Sessions, captures, selection |
 | Scenario Check (and any headless run) | `scenario-ui.runActiveScenarioCheck` → `runSimulationHeadless` | `engine.beginRun` (with a surfaced note) | Headless checks then run on a quiet model; a queued network boot is cancelled |
-| Script import | `io.runImportedScript` | per command | One undo point for the whole script |
+| Script import | `io.runImportedScript` | per command | One undo point for the whole script, withdrawn if nothing changed; an animated last line is part of it |
 
 `diagnoseState()` in `diagnostics.ts` is the executable form of these guarantees. `tests/lifecycle.test.ts` drives each path mid-run and asserts the result is empty. `window.routesim.diagnose()` runs the same check in the live app.
 

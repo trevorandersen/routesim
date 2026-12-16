@@ -13,6 +13,7 @@ import { buildPingEvents, buildDhcpEvents, buildConnectEvents, buildResolveEvent
 import { buildScanEvents } from "./security/offensive/attacks";
 import { CURRICULUM } from "./scenario-library";
 import { isNetworkLevel } from "./levels";
+import { DEVICE_SPECS, isHost } from "./device-registry";
 import { runSimulationHeadless } from "./engine";
 import type { SimResult } from "./engine";
 import { explainFailedRun } from "./explain";
@@ -125,6 +126,34 @@ export const CONFIG_CHECK_FIELDS: Readonly<Record<string, ConfigFieldKind>> = {
   httpEnabled: "flag", httpTitle: "text",
   managed: "flag", role: "text", ruleLang: "text", ssid: "text", wifiPassword: "text",
 };
+// Which devices have each field at all. A field a device cannot have is not "not
+// set" on it: `managed == false` used to pass on a computer, and "no address"
+// on a switch, so a goal naming the wrong device was met by the mistake itself
+// (review R8). Asked when the check is graded, not at import: the device may be
+// replaced, or its management turned on, while the learner works.
+type FieldHolder = { has: (d: Device) => boolean; who: string };
+const HOSTS: FieldHolder = { has: d => isHost(d.type), who: "a computer, laptop or server" };
+const SERVERS: FieldHolder = { has: d => d.type === "server", who: "a server" };
+const WIFI: FieldHolder = { has: d => d.type === "laptop" || d.type === "access-point", who: "a laptop or an access point" };
+const CONFIG_FIELD_HOLDERS: Readonly<Record<string, FieldHolder>> = {
+  ipv4Address: HOSTS, prefixLength: HOSTS, ipSource: HOSTS, gatewayIpv4Address: HOSTS,
+  dnsServerIp: HOSTS, openPorts: HOSTS, ipForward: HOSTS,
+  macAddress: { has: d => isHost(d.type) || (d.type === "switch" && !!d.config?.managed), who: "a computer, laptop, server or managed switch" },
+  dnsmasqRunning: SERVERS, dhcpRangeStart: SERVERS, dhcpRangeEnd: SERVERS, dhcpRouterIp: SERVERS,
+  httpEnabled: SERVERS, httpTitle: SERVERS,
+  managed: { has: d => d.type === "switch", who: "a switch" },
+  role: { has: d => d.type === "router", who: "a router" },
+  ruleLang: { has: d => d.type === "router" || d.type === "firewall", who: "a router or firewall" },
+  ssid: WIFI, wifiPassword: WIFI,
+};
+// Why this device cannot meet a check on this field, whatever it expects — or null.
+function fieldMissing(device: Device, field: string): string | null {
+  const holder = CONFIG_FIELD_HOLDERS[field];
+  if (holder.has(device)) return null;
+  const kind = device.type === "switch" && !device.config?.managed ? "an unmanaged switch" : DEVICE_SPECS[device.type]?.label ?? device.type;
+  return `${device.name} (${kind}) has no ${field} setting — that belongs to ${holder.who}, so this goal cannot be met on ${device.name}.`;
+}
+
 const CONFIG_KIND_WORDS: Record<ConfigFieldKind, string> = {
   text: "text, or null for \"not set\"", number: "a number, or null for \"not set\"",
   flag: "true or false", numbers: "a list of whole numbers, or null for \"none\"",
@@ -147,10 +176,8 @@ function configCheckIssue(k: Record<string, unknown>): string | null {
 }
 
 // A flag nobody has touched is stored as nothing at all; it reads as its default.
-function flagDefault(device: Device, field: string): boolean | undefined {
-  if (field === "dnsmasqRunning") return device.type === "server" ? true : undefined;   // only a server runs it
-  return false;
-}
+// (Only devices that have the flag get here — fieldMissing.)
+const flagDefault = (field: string): boolean => field === "dnsmasqRunning";
 const notSet = (v: unknown) => v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0);
 
 // Does the device's stored value meet the expectation? (The check passed
@@ -158,7 +185,7 @@ const notSet = (v: unknown) => v === undefined || v === null || v === "" || (Arr
 function configMatches(device: Device, field: string, expected: unknown): boolean {
   const kind = CONFIG_CHECK_FIELDS[field];
   const stored = (device.config as Record<string, unknown> | undefined)?.[field];
-  if (kind === "flag") return (typeof stored === "boolean" ? stored : flagDefault(device, field)) === expected;
+  if (kind === "flag") return (typeof stored === "boolean" ? stored : flagDefault(field)) === expected;
   if (notSet(expected)) return notSet(stored);
   if (kind === "numbers") {
     if (!Array.isArray(stored)) return false;
@@ -332,12 +359,14 @@ function evaluate(check: ScenarioCheck): boolean {
   if (check.kind === "config") {
     const d = resolve(check.device);
     if (!d) return because(missing(check.device));
+    const none = fieldMissing(d, check.field);
+    if (none) return because(none);
     // The field is one of CONFIG_CHECK_FIELDS and `equals` has its kind (import
     // validated both); configMatches defines the comparison.
     const fields: Record<string, unknown> | undefined = d.config;
     const stored = fields?.[check.field];
     // An untouched flag is shown as what it is in effect (its default).
-    const actual = CONFIG_CHECK_FIELDS[check.field] === "flag" && typeof stored !== "boolean" ? flagDefault(d, check.field) : stored;
+    const actual = CONFIG_CHECK_FIELDS[check.field] === "flag" && typeof stored !== "boolean" ? flagDefault(check.field) : stored;
     const show = (v: unknown) => notSet(v) ? "not set" : JSON.stringify(v);
     return configMatches(d, check.field, check.equals)
       || because(`${d.name}'s ${check.field} is ${show(actual)}; the goal needs ${notSet(check.equals) ? "it not set" : JSON.stringify(check.equals)}.`);

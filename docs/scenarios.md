@@ -55,8 +55,10 @@ A `config` check is data from a file, so both halves are defined in `scenarios.t
 |---|---|---|
 | text | `ipv4Address`, `ipSource`, `gatewayIpv4Address`, `macAddress`, `dnsServerIp`, `dhcpRangeStart`, `dhcpRangeEnd`, `dhcpRouterIp`, `httpTitle`, `role`, `ruleLang`, `ssid`, `wifiPassword` | a string, compared exactly; `null` (or `""`) for "not set" |
 | number | `prefixLength` | a number; `null` for "not set" — `0` is a value, not "not set" |
-| flag | `ipForward`, `dnsmasqRunning`, `httpEnabled`, `managed` | `true` or `false`. A flag nobody has touched reads as its default (`false`; `dnsmasqRunning` is `true` on a server and nothing at all on any other device, so it matches neither) |
+| flag | `ipForward`, `dnsmasqRunning`, `httpEnabled`, `managed` | `true` or `false`. A flag nobody has touched reads as its default (`false`; for `dnsmasqRunning`, `true`) |
 | numbers | `openPorts` | a list of whole numbers compared as a **set** — order and repeats do not matter; `null` or `[]` for "none" |
+
+**The device must have the field** (`CONFIG_FIELD_HOLDERS`, review R8). A computer has no management to be off and a switch has no address to be missing, so `managed == false` on a PC or `ipv4Address == null` on a switch **fails**, with the reason (`A (Client PC) has no managed setting — that belongs to a switch…`); it used to pass, and a goal naming the wrong device was met by the mistake. Addresses, ports and forwarding belong to hosts; DHCP, DNS and web settings to a server; `managed` to a switch (and `macAddress` to a *managed* one as well as hosts); `role` to a router; `ruleLang` to a router or firewall; WiFi settings to a laptop or access point. It is asked when the goal is graded, not at import, because the learner may change the device meanwhile.
 
 **`equals` is required.** A check that leaves it out is refused at import (`"x" check 2 has no "equals" — say what gatewayIpv4Address must be (null for "not set")`), as is a field that is not in the table (the message lists the ones that are) and an expectation of the wrong kind (`expects prefixLength to equal "24", but prefixLength holds a number…`). Structures (interfaces, tables, rules) are not readable by a `config` check — use a behavioural check (`ping`, `tcp`, `dhcp`, …) for those. Tested in `tests/config-checks.test.ts`.
 

@@ -123,3 +123,52 @@ describe("grading: what equals means, value by value (D13)", () => {
     for (const equals of [null, "", "x"]) expect(passes("Nobody", "ipv4Address", equals)).toBe(false);
   });
 });
+
+describe("a field the device cannot have: no expectation is met, and the reason says whose it is (R8)", () => {
+  beforeEach(() => {
+    expect(runConsoleScript("add router R\nadd firewall F\nadd laptop L\nadd access-point AP\nadd hub H\nadd kali K").filter(r => !r.ok)).toEqual([]);
+  });
+
+  it("the reviewer's three: a computer is not unmanaged, a switch has no open ports and no address", () => {
+    expect(grade("A", "managed", false)).toMatchObject({ passed: false, why: ["A (Client PC) has no managed setting — that belongs to a switch, so this goal cannot be met on A."] });
+    expect(grade("S", "openPorts", [])).toMatchObject({ passed: false, why: ["S (an unmanaged switch) has no openPorts setting — that belongs to a computer, laptop or server, so this goal cannot be met on S."] });
+    expect(passes("S", "ipv4Address", null)).toBe(false);
+  });
+
+  // Who has what, device by device: everything not listed fails for every value.
+  const has: Record<string, string[]> = {
+    A: ["ipv4Address", "prefixLength", "ipSource", "gatewayIpv4Address", "macAddress", "dnsServerIp", "openPorts", "ipForward"],
+    S: ["managed"], R: ["role", "ruleLang"], F: ["ruleLang"], AP: ["ssid", "wifiPassword"], H: [],
+  };
+  has.K = has.A;
+  has.L = [...has.A, "ssid", "wifiPassword"];
+  has.SRV = [...has.A, "dnsmasqRunning", "dhcpRangeStart", "dhcpRangeEnd", "dhcpRouterIp", "httpEnabled", "httpTitle"];
+  for (const [name, fields] of Object.entries(has)) {
+    it(`${name}: ${fields.join(", ") || "nothing"}`, () => {
+      for (const [field, kind] of Object.entries(CONFIG_CHECK_FIELDS)) {
+        const values: unknown[] = kind === "flag" ? [true, false] : kind === "numbers" ? [null, [], [80]] : kind === "number" ? [null, 0, 24] : [null, "", "x"];
+        const results = values.map(v => grade(name, field, v));
+        const refused = results.filter(r => r.why?.[0].includes(`has no ${field} setting`));
+        expect([field, refused.length]).toEqual([field, fields.includes(field) ? 0 : values.length]);
+        if (!fields.includes(field)) expect(results.some(r => r.passed)).toBe(false);
+      }
+    });
+  }
+
+  it("is asked when graded: a switch has a MAC address of its own only while it is managed", () => {
+    const want = "02:00:00:00:00:0A";
+    expect(passes("S", "macAddress", want)).toBe(false);
+    expect(runConsoleScript("managed S on\nmac S 02:00:00:00:00:0a").every(r => r.ok)).toBe(true);
+    expect(passes("S", "macAddress", want)).toBe(true);
+    runConsoleScript("managed S off");
+    expect(grade("S", "macAddress", want).why![0]).toContain("S (an unmanaged switch) has no macAddress setting");
+  });
+
+  it("every built-in scenario asks its config questions of a device that has the field", () => {
+    for (const s of SCENARIOS) for (const c of s.checks) {
+      if (c.kind !== "config") continue;
+      const type = (s.topology as { devices: { name: string; type: string }[] }).devices.find(d => d.name === c.device)?.type;
+      expect([s.id, type]).toEqual([s.id, "laptop"]);                 // today: the two WiFi goals
+    }
+  });
+});

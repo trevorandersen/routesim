@@ -113,7 +113,7 @@ The record of what has been done about the findings; the review above is left as
 
 | ID | Finding | Status | Commit |
 |---|---|---|---|
-| R1 | X4 removes the undo point of a run still in progress | Open | |
+| R1 | X4 removes the undo point of a run still in progress | Fixed | `04d782b` |
 | R2 | The surfaces exit test passes with all edits disabled | Open | |
 | R3 | Importing a script that changes nothing destroys the redo history | Open | |
 | R4 | A repeated SONiC VLAN assignment forgets learnt addresses | Open | |

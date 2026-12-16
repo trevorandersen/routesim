@@ -114,8 +114,19 @@ export function processAtSwitch(device: Device, frame: EthernetFrame, fromDevice
     // keyed by address alone each sighting overwrote the other's VLAN, so
     // traffic to the router was flooded forever (review D09). An entry with no
     // VLAN recorded (learnt while unmanaged, or typed without one) is adopted.
-    const existing = config.macTable.find((e) => e.macAddress === frame.srcMac && (!vlanStr || !e.vlan || e.vlan === vlanStr));
-    if (existing) {
+    const known = config.macTable.filter((e) => e.macAddress === frame.srcMac && (!vlanStr || !e.vlan || e.vlan === vlanStr));
+    // A STATIC entry is configuration: somebody said where this address lives,
+    // and traffic does not overrule them. Learning used to rewrite its port —
+    // the entry went on calling itself STATIC while it moved (review R7). What
+    // the switch saw is still worth telling: the binding may be a mistake, and
+    // replies will follow it, not the sender.
+    const fixed = known.find(e => e.type === "STATIC");
+    const existing = fixed ?? known[0];
+    if (fixed) {
+      logStep(device, "sim-learn", fixed.port === ingressPortName
+        ? `${frame.srcMac} is a STATIC entry on ${fixed.port} — nothing to learn`
+        : `${frame.srcMac} arrived on ${ingressPortName}, but its STATIC entry says ${fixed.port} — a static entry is not moved by traffic, so frames to it still go to ${fixed.port}`);
+    } else if (existing) {
       existing.port = ingressPortName;
       if (vlanStr) existing.vlan = vlanStr;
     } else {
@@ -126,7 +137,7 @@ export function processAtSwitch(device: Device, frame: EthernetFrame, fromDevice
         vlan: vlanStr
       });
     }
-    logStep(device, "sim-learn", `MAC learn ${frame.srcMac} → ${ingressPortName}${managed ? ` (VLAN ${ingressVlan})` : ""}`);
+    if (!fixed) logStep(device, "sim-learn", `MAC learn ${frame.srcMac} → ${ingressPortName}${managed ? ` (VLAN ${ingressVlan})` : ""}`);
   }
 
   // Can this egress port carry this VLAN? The one rule (devices.ts), asked on

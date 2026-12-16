@@ -10861,8 +10861,12 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     if (ingressPortName && frame.srcMac !== BROADCAST_MAC) {
       config.macTable = normaliseMacTable(config.macTable || []);
       const vlanStr = managed ? String(ingressVlan || 1) : "";
-      const existing = config.macTable.find((e) => e.macAddress === frame.srcMac && (!vlanStr || !e.vlan || e.vlan === vlanStr));
-      if (existing) {
+      const known2 = config.macTable.filter((e) => e.macAddress === frame.srcMac && (!vlanStr || !e.vlan || e.vlan === vlanStr));
+      const fixed = known2.find((e) => e.type === "STATIC");
+      const existing = fixed ?? known2[0];
+      if (fixed) {
+        logStep(device, "sim-learn", fixed.port === ingressPortName ? `${frame.srcMac} is a STATIC entry on ${fixed.port} \u2014 nothing to learn` : `${frame.srcMac} arrived on ${ingressPortName}, but its STATIC entry says ${fixed.port} \u2014 a static entry is not moved by traffic, so frames to it still go to ${fixed.port}`);
+      } else if (existing) {
         existing.port = ingressPortName;
         if (vlanStr) existing.vlan = vlanStr;
       } else {
@@ -10873,7 +10877,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
           vlan: vlanStr
         });
       }
-      logStep(device, "sim-learn", `MAC learn ${frame.srcMac} \u2192 ${ingressPortName}${managed ? ` (VLAN ${ingressVlan})` : ""}`);
+      if (!fixed) logStep(device, "sim-learn", `MAC learn ${frame.srcMac} \u2192 ${ingressPortName}${managed ? ` (VLAN ${ingressVlan})` : ""}`);
     }
     const portCarriesVlan = (portName, vlan) => vlanViewCarries(vlanView, portName, vlan);
     const isBroadcast = frame.dstMac === BROADCAST_MAC;

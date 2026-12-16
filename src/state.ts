@@ -658,15 +658,15 @@ function persistentDevice(device: Device): Device {
   return kept === config ? device : { ...device, config: kept };
 }
 
-export function networkSnapshot(): string {
+export function networkSnapshot(selection: Selection = state): string {
   return JSON.stringify({
     devices: state.devices.map(persistentDevice),
     links: state.links.map(l => {
       const { frameHistory, stpBlocked, ...rest } = l;   // per-wire history and the derived STP block
       return rest;
     }),
-    selectedId: state.selectedId,
-    configuringId: state.configuringId,
+    selectedId: selection.selectedId,
+    configuringId: selection.configuringId,
     nameCounters: { ...state.nameCounters },
     // What a load changes besides the topology: the active scenario (its goal
     // banner belongs to the network it was loaded with) and the name-resolution
@@ -683,34 +683,110 @@ export function pushUndo(): void {
   pushUndoSnapshot(networkSnapshot());
 }
 
+// An undo point an EDIT takes (the engine takes a run's with pushRunUndo).
 export function pushUndoSnapshot(snapshot: string): void {
-  if (state.undoStack[state.undoStack.length - 1] !== snapshot) {
-    state.undoStack.push(snapshot);
-    const dropped = state.undoStack.length > 80 ? state.undoStack.shift() : undefined;
-    lastUndoPoint = { redo: state.redoStack, dropped };   // what taking this point cost (retractEmptyUndo)
-    undoPoints++;
-    state.redoStack = []; // a new mutation invalidates the redo branch
-  }
+  runPoint = null;   // from here the top of the stack is an edit's, even when it shares the run's snapshot
+  const cost = pushSnapshot(snapshot);
+  if (cost) { editPoint = cost; undoPoints++; }
   syncUndoButton();
 }
 
-// ── An edit that changes nothing leaves no undo point (review X4) ────────────
+// What taking a point cost, so withdrawing it can put everything back: the redo
+// stack, and the oldest entry if the stack was full.
+interface UndoPoint { snapshot: string; selection: Selection; redo: string[]; dropped: string | undefined }
+interface Selection { selectedId: string | null; configuringId: string | null }
+
+// Null when the top of the stack already is this network (nothing was pushed).
+function pushSnapshot(snapshot: string): UndoPoint | null {
+  if (topUndo() === snapshot) return null;
+  state.undoStack.push(snapshot);
+  const dropped = state.undoStack.length > 80 ? state.undoStack.shift() : undefined;
+  const redo = state.redoStack;
+  state.redoStack = []; // a new mutation invalidates the redo branch
+  return { snapshot, selection: { selectedId: state.selectedId, configuringId: state.configuringId }, redo, dropped };
+}
+
+const topUndo = (): string | undefined => state.undoStack[state.undoStack.length - 1];
+
+// ── An undo point nothing happened after is withdrawn (reviews X4, R1) ───────
 //
-// A mutator takes its undo point BEFORE it changes anything (so a rejected
-// command leaves none), which means it cannot know the change will turn out to
-// be no change at all: `ip A 10.0.0.1/24` on a host that already has that
-// address pushed a snapshot identical to the present — a dead Undo — and
-// pushing empties the redo stack, so the learner's redo was gone for nothing.
+// A point is taken BEFORE the change, so whoever takes it cannot know the change
+// will turn out to be none: `ip A 10.0.0.1/24` on a host that already has that
+// address left a dead Undo and emptied the redo stack. The question "did
+// anything change?" can be answered only when the operation is OVER, and there
+// are two kinds of operation, with different ends:
 //
-// Rather than teach each of the ~126 call sites to look first, the places a
-// typed command ENTERS (the console, a device shell) bracket it:
+//   An EDIT is over when its command returns. The places a typed command enters
+//   (the console, a device shell) bracket it:
+//       const mark = undoMark();  …run the command…  retractEmptyUndo(mark);
 //
-//     const mark = undoMark();  …run the command…  retractEmptyUndo(mark);
+//   An animated RUN is over when the engine says so — long after the command
+//   that started it has returned. Its point belongs to the engine: pushRunUndo
+//   when the run begins, settleRunUndo when it has finished or been stopped (a
+//   network boot: when the whole chain has). A command never withdraws it.
+//   It once did: with the first frame still in flight the network was
+//   unchanged, so `dhcp A` lost its point — and the Undo after it took back the
+//   learner's PREVIOUS edit along with the lease (review R1).
 //
-// If the command took exactly one undo point and the network is still exactly
-// what that point holds, the point is withdrawn and everything it cost is put
-// back: the redo stack, and the oldest entry if the stack was full. A command
-// that took several points, or none, is left alone.
+// A point shared by both (an edit made while a run is in flight and nothing has
+// changed yet; an edit command that starts a run) goes to whoever took it last.
+let undoPoints = 0;                        // points taken by edits, ever — what undoMark reads
+let editPoint: UndoPoint | null = null;    // the last one, while it may still be withdrawn
+let runPoint: UndoPoint | null = null;     // the run in flight's, until it is over
+let runInsideComposite = false;            // a run began under a composite change, which holds the only point
+
+export function undoMark(): number {
+  return undoPoints;
+}
+
+export function retractEmptyUndo(mark: number): boolean {
+  if (undoPoints !== mark + 1 || !editPoint) return false;   // it took several points, none, or a run has it now
+  // A composite change (an imported script) that started a run which is still
+  // going is not over: the one point covers both, so the run settles it.
+  if (runInsideComposite) { runPoint = editPoint; editPoint = null; runInsideComposite = false; return false; }
+  if (!withdraw(editPoint)) return false;
+  editPoint = null;
+  undoPoints = mark;
+  return true;
+}
+
+export function pushRunUndo(): void {
+  if (state.isApplyingCompositeChange) { runInsideComposite = true; return; }
+  // If the network is already the top of the stack (the command that starts
+  // this run took a point and has changed nothing), the run takes that one over.
+  const top = editPoint && editPoint.snapshot === topUndo() ? editPoint : null;
+  runPoint = pushSnapshot(networkSnapshot()) ?? top;
+  editPoint = null;
+  syncUndoButton();
+}
+
+// The run (or the whole boot chain) is over: did it change anything?
+export function settleRunUndo(): void {
+  const point = runPoint;
+  runPoint = null;
+  runInsideComposite = false;
+  if (point) withdraw(point);
+}
+
+// Take `point` back if it is still the top of the stack and the network is
+// still what it holds. Which device is SELECTED is not a change: a learner
+// clicks about while a run animates.
+function withdraw(point: UndoPoint): boolean {
+  if (topUndo() !== point.snapshot) return false;
+  if (!sameNetwork(point.snapshot, networkSnapshot(point.selection))) return false;   // a real change
+  state.undoStack.pop();
+  if (point.dropped !== undefined) state.undoStack.unshift(point.dropped);
+  state.redoStack = point.redo;
+  syncUndoButton();
+  return true;
+}
+
+// Undo and redo move the stacks themselves: nothing may be withdrawn after them.
+function releaseUndoPoints(): void {
+  editPoint = runPoint = null;
+  runInsideComposite = false;
+}
+
 // Two snapshots of the same network. Usually the same string; but a snapshot
 // is JSON, and re-setting a value can rebuild an object with its keys in
 // another order (a router interface's `prefixLength`, first appended and later
@@ -728,23 +804,6 @@ function sameNetwork(a: string, b: string): boolean {
     return kx.length === ky.length && kx.every(k => Object.prototype.hasOwnProperty.call(y, k) && same((x as Record<string, unknown>)[k], (y as Record<string, unknown>)[k]));
   };
   return same(JSON.parse(a), JSON.parse(b));
-}
-
-let undoPoints = 0;
-let lastUndoPoint: { redo: string[]; dropped: string | undefined } | null = null;
-
-export const undoMark = (): number => undoPoints;
-
-export function retractEmptyUndo(mark: number): boolean {
-  if (undoPoints !== mark + 1 || !lastUndoPoint) return false;
-  if (!sameNetwork(state.undoStack[state.undoStack.length - 1], networkSnapshot())) return false;   // a real edit
-  state.undoStack.pop();
-  if (lastUndoPoint.dropped !== undefined) state.undoStack.unshift(lastUndoPoint.dropped);
-  state.redoStack = lastUndoPoint.redo;
-  lastUndoPoint = null;
-  undoPoints = mark;
-  syncUndoButton();
-  return true;
 }
 
 export function syncUndoButton(): void {
@@ -837,22 +896,26 @@ export function undoBlockReason(): string | null {
   return null;
 }
 
-export function undo(): void {
-  if (undoBlockReason()) return;
+// Returns false when there was nothing to undo (or it is refused right now).
+export function undo(): boolean {
+  if (undoBlockReason()) return false;
+  releaseUndoPoints();   // BEFORE the run is cancelled: this Undo is for the run's own point
   cancelActiveRun();
   const snapshot = state.undoStack.pop();
-  if (!snapshot) return;
+  if (!snapshot) return false;
   state.redoStack.push(networkSnapshot()); // so redo can return here
   if (state.redoStack.length > 80) state.redoStack.shift();
   restoreSnapshot(snapshot);
   syncUndoButton();
+  return true;
 }
 
-export function redo(): void {
-  if (undoBlockReason()) return;
+export function redo(): boolean {
+  if (undoBlockReason()) return false;
+  releaseUndoPoints();
   cancelActiveRun();
   const snapshot = state.redoStack.pop();
-  if (!snapshot) return;
+  if (!snapshot) return false;
   // Re-entering this state must land on the undo stack without clearing redo.
   if (state.undoStack[state.undoStack.length - 1] !== networkSnapshot()) {
     state.undoStack.push(networkSnapshot());
@@ -860,6 +923,7 @@ export function redo(): void {
   }
   restoreSnapshot(snapshot);
   syncUndoButton();
+  return true;
 }
 
 function beginUndoCapture(input: HTMLElement): void {

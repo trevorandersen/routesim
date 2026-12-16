@@ -1,5 +1,5 @@
 import type { EthernetFrame, Ipv4Payload, Dot1xPayload, SimLogEntry, ActiveTransit, Device, DeviceType, Link, SimMode, ArpEntry } from "./types";
-import { state, pushUndo, sync, sessionFor, appendSessionLine, showDock } from "./state";
+import { state, pushRunUndo, settleRunUndo, sync, sessionFor, appendSessionLine, showDock } from "./state";
 import { dom } from "./dom";
 import { getDevice, linkName, linkById, linksFor, linkDataBlockReason, macsecState, macsOwnedBy, liveMacsOf, isPhysicalLink } from "./devices";
 import { isValidIpv4, normaliseMacAddress } from "./utils";
@@ -164,7 +164,9 @@ function beginRun(setup: PingSetup, originDeviceId: string, targetIp: string, mo
     // An animated run is an undo point (so the tables it learns can be undone) —
     // except a boot run: startNetworkBoot took ONE snapshot for the whole chain,
     // so one Ctrl+Z undoes one Play press rather than one host.
-    if (!boot) pushUndo();
+    // The point is the RUN's: it is settled when the run is over, not when the
+    // command that started it returns (pushRunUndo, state.ts — review R1).
+    if (!boot) pushRunUndo();
     // Link loss is animated-only, and its stream is reseeded here — the one
     // place every animated run passes — so `seed <n>` reproduces which frames a
     // lossy wire drops, whatever the run type.
@@ -393,6 +395,7 @@ export function stopSimulation(): void {
   sync().syncSimLog();
   sync().syncTerminal();
   sync().render();
+  settleRunUndo();   // stopped before it changed anything: no undo point (review R1)
 }
 
 export function pauseSimulation(): void {
@@ -657,13 +660,14 @@ function bootNextHost(): boolean {
     sync().syncPanel();
   }
   bootUndoPending = false;   // the queue drained — a press that changed nothing took no undo point
+  settleRunUndo();           // …and the direct-APIPA path has no run to end it
   return false;
 }
 
 function takeBootUndo(): void {
   if (!bootUndoPending) return;
   bootUndoPending = false;
-  pushUndo();
+  pushRunUndo();
 }
 
 export interface TracerouteHop { ttl: number; ip: string | null; reached: boolean }
@@ -1545,6 +1549,9 @@ function finishSimulation(): void {
   stopAnimationLoop();
   // Mid network-boot sequence: animate the next unconfigured host's DHCP.
   if (bootQueue.length) bootNextHost();
+  // The run — or the whole boot chain — is over. If it changed nothing (a warm
+  // ping, a host pinging itself), its undo point goes and the redo comes back.
+  if (!runActive()) settleRunUndo();
 }
 
 const PLAY_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v16l13 -8z"></path></svg>`;

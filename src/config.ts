@@ -8,7 +8,7 @@ import { DEFAULT_SSID } from "./device-registry";
 import {
   normaliseArpTable, normaliseMacTable, normaliseVlans, normalisePortVlans,
   normalisePortModes, normaliseTrunkAllowedVlans, normaliseDnsRecords, normaliseDhcpLeases,
-  normaliseRouterInterfaces, normaliseFirewallRules, normaliseConfig, normaliseStpConfig, normaliseIdsRules, normaliseMirror, normalisePortForwards
+  normaliseRouterInterfaces, normaliseFirewallRules, normaliseConfig, normaliseStpConfig, normaliseIdsRules, normaliseMirror, normalisePortForwards, suspendedSwitchSettings, hasSuspendedManagement
 } from "./normalise";
 import { connectedIds, clearNetwork, nextDeviceNumber, physicalPeerIds, syncView } from "./devices";
 import { runStpConvergence } from "./stp";
@@ -72,7 +72,7 @@ export function buildConfigPayload(): SerialisedTopology {
           // A managed switch's base MAC decides spanning-tree ties, so it is
           // written out (the one it presents — bridgeMacOf) and a reload or a
           // script replay elects the same root.
-          ...(config?.managed ? { macAddress: bridgeMacOf({ id, config }) } : {}),
+          ...(config?.managed ? { macAddress: bridgeMacOf({ id, config }) } : hasSuspendedManagement({ name, config }) && config?.macAddress ? { macAddress: config.macAddress } : {}),
           macTable: normaliseMacTable(config?.macTable || []),
           ...(config?.managed ? {
             vlans: normaliseVlans(config?.vlans || []),
@@ -80,7 +80,7 @@ export function buildConfigPayload(): SerialisedTopology {
             portModes: normalisePortModes(config?.portModes || {}),
             trunkAllowedVlans: normaliseTrunkAllowedVlans(config?.trunkAllowedVlans || {}),
             trunkNativeVlans: normalisePortVlans(config?.trunkNativeVlans || {})
-          } : {}),
+          } : suspendedSwitchSettings(config)),   // kept, not in force (review R6)
           ...(config?.portAuth && Object.keys(config.portAuth).length ? { portAuth: { ...config.portAuth } } : {}),
           // STP is on by default for managed switches — only persist a deviation
           // (disabled, or a non-default bridge priority). Derived roles never persist.

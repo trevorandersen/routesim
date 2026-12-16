@@ -2,7 +2,7 @@ import type {
   PortMode, ArpEntry, DhcpLease, MacTableEntry, Vlan, RouterInterface,
   RipConfig, OspfConfig, StaticRoute, DeviceConfig, DeviceType, Device, Link, FirewallRule, DnsRecord
 } from "./types";
-import { parseCidr, cidrText, normaliseMacAddress, isValidMac, isValidIpv4, clampPortCount, clampApPortCount, clampRouterPortCount, clampPrefixLength, normaliseVlanId, normaliseSsid, normaliseWifiPassword, normalisePortNumber, clampFirewallPortCount } from "./utils";
+import { parseCidr, cidrText, normaliseMacAddress, isValidMac, isValidIpv4, clampPortCount, clampApPortCount, clampRouterPortCount, clampPrefixLength, normaliseVlanId, normaliseSsid, normaliseWifiPassword, normalisePortNumber, clampFirewallPortCount, defaultBridgeMac } from "./utils";
 import { DEVICE_SPECS, DEVICE_TYPES, DEFAULT_SSID, defaultConfigFor, defaultPortCount, GROUP_MAX_SIZE, isContainer } from "./device-registry";
 
 // Each element is coerced to an object before use: imported JSON may carry a
@@ -386,6 +386,43 @@ export function normaliseRadiusUsers(raw: unknown): { identity: string; password
     .map((u) => ({ identity: String(u.identity), password: String(u.password ?? "") }));
 }
 
+// What an UNMANAGED switch still remembers of its management settings. Turning
+// management off suspends them — they stop applying, and are there again when it
+// is turned back on — so a file, a share link, an autosave and an undo must
+// carry them as the running app does; they used to be dropped, and the same
+// off-and-on gave a different network after a save than without one (review R6).
+// Only what differs from a switch that was never managed is listed, so such a
+// switch is stored exactly as before. Nothing reads these while `managed` is
+// false: forwarding, spanning tree and mirroring all ask that first.
+export function suspendedSwitchSettings(config: DeviceConfig | undefined): Partial<DeviceConfig> {
+  if (!config) return {};
+  const vlans = normaliseVlans(config.vlans || []);
+  const portVlans = normalisePortVlans(config.portVlans || {});
+  const portModes = normalisePortModes(config.portModes || {});
+  const trunkAllowedVlans = normaliseTrunkAllowedVlans(config.trunkAllowedVlans || {});
+  const trunkNativeVlans = normalisePortVlans(config.trunkNativeVlans || {});
+  const stp = config.stp ? normaliseStpConfig(config.stp) : undefined;
+  const mirror = normaliseMirror(config.mirror);
+  const any = (map: object) => Object.keys(map).length > 0;
+  return {
+    ...(vlans.some(v => v.id !== 1 || v.name !== "default") ? { vlans } : {}),
+    ...(any(portVlans) ? { portVlans } : {}),
+    ...(any(portModes) ? { portModes } : {}),
+    ...(any(trunkAllowedVlans) ? { trunkAllowedVlans } : {}),
+    ...(any(trunkNativeVlans) ? { trunkNativeVlans } : {}),
+    ...(stp && (stp.enabled === false || (stp.priority != null && stp.priority !== 32768)) ? { stp } : {}),
+    ...(mirror ? { mirror } : {}),
+  };
+}
+
+// Whether an unmanaged switch has anything to remember: settings, or a base MAC
+// other than the one its name gives every new switch. Its MAC is stored then —
+// it breaks spanning-tree ties once management is on again.
+export function hasSuspendedManagement(sw: { name: string; config?: DeviceConfig }): boolean {
+  const mac = sw.config?.macAddress;
+  return !sw.config?.managed && (Object.keys(suspendedSwitchSettings(sw.config)).length > 0 || (!!mac && mac !== defaultBridgeMac(sw.name)));
+}
+
 export function normaliseDeviceConfig(device: any): DeviceConfig {
   if (device.type === "hub") {
     // A hub is a dumb layer-1 repeater — just a port count, no tables.
@@ -414,7 +451,7 @@ export function normaliseDeviceConfig(device: any): DeviceConfig {
         portModes: normalisePortModes(device.config?.portModes || device.portModes || {}),
         trunkAllowedVlans: normaliseTrunkAllowedVlans(device.config?.trunkAllowedVlans || {}),
         trunkNativeVlans: normalisePortVlans(device.config?.trunkNativeVlans || {})
-      } : {}),
+      } : suspendedSwitchSettings(device.config)),
       ...(device.config?.portAuth ? { portAuth: normalisePortAuth(device.config.portAuth) } : {}),
       // STP only matters on managed switches; keep it only when a config is present
       // (a managed switch with no stp config runs the default-on spanning tree).

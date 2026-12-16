@@ -3937,6 +3937,30 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     if (!Array.isArray(raw)) return [];
     return raw.filter((u) => u && u.identity).map((u) => ({ identity: String(u.identity), password: String(u.password ?? "") }));
   }
+  function suspendedSwitchSettings(config) {
+    if (!config) return {};
+    const vlans = normaliseVlans(config.vlans || []);
+    const portVlans = normalisePortVlans(config.portVlans || {});
+    const portModes = normalisePortModes(config.portModes || {});
+    const trunkAllowedVlans = normaliseTrunkAllowedVlans(config.trunkAllowedVlans || {});
+    const trunkNativeVlans = normalisePortVlans(config.trunkNativeVlans || {});
+    const stp = config.stp ? normaliseStpConfig(config.stp) : void 0;
+    const mirror = normaliseMirror(config.mirror);
+    const any = (map) => Object.keys(map).length > 0;
+    return {
+      ...vlans.some((v) => v.id !== 1 || v.name !== "default") ? { vlans } : {},
+      ...any(portVlans) ? { portVlans } : {},
+      ...any(portModes) ? { portModes } : {},
+      ...any(trunkAllowedVlans) ? { trunkAllowedVlans } : {},
+      ...any(trunkNativeVlans) ? { trunkNativeVlans } : {},
+      ...stp && (stp.enabled === false || stp.priority != null && stp.priority !== 32768) ? { stp } : {},
+      ...mirror ? { mirror } : {}
+    };
+  }
+  function hasSuspendedManagement(sw) {
+    const mac = sw.config?.macAddress;
+    return !sw.config?.managed && (Object.keys(suspendedSwitchSettings(sw.config)).length > 0 || !!mac && mac !== defaultBridgeMac(sw.name));
+  }
   function normaliseDeviceConfig(device) {
     if (device.type === "hub") {
       return { ethernetPorts: clampPortCount(device.config?.ethernetPorts ?? device.ethernetPorts ?? defaultPortCount("hub")) };
@@ -3959,7 +3983,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
           portModes: normalisePortModes(device.config?.portModes || device.portModes || {}),
           trunkAllowedVlans: normaliseTrunkAllowedVlans(device.config?.trunkAllowedVlans || {}),
           trunkNativeVlans: normalisePortVlans(device.config?.trunkNativeVlans || {})
-        } : {},
+        } : suspendedSwitchSettings(device.config),
         ...device.config?.portAuth ? { portAuth: normalisePortAuth(device.config.portAuth) } : {},
         // STP only matters on managed switches; keep it only when a config is present
         // (a managed switch with no stp config runs the default-on spanning tree).
@@ -5764,7 +5788,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     sync().recomputeStp();
     sync().syncPanel();
     sync().syncTerminal();
-    return { ok: true, message: `${device.name} is now ${managed ? "managed" : "unmanaged"}.`, warnings: [] };
+    const kept = !managed && Object.keys(suspendedSwitchSettings(device.config)).length > 0;
+    return { ok: true, message: `${device.name} is now ${managed ? "managed" : "unmanaged"}.${kept ? " Its VLAN, port and spanning-tree settings are kept, but do not apply until management is on again." : ""}`, warnings: [] };
   }
   function deleteSelection() {
     if (!state.selectedId && state.selectedLinkId) {
@@ -22206,7 +22231,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
             // A managed switch's base MAC decides spanning-tree ties, so it is
             // written out (the one it presents — bridgeMacOf) and a reload or a
             // script replay elects the same root.
-            ...config?.managed ? { macAddress: bridgeMacOf({ id, config }) } : {},
+            ...config?.managed ? { macAddress: bridgeMacOf({ id, config }) } : hasSuspendedManagement({ name, config }) && config?.macAddress ? { macAddress: config.macAddress } : {},
             macTable: normaliseMacTable(config?.macTable || []),
             ...config?.managed ? {
               vlans: normaliseVlans(config?.vlans || []),
@@ -22214,7 +22239,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
               portModes: normalisePortModes(config?.portModes || {}),
               trunkAllowedVlans: normaliseTrunkAllowedVlans(config?.trunkAllowedVlans || {}),
               trunkNativeVlans: normalisePortVlans(config?.trunkNativeVlans || {})
-            } : {},
+            } : suspendedSwitchSettings(config),
+            // kept, not in force (review R6)
             ...config?.portAuth && Object.keys(config.portAuth).length ? { portAuth: { ...config.portAuth } } : {},
             // STP is on by default for managed switches — only persist a deviation
             // (disabled, or a non-default bridge priority). Derived roles never persist.
@@ -24033,7 +24059,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
           if (c.spoofIp) lines.push(`redteam ${quoteArg(d.name)} spoof ${c.spoofIp}`);
         }
       } else if (d.type === "switch") {
-        if (c.managed) {
+        const suspended = hasSuspendedManagement(d);
+        if (c.managed || suspended) {
           lines.push(`managed ${quoteArg(d.name)}`);
           if (c.macAddress && c.macAddress !== defaultBridgeMac(d.name)) lines.push(`mac ${quoteArg(d.name)} ${c.macAddress}`);
           for (const v of c.vlans || []) {
@@ -24049,11 +24076,12 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
           }
         }
         for (const [port, mode] of Object.entries(c.portAuth || {})) lines.push(`portauth ${quoteArg(d.name)} ${port} ${mode}`);
-        if (c.managed && c.stp) {
+        if ((c.managed || suspended) && c.stp) {
           if (c.stp.enabled === false) lines.push(`stp ${quoteArg(d.name)} off`);
           if (c.stp.priority != null && c.stp.priority !== DEFAULT_BRIDGE_PRIORITY) lines.push(`stp ${quoteArg(d.name)} priority ${c.stp.priority}`);
         }
-        if (c.managed && c.mirror?.dest) lines.push(`mirror ${quoteArg(d.name)} ${c.mirror.dest}${c.mirror.sources?.length ? " " + c.mirror.sources.join(" ") : ""}`);
+        if ((c.managed || suspended) && c.mirror?.dest) lines.push(`mirror ${quoteArg(d.name)} ${c.mirror.dest}${c.mirror.sources?.length ? " " + c.mirror.sources.join(" ") : ""}`);
+        if (suspended) lines.push(`managed ${quoteArg(d.name)} off`);
       } else if (d.type === "ids") {
         lines.push(`idsrule ${quoteArg(d.name)} clear`);
         for (const rule of c.idsRules || []) lines.push(`idsrule ${quoteArg(d.name)} ${rule}`);

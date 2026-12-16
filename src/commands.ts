@@ -32,7 +32,7 @@ import {
   runTerminalCommand, ensureSession, setListeningPorts, stpPriorityError, addStaticRoute,
 } from "./terminal";
 import { buildConfigPayload, applyConfig, parseConfig, loadTopology } from "./config";
-import { normaliseConfig, ensureConfig } from "./normalise";
+import { normaliseConfig, ensureConfig, hasSuspendedManagement } from "./normalise";
 import { setTool, setTheme, setLearnerLevel } from "./ui";
 import { LEVELS, isNetworkLevel, describeLevel } from "./levels";
 import { setZoom, fitNetwork } from "./canvas";
@@ -1616,7 +1616,11 @@ export function exportTopologyScript(): string {
         if (c.spoofIp) lines.push(`redteam ${quoteArg(d.name)} spoof ${c.spoofIp}`);
       }
     } else if (d.type === "switch") {
-      if (c.managed) {
+      // Management that is off but has been set up is written the way a person
+      // would get there — on, the settings, off — so the replay remembers the
+      // same settings, suspended (review R6).
+      const suspended = hasSuspendedManagement(d);
+      if (c.managed || suspended) {
         lines.push(`managed ${quoteArg(d.name)}`);   // a managed switch needs its management plane on before VLAN/STP config
         // The base MAC breaks spanning-tree ties. `add` derives it from the
         // name, so it is written only when it is something else (a renamed
@@ -1639,12 +1643,13 @@ export function exportTopologyScript(): string {
       }
       for (const [port, mode] of Object.entries(c.portAuth || {})) lines.push(`portauth ${quoteArg(d.name)} ${port} ${mode}`);
       // STP is on by default for managed switches — only emit a deviation.
-      if (c.managed && c.stp) {
+      if ((c.managed || suspended) && c.stp) {
         if (c.stp.enabled === false) lines.push(`stp ${quoteArg(d.name)} off`);
         if (c.stp.priority != null && c.stp.priority !== DEFAULT_BRIDGE_PRIORITY) lines.push(`stp ${quoteArg(d.name)} priority ${c.stp.priority}`);
       }
       // SPAN port mirroring (the IDS link's explicit ports — emitted below — keep the dest valid).
-      if (c.managed && c.mirror?.dest) lines.push(`mirror ${quoteArg(d.name)} ${c.mirror.dest}${c.mirror.sources?.length ? " " + c.mirror.sources.join(" ") : ""}`);
+      if ((c.managed || suspended) && c.mirror?.dest) lines.push(`mirror ${quoteArg(d.name)} ${c.mirror.dest}${c.mirror.sources?.length ? " " + c.mirror.sources.join(" ") : ""}`);
+      if (suspended) lines.push(`managed ${quoteArg(d.name)} off`);
     } else if (d.type === "ids") {
       // Reset the default rule set, then re-add the exact local.rules contents.
       lines.push(`idsrule ${quoteArg(d.name)} clear`);

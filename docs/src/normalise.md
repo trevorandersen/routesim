@@ -20,6 +20,7 @@ Defensive normalisation for every config shape. Whenever config enters the app f
 - **`defaultDeviceConfig(type)`** — the starting config for a newly-created device of each type.
 - **`ensureConfig(device)`** — if `device.config` is missing, fills in `defaultDeviceConfig(device.type)`; idempotent (won't overwrite an existing config). Returns the config. Heavily used by the terminal mutators to avoid repeated guard boilerplate.
 - **`deviceSize(type)`** — the canvas footprint (width/height) per device type.
+- **`suspendedSwitchSettings(config)` / `hasSuspendedManagement(sw)`** — what an *unmanaged* switch still remembers of its VLANs, port settings, spanning tree and mirror (review R6). Management off suspends those; the file format, undo and the script export carry them through these two functions, and only when they differ from a switch that was never managed. Anything that **applies** one of the settings must ask `config.managed` first: their presence says nothing about whether they are in force.
 
 ## How it fits
 

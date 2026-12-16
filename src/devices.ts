@@ -1,7 +1,7 @@
 import type { ArpEntry, PortOption, Device, Link, DeviceType, DeviceConfig, NamedRouterIface, RouterInterface, LinkedPort, SwitchPort, MutationResult, LinkResult } from "./types";
 import { state, sync, pushUndo, networkSnapshot, dropTerminalSessions, resetCaptureState, linksChanged, appendSessionLine } from "./state";
 import { dom } from "./dom";
-import { deviceSize, defaultDeviceConfig, ensureConfig, normaliseRouterInterfaces, normalisePortVlans, normalisePortModes, normaliseTrunkAllowedVlans } from "./normalise";
+import { deviceSize, defaultDeviceConfig, ensureConfig, normaliseRouterInterfaces, normalisePortVlans, normalisePortModes, normaliseTrunkAllowedVlans, suspendedSwitchSettings } from "./normalise";
 import { clampPortCount, clampApPortCount, clampRouterPortCount, escapeHtml, randomMac, isValidHostname, MAX_PHYSICAL_PORT, deriveMac, normaliseMacAddress, clampFirewallPortCount, defaultBridgeMac, bridgeMacOf, prefixOf } from "./utils";
 import { quoteArg } from "./tokenize";
 import { DEVICE_SPECS, USER_ADDABLE_TYPES, freshNameCounters, hasSingleNic, isHost, isDot1xSupplicant, defaultPortCount, isContainer, GROUP_MAX_SIZE } from "./device-registry";
@@ -986,7 +986,10 @@ export function setSwitchManaged(device: Device, managed: boolean): MutationResu
   sync().recomputeStp();
   sync().syncPanel();
   sync().syncTerminal();   // an unmanaged switch has no CLI
-  return { ok: true, message: `${device.name} is now ${managed ? "managed" : "unmanaged"}.`, warnings: [] };
+  // Off suspends; it does not erase (review R6). Said only when there is
+  // something to say: a switch with VLANs, port settings, STP or a mirror set.
+  const kept = !managed && Object.keys(suspendedSwitchSettings(device.config)).length > 0;
+  return { ok: true, message: `${device.name} is now ${managed ? "managed" : "unmanaged"}.${kept ? " Its VLAN, port and spanning-tree settings are kept, but do not apply until management is on again." : ""}`, warnings: [] };
 }
 
 // Delete what is selected. Returns a result only when there is something to

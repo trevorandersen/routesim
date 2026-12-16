@@ -123,4 +123,4 @@ The record of what has been done about the findings; the review above is left as
 | R8 | A `config` check passes on a device that has no such field | Fixed | `00c1e86` |
 | R9 | `save __proto__` reports success and cannot be loaded | Fixed | `112dfa6` |
 | R10 | An unreadable autosave that cannot be removed is reported as discarded | Fixed | `fa235cc` |
-| R11 | `why` loses the names of devices edited after the run | Open | |
+| R11 | `why` loses the names of devices edited after the run | Fixed | `066abbe` |

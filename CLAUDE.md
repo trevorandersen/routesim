@@ -47,6 +47,8 @@ bunx tsc --noEmit -p tsconfig.tests.json   # ALSO type-check the tests
 
 esbuild does not type-check, so run `bunx tsc --noEmit` to catch type errors (it pulls TypeScript into bun's cache transiently — nothing is added to the repo). Keep it at zero errors. **`tsconfig.tests.json`** type-checks `tests/` against the same strict `src` types — catching bad imports, wrong signatures, and stale fixture shapes that `bun test` wouldn't surface until it ran. It uses the *identical* strict settings (deviating changes inference and produces false positives in `src`); `bun:test` and the node builtins tests use (`fs`/`path`, `import.meta.dir`) are shimmed in `tests/_ambient.d.ts` since the project has no `node_modules`. Both tsc invocations are part of "green" — keep both at zero.
 
+**`./gate.sh` is the green gate**: both type-checks, the whole suite and the build. Its **exit status** is the verdict — run it unpiped, and commit only when it is 0 (`./gate.sh && git commit …`); a filter after it hides a failure, which is how a red commit once reached `main`. The output of each step is kept in `.gate/`. `./gate.sh --candidate`, on a clean checkout of the commit to be released, also fails if the build changes a tracked file — the checked-in `rs-web.html` or a stamped doc was not built from that commit. It never commits or pushes.
+
 Test infrastructure:
 
 | File | Purpose |

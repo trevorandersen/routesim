@@ -115,7 +115,7 @@ The record of what has been done about the findings; the review above is left as
 |---|---|---|---|
 | R1 | X4 removes the undo point of a run still in progress | Fixed | `04d782b` |
 | R2 | The surfaces exit test passes with all edits disabled | Fixed | `16a8f29` |
-| R3 | Importing a script that changes nothing destroys the redo history | Open | |
+| R3 | Importing a script that changes nothing destroys the redo history | Fixed | `9e3c66e` |
 | R4 | A repeated SONiC VLAN assignment forgets learnt addresses | Open | |
 | R5 | A self-ping after a real DNS answer fails | Open | |
 | R6 | Saving an unmanaged switch loses its dormant VLAN configuration | Open | |

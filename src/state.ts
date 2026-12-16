@@ -131,6 +131,7 @@ export function freshSimulationState(): AppState["simulation"] {
     ospfRun: null,
     ripRun: null,
     wifiFailure: null,
+    originBlocked: null,
     stormDetected: false,
     diagnosis: [],
     arpDrops: {},

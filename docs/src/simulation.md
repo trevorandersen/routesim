@@ -9,7 +9,7 @@ Turns a user request (`ping <target>` or `dhcp`) into the initial queue of simul
 - **`buildDhcpEvents(source)`** — validates a DHCP request and returns the initial DHCP Discover event (or an error string).
 - **`buildConnectEvents(source, targetText, port)`** — validates a TCP connect (`nc`) and returns the SYN setup (or an error string).
 - **`buildHttpEvents(source, targetText, port?, path?)`** — an HTTP request: reuses `buildConnectEvents` for the handshake (default port 80) and tags the setup with `httpPath` (and `dns.then = "http"` for a by-name flow), so the engine sends the GET once connected. `parseHttpTarget(text, fallbackPath?)` splits a bare host / `host:port` / `http://host[:port][/path]` URL into `{ host, port, path }` (shared by the console `http`/`run http` and the PC terminal `curl`/`wget`).
-- **`buildResolveEvents(source, name, …)`** — builds a headless DNS lookup (the real UDP/53 frames) used by resolve-then-act flows and `run resolve`.
+- **`buildResolveEvents(source, name, …)`** — builds a headless DNS lookup (the real UDP/53 frames) used by resolve-then-act flows and `run resolve`. When the nameserver is the source's own address it returns no events but `loopback` beside `dns`: the host answers itself when the run starts (see [engine.md](engine.md)).
 
 ### Red Team attack builders
 

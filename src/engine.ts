@@ -5,14 +5,14 @@ import { getDevice, linkName, linkById, linksFor, linkDataBlockReason, macsecSta
 import { isValidIpv4, normaliseMacAddress } from "./utils";
 import { seedSimRng, seedLossRng, lossRandom } from "./prng";
 import { frameLabel } from "./frame";
-import { buildPingEvents, buildResolveEvents, buildDhcpEvents, resolveTarget } from "./simulation";
+import { buildPingEvents, buildResolveEvents, buildDhcpEvents, findFirstHop, resolveTarget } from "./simulation";
 import { processAttacker, buildAttackReport } from "./security/offensive/engine-logic";
 import type { PingSetup } from "./simulation";
 import { routingLookup, runRipConvergence, buildRoutingTable } from "./routing";
 import { runOspfConvergence } from "./ospf";
 import { runStpConvergence } from "./stp";
 import { isBootable, isHost } from "./device-registry";
-import type { CaptureEntry, RunRecord } from "./types";
+import type { CaptureEntry, ExplainLine, RunRecord } from "./types";
 import { originReason } from "./explain";
 import { runHint, hintLine } from "./hints";
 import type { FailedFlow } from "./hints";
@@ -174,14 +174,46 @@ function beginRun(setup: PingSetup, originDeviceId: string, targetIp: string, mo
     bootRunActive = boot;   // latched for the run's lifetime (keeps boot chatter out of the compare archive)
   }
   resetRunState(setup, originDeviceId, targetIp, mode, targetPort, headless);
-  holdBackPoweredOffSenders(setup);
   // A host reaching its own address (PingSetup.loopback): the outcome is
   // already in — the host answers itself, with nothing sent. The run has no
   // frames and ends on its first step, through the same finish as any other run
-  // (reviews D14, R5).
+  // (reviews D14, R5). A host that is its own NAMESERVER has its answer just as
+  // early, and the flow the lookup was for then opens the run.
   const self = setup.loopback ? getDevice(originDeviceId) : undefined;
-  if (self) answerOwnAddress(self, mode === "tcp" || mode === "http" ? mode : "ping", targetPort);
+  if (self) openWith(setup, self, answerOwnAddress(self, setup.dns ? "dns" : mode === "tcp" || mode === "http" ? mode : "ping", targetPort));
+  holdBackPoweredOffSenders(setup);
   return null;
+}
+
+// Make `frames` the run's opening frames, leaving `source` by the first hop any
+// builder would use — or, when no cable can carry them, record why, in the
+// words a builder refuses with (the run has already begun, so it cannot be
+// refused: the post-mortem states it).
+function openWith(setup: PingSetup, source: Device, frames: EthernetFrame[]): void {
+  if (!frames.length) return;
+  const sim = state.simulation;
+  const firstHop = findFirstHop(source);
+  if ("blocked" in firstHop) {
+    sim.pendingArp = {};   // never asked, so not an ARP nobody answered
+    sim.originBlocked = `Network is unreachable (${firstHop.blocked})`;
+    logStep(source, "sim-drop", `${sim.originBlocked} — ${frames.map(frameLabel).join(", ")} not sent`);
+    return;
+  }
+  setup.events = frames.map(frame => ({ type: "frame_arrive" as const, frame, deviceId: firstHop.peerId, fromDeviceId: source.id, linkId: firstHop.linkId }));
+  setup.pendingArp = { ...sim.pendingArp };   // what they are holding back, for openingReasons
+}
+
+// Why the origin put an opening frame on the wire — the first link of every
+// "Why?" chain. No device has processed anything yet, so no step explains it:
+// say what the origin was doing (and what it is holding back behind an ARP),
+// after anything it settled by itself first (a lookup in its own DNS service).
+function openingReasons(setup: PingSetup, source: Device, frame: EthernetFrame): ExplainLine[] {
+  const held = frame.payload.type === "arp" ? setup.pendingArp[`${source.id}:${frame.payload.targetIp}`]?.[0] : null;
+  const settled = setup.loopback ? state.simulation.log.filter(entry => entry.deviceId === source.id && entry.step === 0) : [];
+  return [
+    ...settled.map(entry => ({ device: entry.deviceName, kind: entry.kind, text: entry.action })),
+    { device: source.name, kind: "sim-forward", text: originReason(frame, held) },
+  ];
 }
 
 // A powered-off device puts nothing on the wire — the sending half of the
@@ -249,6 +281,7 @@ function resetRunState(setup: PingSetup, originDeviceId: string, targetIp: strin
   sim.dot1xAuthorized = false;
   sim.dot1xFailure = null;
   sim.wifiFailure = null;
+  sim.originBlocked = null;
   sim.ospfRun = setup.ospfRun ?? null;
   sim.ripRun = setup.ripRun ?? null;
   sim.stormDetected = false;
@@ -341,11 +374,7 @@ export function startSimulation(setup: PingSetup, originDeviceId: string, target
       const src = getDevice(ev.fromDeviceId);
       seeded = true;   // the source emitted (or tried to) — it is step 1 either way
       if (seedLink && src && !admitOnLink(src, seedLink, ev.frame)) continue;   // dropped on the first leg (loss / gate)
-      // Nothing has been processed yet, so no log line explains these opening
-      // frames: say what the origin was doing (and what it is holding back
-      // behind an ARP) — the first link of every "Why?" chain.
-      const held = ev.frame.payload.type === "arp" ? setup.pendingArp[`${ev.fromDeviceId}:${ev.frame.payload.targetIp}`]?.[0] : null;
-      const why = src ? [{ device: src.name, kind: "sim-forward", text: originReason(ev.frame, held) }] : undefined;
+      const why = src ? openingReasons(setup, src, ev.frame) : undefined;
       sim.transits.push({ frame: ev.frame, linkId: ev.linkId, fromDeviceId: ev.fromDeviceId, toDeviceId: ev.deviceId, progress: 0, startTime: seedNow, latencyFactor: linkLatencyFactor(seedLink), silent: isSilentFrame(ev.frame), why });
     } else {
       sim.events.push(ev);
@@ -487,10 +516,9 @@ export function runSimulationHeadless(
     for (const ev of setup.events) {
       if (!ev.linkId || !ev.fromDeviceId || ev.fromDeviceId === ev.deviceId) continue;
       const src = getDevice(ev.fromDeviceId);
-      const held = ev.frame.payload.type === "arp" ? setup.pendingArp[`${ev.fromDeviceId}:${ev.frame.payload.targetIp}`]?.[0] : null;
       sim.trace.push({
         no: sim.trace.length + 1, step: 0, frame: ev.frame, fromDeviceId: ev.fromDeviceId, toDeviceId: ev.deviceId, linkId: ev.linkId, run,
-        ...(src ? { why: [{ device: src.name, kind: "sim-forward", text: originReason(ev.frame, held) }] } : {}),
+        ...(src ? { why: openingReasons(setup, src, ev.frame) } : {}),
       });
     }
   }
@@ -1325,6 +1353,7 @@ function runPostMortem(succeeded: boolean): string[] {
   // its reason into the result so a headless `run dot1x` can state it too.
   if (!succeeded && sim.dot1xFailure) lines.push(sim.dot1xFailure);
   if (!succeeded && sim.wifiFailure) lines.push(sim.wifiFailure);
+  if (!succeeded && sim.originBlocked) lines.push(sim.originBlocked);
   if (!succeeded) {
     for (const { device, reason } of staleArpEntries(origin)) {
       logStep(device, "sim-drop", reason);

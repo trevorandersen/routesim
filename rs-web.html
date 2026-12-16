@@ -4393,6 +4393,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       ospfRun: null,
       ripRun: null,
       wifiFailure: null,
+      originBlocked: null,
       stormDetected: false,
       diagnosis: [],
       arpDrops: {},
@@ -7684,6 +7685,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     if (!dnsIp || !isValidIpv4(dnsIp)) return `;; no nameserver configured (/etc/resolv.conf)`;
     const srcIp = source.config.ipv4Address;
     const srcMac = source.config.macAddress;
+    if (dnsIp === srcIp) return { events: [], pendingArp: {}, loopback: srcIp, dns: { name, then, port } };
     const firstHop = findFirstHop(source);
     if ("blocked" in firstHop) return `;; connection timed out; no servers could be reached (${firstHop.blocked})`;
     let nextHopIp = dnsIp;
@@ -9741,7 +9743,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   function originCause(flow) {
     const { from } = flow;
     if (from.poweredOff) return `${from.name} is powered off.`;
-    if (!linksFor(from.id).some(isPhysicalLink)) {
+    const ownLookup = flow.kind === "dns" && !!from.config?.ipv4Address && from.config.dnsServerIp === from.config.ipv4Address;
+    if (!ownLookup && !linksFor(from.id).some(isPhysicalLink)) {
       return from.type === "laptop" ? `${from.name} is not associated with an access point.` : `${from.name} is not cabled to anything.`;
     }
     if (flow.kind !== "dhcp" && !from.config?.ipv4Address) return `${from.name} has no IP address.`;
@@ -10631,25 +10634,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
           return outgoing;
         }
         if (dns.op === "response" && device.id === sim.originDeviceId && dns.name === sim.dnsName) {
-          if (dns.address) {
-            sim.dnsResolvedIp = dns.address;
-            logStep(device, "sim-dns", `DNS: ${dns.name} is ${dns.address}`);
-            if (sim.resolveThen && fromDeviceId) {
-              sim.pingTargetIp = dns.address;
-              if (dns.address === config.ipv4Address) {
-                answerOwnAddress(device, sim.resolveThen, sim.tcpTargetPort);
-                return outgoing;
-              }
-              const followOn = buildFollowOnFrames(device, config, dns.address, sim.resolveThen, sim.tcpTargetPort, frame.vlanTag);
-              if (typeof followOn === "string") {
-                logStep(device, "sim-drop", followOn);
-              } else {
-                for (const f of followOn) outgoing.push({ frame: f, toDeviceId: fromDeviceId });
-              }
-            }
-          } else {
-            logStep(device, "sim-drop", `DNS: ${dns.name} \u2014 NXDOMAIN (no such name)`);
-          }
+          const followOn = takeDnsAnswer(device, config, dns.name, dns.address, frame.vlanTag);
+          if (fromDeviceId) for (const f of followOn) outgoing.push({ frame: f, toDeviceId: fromDeviceId });
         }
       } else if (ipv4.payload.type === "dhcp") {
         const dhcp = ipv4.payload;
@@ -10681,38 +10667,66 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     }
     return outgoing;
   }
+  function takeDnsAnswer(device, config, name, address, vlanTag) {
+    const sim = state.simulation;
+    if (!address) {
+      logStep(device, "sim-drop", `DNS: ${name} \u2014 NXDOMAIN (no such name)`);
+      return [];
+    }
+    sim.dnsResolvedIp = address;
+    logStep(device, "sim-dns", `DNS: ${name} is ${address}`);
+    if (!sim.resolveThen) return [];
+    sim.pingTargetIp = address;
+    if (address === config.ipv4Address) return answerOwnAddress(device, sim.resolveThen, sim.tcpTargetPort);
+    const followOn = buildFollowOnFrames(device, config, address, sim.resolveThen, sim.tcpTargetPort, vlanTag);
+    if (typeof followOn !== "string") return followOn;
+    logStep(device, "sim-drop", followOn);
+    return [];
+  }
   function answerOwnAddress(device, flow, port) {
     const sim = state.simulation;
     const config = device.config;
     const ip = config.ipv4Address || "";
-    sim.pingTargetIp = ip;
     const own = `${ip} is this host's own address`;
+    if (flow === "dns") {
+      const name = sim.dnsName || "";
+      if (device.type !== "server") {
+        sim.pingUnreachableFrom = ip;
+        logStep(device, "sim-drop", `DNS query for ${name} \u2014 ${own}, and ${device.name} runs no DNS service (UDP/53 closed) \u2014 connection refused by ${device.name} itself, nothing is sent on the wire`);
+        return [];
+      }
+      if (dnsServiceStopped(device, config, name)) return [];
+      logStep(device, "sim-dns", `${own} \u2014 ${device.name}'s own dnsmasq takes the query for ${name}, nothing is sent on the wire`);
+      return takeDnsAnswer(device, config, name, lookUpInZone(device, config, name), null);
+    }
+    sim.pingTargetIp = ip;
     if (flow === "ping") {
       sim.pingSuccess = true;
       sim.pingTtl = 64;
       sim.pingResponderIp = ip;
       logStep(device, "sim-icmp", `${own} \u2014 answered by ${device.name} itself, nothing is sent on the wire`);
-      return;
+      return [];
     }
     const to = port ?? 80;
     if (Array.isArray(config.openPorts) && !config.openPorts.includes(to)) {
       sim.tcpRefused = true;
       logStep(device, "sim-drop", `${own}, and port ${to} on it is closed \u2014 connection refused by ${device.name} itself, nothing is sent on the wire`);
-      return;
+      return [];
     }
     sim.tcpSuccess = true;
     sim.pingResponderIp = ip;
     logStep(device, "sim-tcp", `${own} \u2014 connected to port ${to} on ${device.name} itself, nothing is sent on the wire`);
-    if (flow !== "http") return;
+    if (flow !== "http") return [];
     if (!config.httpEnabled || to !== 80) {
       logStep(device, "sim-drop", `HTTP GET ${sim.httpPath} on port ${to} \u2014 no web service (no response)`);
-      return;
+      return [];
     }
     sim.httpStatus = 200;
     sim.httpStatusText = "OK";
     sim.httpServerTitle = config.httpTitle || `${device.name} \u2014 RouteSim web server`;
     sim.httpSuccess = true;
     logStep(device, "sim-tcp", `HTTP GET ${sim.httpPath} \u2192 200 OK, from ${device.name} itself`);
+    return [];
   }
   function buildFollowOnFrames(device, config, dstIp, then, port, vlanTag) {
     const sim = state.simulation;
@@ -10732,6 +10746,21 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     sim.pendingArp[pendingKey].push(make("00:00:00:00:00:00"));
     return [createArpRequest(srcMac, srcIp, nextHopIp, vlanTag)];
   }
+  function dnsServiceStopped(device, config, name) {
+    if (config.dnsmasqRunning !== false) return false;
+    logStep(device, "sim-drop", `DNS query for ${name} \u2014 dnsmasq is not running`);
+    return true;
+  }
+  function lookUpInZone(device, config, name) {
+    const record = (config.dnsRecords || []).find((r) => r.name === name.toLowerCase());
+    const address = record?.ip ?? hostnameToIp(name);
+    logStep(
+      device,
+      address ? "sim-dns" : "sim-drop",
+      address ? `DNS query: ${name} \u2192 ${address}` : `DNS query: ${name} \u2014 NXDOMAIN`
+    );
+    return address;
+  }
   function processAtServer(device, frame, fromDeviceId) {
     const config = device.config;
     if (!device.poweredOff && config && (hostNicDropsTagged(device, frame) || hostNicDropsForeign(device, frame))) return [];
@@ -10742,23 +10771,14 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         return handleServerDhcp(device, fromDeviceId, ipv4.payload, frame);
       }
       if (ipv4.payload.type === "dns" && ipv4.payload.op === "query" && ipv4.dstIp === config.ipv4Address) {
-        if (!running) {
-          logStep(device, "sim-drop", `DNS query for ${ipv4.payload.name} \u2014 dnsmasq is not running`);
-          return [];
-        }
+        if (dnsServiceStopped(device, config, ipv4.payload.name)) return [];
         if (!hostHasReturnRoute(config, ipv4.srcIp)) {
           logStep(device, "sim-drop", `Cannot answer ${ipv4.srcIp} \u2014 no route (no default gateway)`);
           return [];
         }
         learnOnLinkArp(config, ipv4.srcIp, frame.srcMac);
         const dns = ipv4.payload;
-        const record = (config.dnsRecords || []).find((r) => r.name === dns.name.toLowerCase());
-        const address = record?.ip ?? hostnameToIp(dns.name);
-        logStep(
-          device,
-          address ? "sim-dns" : "sim-drop",
-          address ? `DNS query: ${dns.name} \u2192 ${address}` : `DNS query: ${dns.name} \u2014 NXDOMAIN`
-        );
+        const address = lookUpInZone(device, config, dns.name);
         const out = [];
         emitHostReply(
           device,
@@ -12265,10 +12285,31 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       bootRunActive = boot;
     }
     resetRunState(setup, originDeviceId, targetIp, mode, targetPort, headless);
-    holdBackPoweredOffSenders(setup);
     const self = setup.loopback ? getDevice(originDeviceId) : void 0;
-    if (self) answerOwnAddress(self, mode === "tcp" || mode === "http" ? mode : "ping", targetPort);
+    if (self) openWith(setup, self, answerOwnAddress(self, setup.dns ? "dns" : mode === "tcp" || mode === "http" ? mode : "ping", targetPort));
+    holdBackPoweredOffSenders(setup);
     return null;
+  }
+  function openWith(setup, source, frames) {
+    if (!frames.length) return;
+    const sim = state.simulation;
+    const firstHop = findFirstHop(source);
+    if ("blocked" in firstHop) {
+      sim.pendingArp = {};
+      sim.originBlocked = `Network is unreachable (${firstHop.blocked})`;
+      logStep(source, "sim-drop", `${sim.originBlocked} \u2014 ${frames.map(frameLabel).join(", ")} not sent`);
+      return;
+    }
+    setup.events = frames.map((frame) => ({ type: "frame_arrive", frame, deviceId: firstHop.peerId, fromDeviceId: source.id, linkId: firstHop.linkId }));
+    setup.pendingArp = { ...sim.pendingArp };
+  }
+  function openingReasons(setup, source, frame) {
+    const held = frame.payload.type === "arp" ? setup.pendingArp[`${source.id}:${frame.payload.targetIp}`]?.[0] : null;
+    const settled = setup.loopback ? state.simulation.log.filter((entry) => entry.deviceId === source.id && entry.step === 0) : [];
+    return [
+      ...settled.map((entry) => ({ device: entry.deviceName, kind: entry.kind, text: entry.action })),
+      { device: source.name, kind: "sim-forward", text: originReason(frame, held) }
+    ];
   }
   function holdBackPoweredOffSenders(setup) {
     const sim = state.simulation;
@@ -12323,6 +12364,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     sim.dot1xAuthorized = false;
     sim.dot1xFailure = null;
     sim.wifiFailure = null;
+    sim.originBlocked = null;
     sim.ospfRun = setup.ospfRun ?? null;
     sim.ripRun = setup.ripRun ?? null;
     sim.stormDetected = false;
@@ -12414,8 +12456,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         const src = getDevice(ev.fromDeviceId);
         seeded = true;
         if (seedLink && src && !admitOnLink(src, seedLink, ev.frame)) continue;
-        const held = ev.frame.payload.type === "arp" ? setup.pendingArp[`${ev.fromDeviceId}:${ev.frame.payload.targetIp}`]?.[0] : null;
-        const why = src ? [{ device: src.name, kind: "sim-forward", text: originReason(ev.frame, held) }] : void 0;
+        const why = src ? openingReasons(setup, src, ev.frame) : void 0;
         sim.transits.push({ frame: ev.frame, linkId: ev.linkId, fromDeviceId: ev.fromDeviceId, toDeviceId: ev.deviceId, progress: 0, startTime: seedNow, latencyFactor: linkLatencyFactor(seedLink), silent: isSilentFrame(ev.frame), why });
       } else {
         sim.events.push(ev);
@@ -12501,7 +12542,6 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       for (const ev of setup.events) {
         if (!ev.linkId || !ev.fromDeviceId || ev.fromDeviceId === ev.deviceId) continue;
         const src = getDevice(ev.fromDeviceId);
-        const held = ev.frame.payload.type === "arp" ? setup.pendingArp[`${ev.fromDeviceId}:${ev.frame.payload.targetIp}`]?.[0] : null;
         sim.trace.push({
           no: sim.trace.length + 1,
           step: 0,
@@ -12510,7 +12550,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
           toDeviceId: ev.deviceId,
           linkId: ev.linkId,
           run: run2,
-          ...src ? { why: [{ device: src.name, kind: "sim-forward", text: originReason(ev.frame, held) }] } : {}
+          ...src ? { why: openingReasons(setup, src, ev.frame) } : {}
         });
       }
     }
@@ -13098,6 +13138,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const lines = [];
     if (!succeeded && sim.dot1xFailure) lines.push(sim.dot1xFailure);
     if (!succeeded && sim.wifiFailure) lines.push(sim.wifiFailure);
+    if (!succeeded && sim.originBlocked) lines.push(sim.originBlocked);
     if (!succeeded) {
       for (const { device, reason } of staleArpEntries(origin)) {
         logStep(device, "sim-drop", reason);

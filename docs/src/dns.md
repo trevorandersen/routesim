@@ -75,8 +75,12 @@ match it as UDP (`iptables … -p udp -j DROP` blocks resolution).
   dnsmasq is running (with the same return-route guard as any host — a server
   that can't route back stays silent), then falls through to
   `processAtComputer` for everything else.
-- When the origin receives the response, `buildFollowOnFrames` launches the
-  resolved flow; `sim.dnsName`/`dnsResolvedIp`/`resolveThen` track the state,
+- A host that is its **own nameserver** asks itself: no ARP, no query frame, no
+  cable needed. `answerOwnAddress` (handlers/host.ts) answers from the same zone
+  and by the same stopped-service rule; a plain host, which has no DNS service,
+  gets "connection refused". See [engine.md](engine.md).
+- When the origin has the response, `takeDnsAnswer` launches the resolved flow
+  (`buildFollowOnFrames`); `sim.dnsName`/`dnsResolvedIp`/`resolveThen` track the state,
   and `SimResult.resolvedIp` reports it (mode `"dns"` succeeds iff resolved).
 
 ## DHCP from the server

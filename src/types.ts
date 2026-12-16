@@ -988,6 +988,11 @@ export interface SimulationState {
   // probe whose SSID is not the one it broadcasts). Reset each run; the
   // post-mortem puts it in `diagnosis`, like dot1xFailure.
   wifiFailure: string | null;
+  // Why the origin could not send the flow its own DNS service had resolved a
+  // name for: no cable can carry it (engine openWith). Every other flow is
+  // refused for this by its builder. Reset each run; the post-mortem puts it in
+  // `diagnosis`.
+  originBlocked: string | null;
   // The animated OSPF exchange's state (mode "ospf"); null in every other run.
   ospfRun: OspfRunState | null;
   // The animated RIP exchange's state (mode "rip"); null in every other run.

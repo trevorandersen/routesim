@@ -63,7 +63,9 @@ const onLink = (device: Device, ip: string) => !!device.config?.ipv4Address && s
 function originCause(flow: FailedFlow): string | null {
   const { from } = flow;
   if (from.poweredOff) return `${from.name} is powered off.`;
-  if (!linksFor(from.id).some(isPhysicalLink)) {
+  // A lookup in the host's own DNS service needs no cable: it failed for another reason.
+  const ownLookup = flow.kind === "dns" && !!from.config?.ipv4Address && from.config.dnsServerIp === from.config.ipv4Address;
+  if (!ownLookup && !linksFor(from.id).some(isPhysicalLink)) {
     return from.type === "laptop" ? `${from.name} is not associated with an access point.` : `${from.name} is not cabled to anything.`;
   }
   if (flow.kind !== "dhcp" && !from.config?.ipv4Address) return `${from.name} has no IP address.`;

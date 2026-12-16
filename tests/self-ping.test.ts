@@ -6,7 +6,8 @@
 // same pair passed (review D14). A self-ping is now a run like any other — one
 // with no frames — and ends as a success through the same code as the rest.
 import { describe, it, expect, beforeAll, beforeEach } from "bun:test";
-import { state } from "../src/state";
+import { state, sessionFor } from "../src/state";
+import { setLinkShutdown } from "../src/devices";
 import { buildPingEvents } from "../src/simulation";
 import { runSimulationHeadless, stepOnce } from "../src/engine";
 import { runConsoleScript, runConsoleCommand as exec } from "../src/commands";
@@ -156,5 +157,161 @@ describe("a host that looks its own name up, and then uses it (R5)", () => {
     expect(state.simulation.pingSuccess).toBe(false);
     expect(exec("run ping A other").ok).toBe(true);
     expect(wire(state.simulation.trace as unknown as Wire[])).toContain("who has 10.0.0.2");
+  });
+});
+
+// The third way a flow meets the host's own address: as its NAMESERVER. A
+// server that names itself ARPed for its own address and could resolve nothing
+// with Instant DNS off, while a neighbour using the same server was answered.
+// Its own dnsmasq answers it, by the rules a neighbour's query meets, and only
+// what follows the lookup goes on the wire.
+describe("a server that is its own nameserver", () => {
+  type Wire = { frame: { payload: { type: string; operation?: string; targetIp?: string; payload?: { type: string } } } };
+  const wire = (entries: unknown) => [...new Set((entries as Wire[]).map(({ frame: { payload: p } }) => p.type === "arp" ? (p.operation === "request" ? `who has ${p.targetIp}` : "arp reply") : p.payload!.type))];
+  const network = (type = "server", extra: string[] = [], peer = "computer") => {
+    resetState();
+    const lines = [`add ${type} A`, `add ${peer} B`, "link A B", "ip A 10.0.0.1/24", "ip B 10.0.0.2/24", "nameserver A 10.0.0.1", ...extra];
+    expect(runConsoleScript(lines.join("\n")).filter(r => !r.ok).map(r => r.output!.join(" "))).toEqual([]);
+    state.options.instantDns = false;
+  };
+  const said = () => state.simulation.log.map(l => `${l.deviceName}: ${l.action}`).join("\n");
+  const terminal = () => (sessionFor(dev("A").id)?.lines ?? []).map(l => l.text).join("\n");
+  // Run a command's animated form to its end, one step at a time.
+  const animate = (line: string) => {
+    const raf = globalThis as unknown as { requestAnimationFrame: unknown; cancelAnimationFrame: unknown };
+    const saved = { r: raf.requestAnimationFrame, c: raf.cancelAnimationFrame };
+    raf.requestAnimationFrame = () => 1; raf.cancelAnimationFrame = () => {};
+    try {
+      const result = exec(line);
+      for (let i = 0; state.simulation.status !== "done" && i < 200; i++) stepOnce();
+      expect(state.simulation.status).toBe("done");
+      return result;
+    } finally { raf.requestAnimationFrame = saved.r; raf.cancelAnimationFrame = saved.c; }
+  };
+
+  it("run resolve: the host's own service answers, with nothing on the wire", () => {
+    network();
+    const result = exec("run resolve A B");
+    expect([result.ok, result.output![0]]).toEqual([true, "resolve B: 10.0.0.2 — 0 steps"]);
+    expect(state.simulation.trace).toEqual([]);
+    expect(said()).toContain("A: 10.0.0.1 is this host's own address — A's own dnsmasq takes the query for B, nothing is sent on the wire");
+    expect(said()).toContain("A: DNS query: B → 10.0.0.2");
+  });
+
+  it("ping, nc and curl by name end as they do by address, headless and animated — to a neighbour and to itself", () => {
+    const outcome = () => { const s = state.simulation; return { ping: s.pingSuccess, tcp: s.tcpSuccess, refused: s.tcpRefused, http: s.httpSuccess, ip: s.pingTargetIp, from: s.pingResponderIp, resolved: s.dnsResolvedIp }; };
+    const none = { ping: false, tcp: false, refused: false, http: false };
+    for (const [name, ip] of [["B", "10.0.0.2"], ["A", "10.0.0.1"]]) {
+      const flows: [string, string, string[], object][] = [
+        [`run ping A ${name}`, `ping A ${name}`, [], { ping: true }],
+        [`run connect A ${name} 22`, `connect A ${name} 22`, [`ports ${name} 22`], { tcp: true }],
+        [`run connect A ${name} 23`, `connect A ${name} 23`, [`ports ${name} 22`], { refused: true, from: null }],
+        [`run http A ${name}`, `cli A curl ${name}`, [`web ${name} on`], { tcp: true, http: true }],
+      ];
+      for (const [headless, animated, setup, want] of flows) {
+        const expected = { ...none, ip, from: ip, resolved: ip, ...want } as ReturnType<typeof outcome>;
+        const wanted = name === "A" ? [] : ["who has 10.0.0.2", "arp reply", headless.includes("ping") ? "icmp" : "tcp"];
+        network("server", setup, "server");
+        const run = exec(headless);
+        expect({ line: headless, ok: run.ok, got: outcome(), wire: wire(state.simulation.trace) }).toEqual({ line: headless, ok: !("refused" in want), got: expected, wire: wanted });
+        network("server", setup, "server");
+        animate(animated);
+        expect({ line: animated, got: outcome(), wire: wire(state.simulation.capture) }).toEqual({ line: animated, got: expected, wire: wanted });
+      }
+    }
+  });
+
+  it("the same zone as a neighbour is served: a record first, any case, then host names — and NXDOMAIN", () => {
+    const records = ["cli A echo address=/www.corp/10.0.0.2 >> /etc/dnsmasq.conf", "cli A echo address=/b/10.0.0.99 >> /etc/dnsmasq.conf", "nameserver B 10.0.0.1"];
+    for (const [name, address] of [["WWW.corp", "10.0.0.2"], ["B", "10.0.0.99"], ["A", "10.0.0.1"], ["nobody", null]] as const) {
+      for (const asker of ["A", "B"]) {
+        network("server", records);
+        const result = exec(`run resolve ${asker} ${name}`);
+        expect({ asker, name, ok: result.ok, address: state.simulation.dnsResolvedIp }).toEqual({ asker, name, ok: address != null, address });
+      }
+    }
+    network();
+    expect(exec("run ping A nobody").ok).toBe(false);
+    expect(said()).toContain("NXDOMAIN");
+    expect([state.simulation.trace, said().includes("ARP")]).toEqual([[], false]);
+    animate("cli A nslookup nobody");
+    expect(terminal()).toContain("** server can't find nobody: NXDOMAIN");
+    expect(terminal()).toContain("Likely cause: A has no record for nobody.");
+  });
+
+  it("a stopped dnsmasq answers nobody, its own host included, and says so", () => {
+    network("server", ["cli A systemctl stop dnsmasq"]);
+    for (const line of ["run resolve A B", "run ping A B"]) {
+      const result = exec(line);
+      expect(result.ok).toBe(false);
+      expect(result.output!.join("\n")).toContain("Likely cause: dnsmasq is stopped on A");
+      expect(said()).toContain("dnsmasq is not running");
+      expect(state.simulation.trace).toEqual([]);
+      expect(state.simulation.pingUnreachableFrom).toBeNull();
+    }
+    animate("cli A nslookup B");
+    expect(terminal()).toContain("connection timed out");
+  });
+
+  it("a plain host that names itself has no DNS service: connection refused", () => {
+    network("computer");
+    const result = exec("run resolve A B");
+    expect(result.ok).toBe(false);
+    expect(result.output!.join("\n")).toContain("A's nameserver 10.0.0.1 is A, which runs no DNS service.");
+    expect(said()).toContain("A runs no DNS service (UDP/53 closed) — connection refused by A itself, nothing is sent on the wire");
+    expect([state.simulation.trace, state.simulation.pingUnreachableFrom]).toEqual([[], "10.0.0.1"]);
+    animate("cli A nslookup B");
+    expect(terminal()).toContain(";; communications error to 10.0.0.1#53: connection refused");
+    expect(exec("run ping A B").ok).toBe(false);
+  });
+
+  it("what follows the lookup takes the ordinary path: through the gateway, or refused for want of one", () => {
+    network("server", ["cli A echo address=/far/10.9.0.5 >> /etc/dnsmasq.conf"]);
+    expect(exec("run ping A far").ok).toBe(false);
+    expect(said()).toContain("Cannot reach 10.9.0.5 — no default gateway");
+    expect(state.simulation.trace).toEqual([]);
+    exec("gateway A 10.0.0.2");
+    exec("run ping A far");
+    expect(wire(state.simulation.trace)).toContain("who has 10.0.0.2");
+  });
+
+  it("no usable cable: the lookup and a ping to itself still work, and a ping to B says what is in the way", () => {
+    const cases: [string, () => void, string][] = [
+      ["unplugged", () => { state.links = []; }, "no link"],
+      ["shut", () => { setLinkShutdown(state.links[0], true); }, "administratively down"],
+      ["peer off", () => { exec("power B off"); }, "B, at the other end of"],
+    ];
+    for (const [how, cut, reason] of cases) {
+      for (const warm of [false, true]) {
+        network();
+        if (warm) expect(exec("run ping A B").ok).toBe(true);
+        cut();
+        expect([how, exec("run resolve A B").ok, exec("run ping A A").ok]).toEqual([how, true, true]);
+        if (how === "unplugged") expect(exec("run resolve A nobody").output!.join("\n")).toContain("Likely cause: A has no record for nobody.");
+        const result = exec("run ping A B");
+        const text = result.output!.join("\n");
+        expect([how, result.ok, text.includes("Network is unreachable ("), text.includes(reason), text.includes("got no reply")]).toEqual([how, false, true, true, false]);
+        expect(state.simulation.trace).toEqual([]);
+        animate("cli A ping B");
+        expect(terminal()).toContain(reason);
+        expect(state.simulation.capture).toEqual([]);
+      }
+    }
+  });
+
+  it("`why` on the first frame starts from the lookup that led to it", () => {
+    network();
+    expect(exec("run ping A B").ok).toBe(true);
+    const why = exec("why 1").output!.join("\n");
+    expect(why).toContain("DNS: B is 10.0.0.2");
+    expect(why).toContain("No ARP entry for 10.0.0.2");
+  });
+
+  it("controls: B still asks the same server over the wire, and traceroute and a `dns` check work from A", () => {
+    network("server", ["nameserver B 10.0.0.1"]);
+    expect(exec("run ping B A").ok).toBe(true);
+    expect(wire(state.simulation.trace)).toEqual(["who has 10.0.0.1", "arp reply", "dns", "icmp"]);
+    expect(exec("traceroute A B").ok).toBe(true);
+    expect(grade({ kind: "dns", from: "A", name: "B", ip: "10.0.0.2", label: "" }, { kind: "dns", from: "A", name: "nobody", label: "" })).toEqual([true, false]);
   });
 });

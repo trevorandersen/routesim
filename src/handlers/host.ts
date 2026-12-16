@@ -224,28 +224,8 @@ export function processAtComputer(device: Device, frame: EthernetFrame, fromDevi
         return outgoing;
       }
       if (dns.op === "response" && device.id === sim.originDeviceId && dns.name === sim.dnsName) {
-        if (dns.address) {
-          sim.dnsResolvedIp = dns.address;
-          logStep(device, "sim-dns", `DNS: ${dns.name} is ${dns.address}`);
-          // Resolve-then-act: launch the flow the name lookup was for.
-          if (sim.resolveThen && fromDeviceId) {
-            sim.pingTargetIp = dns.address;
-            // The name was this host's own: it ends here, as it does when the
-            // address is known without asking (review R5).
-            if (dns.address === config.ipv4Address) {
-              answerOwnAddress(device, sim.resolveThen, sim.tcpTargetPort);
-              return outgoing;
-            }
-            const followOn = buildFollowOnFrames(device, config, dns.address, sim.resolveThen, sim.tcpTargetPort, frame.vlanTag);
-            if (typeof followOn === "string") {
-              logStep(device, "sim-drop", followOn);
-            } else {
-              for (const f of followOn) outgoing.push({ frame: f, toDeviceId: fromDeviceId });
-            }
-          }
-        } else {
-          logStep(device, "sim-drop", `DNS: ${dns.name} — NXDOMAIN (no such name)`);
-        }
+        const followOn = takeDnsAnswer(device, config, dns.name, dns.address, frame.vlanTag);
+        if (fromDeviceId) for (const f of followOn) outgoing.push({ frame: f, toDeviceId: fromDeviceId });
       }
     } else if (ipv4.payload.type === "dhcp") {
       const dhcp = ipv4.payload as DhcpPayload;
@@ -288,6 +268,28 @@ export function processAtComputer(device: Device, frame: EthernetFrame, fromDevi
   return outgoing;
 }
 
+// The origin has its DNS answer, from a nameserver on the wire or from its own
+// service (answerOwnAddress). Returns the frames that open the flow the lookup
+// was for; none for a bare lookup, an unknown name, or the host's own name.
+function takeDnsAnswer(device: Device, config: DeviceConfig, name: string, address: string | null, vlanTag: number | null): EthernetFrame[] {
+  const sim = state.simulation;
+  if (!address) {
+    logStep(device, "sim-drop", `DNS: ${name} — NXDOMAIN (no such name)`);
+    return [];
+  }
+  sim.dnsResolvedIp = address;
+  logStep(device, "sim-dns", `DNS: ${name} is ${address}`);
+  if (!sim.resolveThen) return [];
+  sim.pingTargetIp = address;
+  // The name was this host's own: it ends here, as it does when the address is
+  // known without asking (review R5).
+  if (address === config.ipv4Address) return answerOwnAddress(device, sim.resolveThen, sim.tcpTargetPort);
+  const followOn = buildFollowOnFrames(device, config, address, sim.resolveThen, sim.tcpTargetPort, vlanTag);
+  if (typeof followOn !== "string") return followOn;
+  logStep(device, "sim-drop", followOn);
+  return [];
+}
+
 // A host reaching its OWN address: its network stack answers, and nothing goes
 // on the wire — no ARP, no packet. The one place such a flow ends, whether the
 // destination was known at the start (beginRun, from PingSetup.loopback) or
@@ -295,39 +297,56 @@ export function processAtComputer(device: Device, frame: EthernetFrame, fromDevi
 // the host's own address, which nobody answers, so `ping A` from A failed with
 // Instant DNS off and succeeded with it on (reviews D14, R5). The outcome is
 // the one the host would have given a neighbour: the same listener and web
-// service rules as the TCP branches above.
-export function answerOwnAddress(device: Device, flow: "ping" | "tcp" | "http", port: number | null): void {
+// service rules as the TCP branches above, and for a lookup ("dns": the host is
+// its own nameserver) the same DNS service rules as processAtServer.
+//
+// Only a lookup can lead on to something that does use the wire: the frames
+// that open the flow it was for are returned, for the caller to send.
+export function answerOwnAddress(device: Device, flow: "ping" | "tcp" | "http" | "dns", port: number | null): EthernetFrame[] {
   const sim = state.simulation;
   const config = device.config;
   const ip = config.ipv4Address || "";
-  sim.pingTargetIp = ip;
   const own = `${ip} is this host's own address`;
+  if (flow === "dns") {
+    const name = sim.dnsName || "";
+    if (device.type !== "server") {
+      // What ICMP Port Unreachable tells a neighbour who asks a plain host.
+      sim.pingUnreachableFrom = ip;
+      logStep(device, "sim-drop", `DNS query for ${name} — ${own}, and ${device.name} runs no DNS service (UDP/53 closed) — connection refused by ${device.name} itself, nothing is sent on the wire`);
+      return [];
+    }
+    if (dnsServiceStopped(device, config, name)) return [];
+    logStep(device, "sim-dns", `${own} — ${device.name}'s own dnsmasq takes the query for ${name}, nothing is sent on the wire`);
+    return takeDnsAnswer(device, config, name, lookUpInZone(device, config, name), null);
+  }
+  sim.pingTargetIp = ip;
   if (flow === "ping") {
     sim.pingSuccess = true;
     sim.pingTtl = 64;
     sim.pingResponderIp = ip;
     logStep(device, "sim-icmp", `${own} — answered by ${device.name} itself, nothing is sent on the wire`);
-    return;
+    return [];
   }
   const to = port ?? 80;
   if (Array.isArray(config.openPorts) && !config.openPorts.includes(to)) {
     sim.tcpRefused = true;
     logStep(device, "sim-drop", `${own}, and port ${to} on it is closed — connection refused by ${device.name} itself, nothing is sent on the wire`);
-    return;
+    return [];
   }
   sim.tcpSuccess = true;
   sim.pingResponderIp = ip;
   logStep(device, "sim-tcp", `${own} — connected to port ${to} on ${device.name} itself, nothing is sent on the wire`);
-  if (flow !== "http") return;
+  if (flow !== "http") return [];
   if (!config.httpEnabled || to !== 80) {
     logStep(device, "sim-drop", `HTTP GET ${sim.httpPath} on port ${to} — no web service (no response)`);
-    return;
+    return [];
   }
   sim.httpStatus = 200;
   sim.httpStatusText = "OK";
   sim.httpServerTitle = config.httpTitle || `${device.name} — RouteSim web server`;
   sim.httpSuccess = true;
   logStep(device, "sim-tcp", `HTTP GET ${sim.httpPath} → 200 OK, from ${device.name} itself`);
+  return [];
 }
 
 // After a DNS answer, the origin host starts the flow it resolved the name
@@ -368,6 +387,24 @@ function buildFollowOnFrames(device: Device, config: DeviceConfig, dstIp: string
 // frame buffered in pendingArp, flushed by the host's ARP-reply handler).
 // ─── Server processing (dnsmasq: DNS + DHCP) ─────────────────────────────────
 
+// The server's DNS service, asked by a neighbour's query (processAtServer) or by
+// the server itself (answerOwnAddress). A stopped dnsmasq answers neither.
+function dnsServiceStopped(device: Device, config: DeviceConfig, name: string): boolean {
+  if (config.dnsmasqRunning !== false) return false;
+  logStep(device, "sim-drop", `DNS query for ${name} — dnsmasq is not running`);
+  return true;
+}
+
+// Manual A-records first, then the auto-zone: any device's hostname resolves to
+// its IP without a configured record. Null is NXDOMAIN.
+function lookUpInZone(device: Device, config: DeviceConfig, name: string): string | null {
+  const record = (config.dnsRecords || []).find(r => r.name === name.toLowerCase());
+  const address = record?.ip ?? hostnameToIp(name);
+  logStep(device, address ? "sim-dns" : "sim-drop",
+    address ? `DNS query: ${name} → ${address}` : `DNS query: ${name} — NXDOMAIN`);
+  return address;
+}
+
 // A server is a host that also runs dnsmasq. Service frames (DNS queries to
 // its address, DHCP broadcasts) are answered here; everything else — ARP,
 // ICMP, TCP, its own client flows — falls through to the host handler.
@@ -386,22 +423,14 @@ export function processAtServer(device: Device, frame: EthernetFrame, fromDevice
 
     // DNS: answer A-record queries addressed to this server.
     if (ipv4.payload.type === "dns" && ipv4.payload.op === "query" && ipv4.dstIp === config.ipv4Address) {
-      if (!running) {
-        logStep(device, "sim-drop", `DNS query for ${ipv4.payload.name} — dnsmasq is not running`);
-        return [];
-      }
+      if (dnsServiceStopped(device, config, ipv4.payload.name)) return [];
       if (!hostHasReturnRoute(config, ipv4.srcIp)) {
         logStep(device, "sim-drop", `Cannot answer ${ipv4.srcIp} — no route (no default gateway)`);
         return [];
       }
       learnOnLinkArp(config, ipv4.srcIp, frame.srcMac);
       const dns = ipv4.payload as DnsPayload;
-      // Manual A-records first, then the auto-zone: any device's hostname
-      // resolves to its IP without a configured record.
-      const record = (config.dnsRecords || []).find(r => r.name === dns.name.toLowerCase());
-      const address = record?.ip ?? hostnameToIp(dns.name);
-      logStep(device, address ? "sim-dns" : "sim-drop",
-        address ? `DNS query: ${dns.name} → ${address}` : `DNS query: ${dns.name} — NXDOMAIN`);
+      const address = lookUpInZone(device, config, dns.name);
       const out: OutgoingFrame[] = [];
       emitHostReply(device, config, hostReplyPath(config, ipv4.srcIp, frame.srcMac),
         dstMac => createDnsResponse(config.macAddress || "", dstMac, config.ipv4Address || "", ipv4.srcIp, dns.name, address, dns.id, 64, frame.vlanTag),

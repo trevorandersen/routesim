@@ -18,8 +18,9 @@ export interface PingSetup {
   // The requested path for an HTTP flow (mode "http"); the engine sends the GET
   // once the TCP handshake completes.
   httpPath?: string;
-  // The host is reaching its OWN address: there are no frames, and the outcome
-  // is settled the moment the run starts (answerOwnAddress, handlers/host.ts). A
+  // The host is reaching its OWN address — as the destination, or (with `dns`)
+  // as its nameserver: the builder has no frames to give, and that leg is
+  // settled the moment the run starts (answerOwnAddress, handlers/host.ts). A
   // run like any other, so every caller grades it the same way: it used to be
   // a string, which every caller reads as a refusal (review D14).
   loopback?: string;
@@ -412,6 +413,10 @@ export function buildResolveEvents(source: Device, name: string, then: "ping" | 
 
   const srcIp = source.config.ipv4Address;
   const srcMac = source.config.macAddress;
+  // Its own nameserver: the query never leaves the host, so no cable is needed
+  // and there is nobody to ARP for. What follows the answer may still use the
+  // wire — the engine sends that (beginRun).
+  if (dnsIp === srcIp) return { events: [], pendingArp: {}, loopback: srcIp, dns: { name, then, port } };
   const firstHop = findFirstHop(source);
   if ("blocked" in firstHop) return `;; connection timed out; no servers could be reached (${firstHop.blocked})`;
 

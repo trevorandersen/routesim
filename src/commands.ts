@@ -36,7 +36,7 @@ import { normaliseConfig, ensureConfig, hasSuspendedManagement } from "./normali
 import { setTool, setTheme, setLearnerLevel } from "./ui";
 import { LEVELS, isNetworkLevel, describeLevel } from "./levels";
 import { setZoom, fitNetwork } from "./canvas";
-import { isValidMac, normaliseMacAddress, prefixOf, networkOf, normaliseSsid, normaliseWifiPassword, clampPortCount, clampRouterPortCount, clampApPortCount, mutationText, clampFirewallPortCount, defaultBridgeMac } from "./utils";
+import { isValidMac, normaliseMacAddress, prefixOf, networkOf, normaliseSsid, normaliseWifiPassword, clampPortCount, clampRouterPortCount, clampApPortCount, mutationText, ownEntry, clampFirewallPortCount, defaultBridgeMac } from "./utils";
 import { SCENARIOS, getScenario, loadScenario, checkScenario } from "./scenarios";
 import type { Scenario } from "./scenarios";
 import { hasTag, scenarioTags, tagsInUse } from "./scenario-tags";
@@ -1104,8 +1104,9 @@ function cmdSave(args: string[]): CommandResult {
 
 function cmdLoad(args: string[]): CommandResult {
   const name = args[0];
-  const stored = state.configStore.configs[name];
-  if (!stored) return err(`No saved config named "${name}".`);
+  if (!name) return err(`load: missing name.`);
+  const stored = ownEntry(state.configStore.configs, name);
+  if (stored === undefined) return err(`No saved config named "${name}".`);
   applyConfig(parseConfig(stored));   // parsed afresh each time, so an edit after the load cannot reach the save either
   return ok(`Loaded "${name}".`);
 }
@@ -1302,7 +1303,8 @@ function cmdScenario(args: string[]): CommandResult {
 // ── Meta ─────────────────────────────────────────────────────────────────────
 
 function cmdHelp(args: string[]): CommandResult {
-  if (args[0] && HELP[args[0].toLowerCase()]) return ok(`${args[0]} — ${HELP[args[0].toLowerCase()]}`);
+  const one = args[0] && ownEntry(HELP, args[0].toLowerCase());
+  if (one) return ok(`${args[0]} — ${one}`);
   return ok("Commands:", ...Object.keys(COMMANDS).sort().map(v => `  ${v} — ${HELP[v] || ""}`));
 }
 
@@ -1457,7 +1459,7 @@ export function runConsoleCommand(line: string): CommandResult {
   if (error) return err(error);
   if (!tokens.length) return ok();
   const verb = tokens[0].toLowerCase();
-  const handler = COMMANDS[verb];
+  const handler = ownEntry(COMMANDS, verb);
   if (!handler) return err(`Unknown command: ${verb}. Try "help".`);
   // Raw source after token `n` — for handlers whose tail is free text (a shell
   // line, a Snort rule) that must reach them exactly as typed, unsplit.

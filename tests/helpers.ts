@@ -1,7 +1,7 @@
 /**
  * Shared test helpers — state management and callback registration.
  */
-import { state, registerCallbacks, freshOptions, freshDockState, freshSimulationState, freshTerminalSession, DEFAULT_THEME, type SyncCallbacks } from "../src/state";
+import { state, registerCallbacks, freshOptions, freshDockState, freshSimulationState, freshTerminalSession, freshConfigStore, DEFAULT_THEME, type SyncCallbacks } from "../src/state";
 import { freshNameCounters } from "../src/device-registry";
 import { setSeedOverride } from "../src/prng";
 
@@ -64,7 +64,7 @@ export function resetState(): void {
   // pinned a seed used to hand all of that to whichever file ran next.
   state.options = freshOptions();
   state.nameCounters = freshNameCounters();
-  state.configStore = { version: 1, configs: {} };
+  state.configStore = freshConfigStore();
   state.theme = DEFAULT_THEME;
   state.level = "advanced";
   setSeedOverride(null);

@@ -24,6 +24,7 @@ import { hasTag, SECURITY_TAG } from "./scenario-tags";
 import type { Tagged } from "./scenario-tags";
 
 import type { NetworkLevel } from "./types";
+import { ownEntry } from "./utils";
 export type { NetworkLevel } from "./types";
 
 export const LEVELS: { id: NetworkLevel; label: string; covers: string }[] = [
@@ -48,7 +49,7 @@ export function routingPacketsSilentAt(level: NetworkLevel): boolean {
 }
 
 export function isNetworkLevel(value: string): value is NetworkLevel {
-  return value in RANK;
+  return ownEntry(RANK, value) !== undefined;   // not `in`: "constructor" is in every object (review R9)
 }
 
 /** What an item needs before it is offered. */

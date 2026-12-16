@@ -3313,6 +3313,9 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     bytes[0] = bytes[0] & 254 | 2;
     return Array.from(bytes, (b) => b.toString(16).padStart(2, "0").toUpperCase()).join(":");
   }
+  function ownEntry(table, word) {
+    return Object.prototype.hasOwnProperty.call(table, word) ? table[word] : void 0;
+  }
 
   // src/device-registry.ts
   var DEFAULT_SSID = "RouteSim";
@@ -4439,7 +4442,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     activeScenarioId: null,
     options: freshOptions(),
     nameCounters: freshNameCounters(),
-    configStore: { version: 1, configs: {} },
+    configStore: freshConfigStore(),
     undoStack: [],
     redoStack: [],
     inspectedFrame: null,
@@ -4450,6 +4453,9 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     simulation: freshSimulationState(),
     portSelection: null
   };
+  function freshConfigStore() {
+    return { version: 1, configs: /* @__PURE__ */ Object.create(null) };
+  }
   function freshTerminalSession(deviceId = null) {
     return {
       deviceId,
@@ -20391,7 +20397,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     return level === "basic";
   }
   function isNetworkLevel(value) {
-    return value in RANK;
+    return ownEntry(RANK, value) !== void 0;
   }
   var BASIC = { level: "basic" };
   var TOOL_NEEDS = {
@@ -23581,8 +23587,9 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   }
   function cmdLoad(args) {
     const name = args[0];
-    const stored = state.configStore.configs[name];
-    if (!stored) return err(`No saved config named "${name}".`);
+    if (!name) return err(`load: missing name.`);
+    const stored = ownEntry(state.configStore.configs, name);
+    if (stored === void 0) return err(`No saved config named "${name}".`);
     applyConfig(parseConfig(stored));
     return ok(`Loaded "${name}".`);
   }
@@ -23759,7 +23766,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     return err("scenario: expected list|load <id>|goal|check.");
   }
   function cmdHelp(args) {
-    if (args[0] && HELP[args[0].toLowerCase()]) return ok(`${args[0]} \u2014 ${HELP[args[0].toLowerCase()]}`);
+    const one = args[0] && ownEntry(HELP, args[0].toLowerCase());
+    if (one) return ok(`${args[0]} \u2014 ${one}`);
     return ok("Commands:", ...Object.keys(COMMANDS).sort().map((v) => `  ${v} \u2014 ${HELP[v] || ""}`));
   }
   function cmdPower(args) {
@@ -23992,7 +24000,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     if (error) return err(error);
     if (!tokens.length) return ok();
     const verb = tokens[0].toLowerCase();
-    const handler = COMMANDS[verb];
+    const handler = ownEntry(COMMANDS, verb);
     if (!handler) return err(`Unknown command: ${verb}. Try "help".`);
     const tail = (n) => n < ends.length ? trimmed.slice(ends[n]).trim() : "";
     const mark = undoMark();

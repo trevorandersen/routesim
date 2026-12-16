@@ -181,7 +181,7 @@ export const state: AppState = {
   activeScenarioId: null,
   options: freshOptions(),
   nameCounters: freshNameCounters(),
-  configStore: { version: 1, configs: {} },
+  configStore: freshConfigStore(),
   undoStack: [],
   redoStack: [],
   inspectedFrame: null,
@@ -192,6 +192,12 @@ export const state: AppState = {
   simulation: freshSimulationState(),
   portSelection: null
 };
+
+// The networks kept by `save <name>`. Keyed by names learners choose, so it has
+// no prototype: `__proto__` is a name like any other (review R9).
+export function freshConfigStore(): AppState["configStore"] {
+  return { version: 1, configs: Object.create(null) };
+}
 
 // A blank terminal session. `deviceId: null` is the detached placeholder shown
 // when no device terminal is attached (or an open attempt failed).

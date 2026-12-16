@@ -374,3 +374,11 @@ export function randomMac(): string {
   bytes[0] = (bytes[0] & 0xfe) | 0x02; // locally administered, unicast
   return Array.from(bytes, b => b.toString(16).padStart(2, "0").toUpperCase()).join(":");
 }
+
+// Look a TYPED word up in a table. `table[word]` also finds what every object
+// inherits — `toString`, `constructor`, `__proto__` — so a learner's word that
+// happened to be one was taken for an entry (review R9). Undefined when the
+// table itself has no such entry.
+export function ownEntry<T>(table: Readonly<Record<string, T>>, word: string): T | undefined {
+  return Object.prototype.hasOwnProperty.call(table, word) ? table[word] : undefined;
+}

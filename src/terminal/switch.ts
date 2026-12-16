@@ -3,7 +3,7 @@
  * `show ...` commands with VLAN-membership (tagged/untagged) semantics.
  * The mutators are shared with the inspector GUI and the console engine.
  */
-import type { Device } from "../types";
+import type { Device, PortMode } from "../types";
 import { state, sync, pushUndo } from "../state";
 import { normaliseVlanId } from "../utils";
 import { normaliseMacTable, normaliseVlans, normalisePortVlans, normalisePortModes, normaliseTrunkAllowedVlans, ensureConfig } from "../normalise";
@@ -248,140 +248,137 @@ export function removeSwitchVlan(device: Device, vlanId: string): string {
   return `Removed VLAN ${id}.`;
 }
 
+// ── One port's VLAN settings ─────────────────────────────────────────────────
+//
+// Every surface — the console's `port`, the inspector's selects, SONiC's `config
+// vlan member` — works out what the port's settings should BECOME and hands them
+// to applyPortSettings, the one place they are written. It compares them with
+// what the port has first, and when they are the same it touches nothing: not
+// the settings, not the undo history, and not what the switch has learnt. SONiC's
+// commands used to write (and forget the port's addresses) without looking, so
+// repeating one that changed nothing made the next frame to a known host flood
+// to the whole VLAN (review R4). An undo snapshot cannot show that: learnt
+// addresses are deliberately not in it.
+interface PortSettings {
+  mode: PortMode;
+  access: number;               // an access port's VLAN
+  native: number;               // a trunk's untagged VLAN
+  allowed: readonly number[];   // a trunk's allow-list; empty = every VLAN
+}
+
+function portSettings(device: Device, port: string): PortSettings {
+  const c = device.config ?? {};
+  return {
+    mode: normalisePortModes(c.portModes || {})[port] || "access",
+    access: normalisePortVlans(c.portVlans || {})[port] || 1,
+    native: normalisePortVlans(c.trunkNativeVlans || {})[port] || 1,
+    allowed: normaliseTrunkAllowedVlans(c.trunkAllowedVlans || {})[port] || [],
+  };
+}
+
+// Returns false — having changed nothing — when the port already has these
+// settings. `createVlan`: a VLAN to add to the switch if it has none by that id.
+function applyPortSettings(device: Device, port: string, change: Partial<PortSettings>, createVlan?: number): boolean {
+  const now = portSettings(device, port);
+  const next = { ...now, ...change };
+  const allowed = [...new Set(next.allowed)].sort((a, b) => a - b);
+  const sameList = allowed.join() === [...now.allowed].sort((a, b) => a - b).join();
+  const onlyList = next.mode === now.mode && next.access === now.access && next.native === now.native;
+  const creating = createVlan != null && !switchVlanExists(device, createVlan) ? createVlan : null;
+  if (onlyList && sameList && creating == null) return false;
+  pushUndo();
+  ensureConfig(device);
+  const c = device.config;
+  // A setting at its default is stored as nothing at all.
+  const store = <T>(map: Record<string, T>, value: T, isDefault: boolean): Record<string, T> => {
+    if (isDefault) delete map[port]; else map[port] = value;
+    return map;
+  };
+  if (creating != null) c.vlans = [...normaliseVlans(c.vlans || []), { id: creating, name: `Vlan${creating}` }].sort((a, b) => a.id - b.id);
+  c.portModes = store(normalisePortModes(c.portModes || {}), next.mode, next.mode === "access");
+  c.portVlans = store(normalisePortVlans(c.portVlans || {}), next.access, next.access === 1);
+  c.trunkNativeVlans = store(normalisePortVlans(c.trunkNativeVlans || {}), next.native, next.native === 1);
+  c.trunkAllowedVlans = store(normaliseTrunkAllowedVlans(c.trunkAllowedVlans || {}), allowed, !allowed.length);
+  // What was learnt on the port under its old settings (review D09) — if they
+  // were in force: a trunk's access VLAN and an access port's native VLAN are
+  // only stored. A change to the allow-list leaves the VLANs it still carries as
+  // they were, so only the addresses in VLANs it no longer carries go.
+  const inForce = (p: PortSettings) => p.mode === "trunk" ? `trunk ${p.native}` : `access ${p.access}`;
+  forgetLearntMacs(device, inForce(now) === inForce(next) ? null : port);
+  sync().syncPanel();
+  sync().render();
+  return true;
+}
+
+const switchPort = (device: Device, portName: string) =>
+  switchInterfacesWithNames(device).find((port) => port.name.toLowerCase() === String(portName || "").toLowerCase());
+
 export function setSwitchPortVlan(device: Device, portName: string, vlanId: string): string {
   const id = normaliseVlanId(vlanId);
-  const iface = switchInterfacesWithNames(device).find((port) => port.name.toLowerCase() === String(portName || "").toLowerCase());
+  const iface = switchPort(device, portName);
   if (!iface) return `Unknown interface ${portName}.`;
   if (!id) return `Invalid VLAN ID: ${vlanId}`;
-  ensureConfig(device);
-  const vlans = normaliseVlans(device.config.vlans || []);
-  const portVlans = normalisePortVlans(device.config.portVlans || {});
-  if ((portVlans[iface.name] || 1) === id && (id === 1 || vlans.some((vlan) => vlan.id === id))) return `${iface.name} is already in VLAN ${id}.`;
-  pushUndo();
-  if (!vlans.some((vlan) => vlan.id === id)) vlans.push({ id, name: id === 1 ? "default" : `Vlan${id}` });
-  if (id === 1) {
-    delete portVlans[iface.name];
-  } else {
-    portVlans[iface.name] = id;
-  }
-  device.config.vlans = vlans.sort((a, b) => a.id - b.id);
-  device.config.portVlans = portVlans;
-  forgetLearntMacs(device, iface.name);   // learnt while the port was in its old VLAN (review D09)
-  sync().syncPanel();
+  if (!applyPortSettings(device, iface.name, { access: id }, id)) return `${iface.name} is already in VLAN ${id}.`;
   return `Assigned ${iface.name} to VLAN ${id}.`;
 }
 
 export function setSwitchPortMode(device: Device, portName: string, mode: string): string {
-  const iface = switchInterfacesWithNames(device).find((port) => port.name.toLowerCase() === String(portName || "").toLowerCase());
+  const iface = switchPort(device, portName);
   if (!iface) return `Unknown interface ${portName}.`;
-  ensureConfig(device);
-  const portModes = normalisePortModes(device.config.portModes || {});
-  if ((portModes[iface.name] || "access") === mode) return `${iface.name} is already in ${mode} mode.`;
-  pushUndo();
-  if (mode === "access") {
-    delete portModes[iface.name];
-  } else {
-    portModes[iface.name] = mode as any;
-  }
-  device.config.portModes = portModes;
-  forgetLearntMacs(device, iface.name);   // an access port and a trunk carry different VLANs (review D09)
-  sync().syncPanel();
-  sync().render();
+  if (!applyPortSettings(device, iface.name, { mode: mode as PortMode })) return `${iface.name} is already in ${mode} mode.`;
   return `Set ${iface.name} to ${mode} mode.`;
 }
 
 export function setSwitchTrunkNative(device: Device, portName: string, vlanId: string): string {
   const id = normaliseVlanId(vlanId);
-  const iface = switchInterfacesWithNames(device).find((port) => port.name.toLowerCase() === String(portName || "").toLowerCase());
+  const iface = switchPort(device, portName);
   if (!iface) return `Unknown interface ${portName}.`;
   if (!id) return `Invalid VLAN ID: ${vlanId}`;
-  ensureConfig(device);
-  const trunkNativeVlans = normalisePortVlans(device.config.trunkNativeVlans || {});
-  if ((trunkNativeVlans[iface.name] || 1) === id) return `${iface.name} trunk native VLAN is already ${id}.`;
-  pushUndo();
-  if (id === 1) {
-    delete trunkNativeVlans[iface.name];
-  } else {
-    trunkNativeVlans[iface.name] = id;
-  }
-  device.config.trunkNativeVlans = trunkNativeVlans;
-  forgetLearntMacs(device, iface.name);   // untagged frames on the trunk now belong to another VLAN (review D09)
-  sync().syncPanel();
+  if (!applyPortSettings(device, iface.name, { native: id })) return `${iface.name} trunk native VLAN is already ${id}.`;
   return `Set ${iface.name} trunk native VLAN to ${id}.`;
 }
 
 export function modifySwitchTrunkAllowed(device: Device, portName: string, vlanId: string, action: "add" | "remove"): string {
   const id = normaliseVlanId(vlanId);
-  const iface = switchInterfacesWithNames(device).find((port) => port.name.toLowerCase() === String(portName || "").toLowerCase());
+  const iface = switchPort(device, portName);
   if (!iface) return `Unknown interface ${portName}.`;
   if (!id) return `Invalid VLAN ID: ${vlanId}`;
-  ensureConfig(device);
-  const trunkAllowed = normaliseTrunkAllowedVlans(device.config.trunkAllowedVlans || {});
-  const listed = !!trunkAllowed[iface.name]?.includes(id);
-  if (action === "add" && listed) return `VLAN ${id} is already on ${iface.name}'s trunk allowed list.`;
-  if (action === "remove" && !listed) return `VLAN ${id} is not on ${iface.name}'s trunk allowed list.`;
-  pushUndo();
-  if (!trunkAllowed[iface.name]) trunkAllowed[iface.name] = [];
-  if (action === "add") {
-    if (!trunkAllowed[iface.name].includes(id)) trunkAllowed[iface.name].push(id);
-    trunkAllowed[iface.name].sort((a, b) => a - b);
-  } else {
-    trunkAllowed[iface.name] = trunkAllowed[iface.name].filter(v => v !== id);
-    if (trunkAllowed[iface.name].length === 0) delete trunkAllowed[iface.name];
+  const { allowed } = portSettings(device, iface.name);
+  // (The first `add` narrows a trunk that allowed every VLAN to one.)
+  const next = action === "add" ? [...allowed, id] : allowed.filter(v => v !== id);
+  if (!applyPortSettings(device, iface.name, { allowed: next })) {
+    return action === "add" ? `VLAN ${id} is already on ${iface.name}'s trunk allowed list.` : `VLAN ${id} is not on ${iface.name}'s trunk allowed list.`;
   }
-  device.config.trunkAllowedVlans = trunkAllowed;
-  // Only what the trunk no longer carries: a removal — or the first `add`,
-  // which narrows a trunk that allowed every VLAN to one (review D09).
-  forgetLearntMacs(device, null);
-  sync().syncPanel();
   return action === "add" ? `Added VLAN ${id} to ${iface.name} trunk allowed list.` : `Removed VLAN ${id} from ${iface.name} trunk allowed list.`;
 }
+
 function switchVlanExists(device: Device, id: number): boolean {
   return id === 1 || normaliseVlans(device.config?.vlans || []).some((v) => v.id === id);
 }
 
 // SONiC `config vlan member add [-t] <vid> <port>`. Untagged membership is the
 // port's single access/native VLAN; a tagged member makes the port a trunk that
-// carries the VLAN. One undo snapshot per command (atomic).
+// carries the VLAN.
 function sonicVlanMemberAdd(device: Device, vlanId: string, portName: string, tagged: boolean): string {
   const iface = switchIfaceByName(device, portName);
   if (!iface) return `Unknown interface ${portName}.`;
   const id = normaliseVlanId(vlanId);
   if (!id) return `Invalid VLAN ID: ${vlanId}`;
   if (!switchVlanExists(device, id)) return `Error: Vlan${id} doesn't exist`;
-  pushUndo();
-  ensureConfig(device);
-  const portModes = normalisePortModes(device.config.portModes || {});
-  const portVlans = normalisePortVlans(device.config.portVlans || {});
-  const trunkNative = normalisePortVlans(device.config.trunkNativeVlans || {});
-  const trunkAllowed = normaliseTrunkAllowedVlans(device.config.trunkAllowedVlans || {});
   const name = iface.name;
+  const now = portSettings(device, name);
+  let next: Partial<PortSettings>;
   if (tagged) {
-    if (portModes[name] !== "trunk") {
-      // Becoming a trunk: keep the current untagged (access) VLAN as the native.
-      const access = portVlans[name];
-      if (access && access !== 1) trunkNative[name] = access;
-      delete portVlans[name];
-      portModes[name] = "trunk";
-    }
-    if (!trunkAllowed[name]) trunkAllowed[name] = [];
-    if (!trunkAllowed[name].includes(id)) trunkAllowed[name].push(id);
-    trunkAllowed[name].sort((a, b) => a - b);
-  } else if (portModes[name] === "trunk") {
-    if (id === 1) delete trunkNative[name]; else trunkNative[name] = id;
+    next = { allowed: [...now.allowed, id] };
+    // Becoming a trunk: the current untagged (access) VLAN stays, as the native.
+    if (now.mode !== "trunk") next = { ...next, mode: "trunk", access: 1, native: now.access !== 1 ? now.access : now.native };
   } else {
-    if (id === 1) delete portVlans[name]; else portVlans[name] = id;
+    next = now.mode === "trunk" ? { native: id } : { access: id };
   }
-  device.config.portModes = portModes;
-  device.config.portVlans = portVlans;
-  device.config.trunkNativeVlans = trunkNative;
-  device.config.trunkAllowedVlans = trunkAllowed;
-  forgetLearntMacs(device, name);   // the port's membership changed (review D09)
-  sync().syncPanel();
-  sync().render();
-  return tagged
-    ? `Added ${name} as a tagged member of VLAN ${id}.`
-    : `Added ${name} as an untagged member of VLAN ${id}.`;
+  const how = tagged ? "a tagged" : "an untagged";
+  return applyPortSettings(device, name, next)
+    ? `Added ${name} as ${how} member of VLAN ${id}.`
+    : `${name} is already ${how} member of VLAN ${id}.`;
 }
 
 // SONiC `config vlan member del <vid> <port>`. Removing the last tagged member
@@ -391,49 +388,23 @@ function sonicVlanMemberDel(device: Device, vlanId: string, portName: string): s
   if (!iface) return `Unknown interface ${portName}.`;
   const id = normaliseVlanId(vlanId);
   if (!id) return `Invalid VLAN ID: ${vlanId}`;
-  ensureConfig(device);
-  const portModes = normalisePortModes(device.config.portModes || {});
-  const portVlans = normalisePortVlans(device.config.portVlans || {});
-  const trunkNative = normalisePortVlans(device.config.trunkNativeVlans || {});
-  const trunkAllowed = normaliseTrunkAllowedVlans(device.config.trunkAllowedVlans || {});
   const name = iface.name;
-  // Decide membership BEFORE the undo push: deleting a non-member is a no-op
-  // and must not leave a spurious entry (or wipe the redo stack).
-  const isMember = portModes[name] === "trunk"
-    ? (trunkNative[name] === id || !!trunkAllowed[name]?.includes(id))
-    : (portVlans[name] || 1) === id;
-  if (!isMember) return `VLAN ${id} is not a member of ${name}.`;
-  pushUndo();
-  let changed = false;
-  if (portModes[name] === "trunk") {
-    if (trunkNative[name] === id) { delete trunkNative[name]; changed = true; }
-    if (trunkAllowed[name]?.includes(id)) {
-      trunkAllowed[name] = trunkAllowed[name].filter((v: number) => v !== id);
-      changed = true;
+  const now = portSettings(device, name);
+  let next: Partial<PortSettings> = {};
+  if (now.mode === "trunk") {
+    const native = now.native === id ? 1 : now.native;
+    const allowed = now.allowed.filter(v => v !== id);
+    if (native !== now.native || allowed.length !== now.allowed.length) {
+      // None left: back to an access port, its untagged VLAN the native it had.
+      // (Only when this removed a member — naming a VLAN the trunk is not in
+      // must not demote a native-only trunk.)
+      next = allowed.length ? { native, allowed } : { mode: "access", native: 1, allowed, ...(native !== 1 ? { access: native } : {}) };
     }
-    if (changed && (!trunkAllowed[name] || trunkAllowed[name].length === 0)) {
-      // This delete removed a member and none remain — collapse back to an
-      // access port. Gated on `changed` so deleting a *non-member* VLAN from a
-      // native-only trunk no longer silently demotes the port (it now correctly
-      // returns "not a member" and leaves the trunk untouched).
-      delete trunkAllowed[name];
-      delete portModes[name];
-      const native = trunkNative[name];
-      delete trunkNative[name];
-      if (native && native !== 1) portVlans[name] = native;
-    }
-  } else if ((portVlans[name] || 1) === id) {
-    delete portVlans[name];
-    changed = true;
+  } else if (now.access === id) {
+    if (id === 1) return `${name} stays in VLAN 1: it is the default, where a port removed from any other VLAN goes.`;
+    next = { access: 1 };
   }
-  device.config.portModes = portModes;
-  device.config.portVlans = portVlans;
-  device.config.trunkNativeVlans = trunkNative;
-  device.config.trunkAllowedVlans = trunkAllowed;
-  forgetLearntMacs(device, name);   // the port's membership changed (review D09)
-  sync().syncPanel();
-  sync().render();
-  return changed ? `Removed ${name} from VLAN ${id}.` : `VLAN ${id} is not a member of ${name}.`;
+  return applyPortSettings(device, name, next) ? `Removed ${name} from VLAN ${id}.` : `VLAN ${id} is not a member of ${name}.`;
 }
 
 export function runSwitchTerminalCommand(device: Device, command: string): void {

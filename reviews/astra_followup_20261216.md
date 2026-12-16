@@ -118,7 +118,7 @@ The record of what has been done about the findings; the review above is left as
 | R3 | Importing a script that changes nothing destroys the redo history | Fixed | `9e3c66e` |
 | R4 | A repeated SONiC VLAN assignment forgets learnt addresses | Fixed | `826a567` |
 | R5 | A self-ping after a real DNS answer fails | Fixed | `05abcdf` |
-| R6 | Saving an unmanaged switch loses its dormant VLAN configuration | Open | |
+| R6 | Saving an unmanaged switch loses its dormant VLAN configuration | Fixed | `7f97de0` |
 | R7 | Learning overwrites a STATIC MAC entry | Open | |
 | R8 | A `config` check passes on a device that has no such field | Open | |
 | R9 | `save __proto__` reports success and cannot be loaded | Open | |

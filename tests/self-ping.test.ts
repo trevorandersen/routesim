@@ -8,7 +8,7 @@
 import { describe, it, expect, beforeAll, beforeEach } from "bun:test";
 import { state } from "../src/state";
 import { buildPingEvents } from "../src/simulation";
-import { runSimulationHeadless } from "../src/engine";
+import { runSimulationHeadless, stepOnce } from "../src/engine";
 import { runConsoleScript, runConsoleCommand as exec } from "../src/commands";
 import { checkScenario, type Scenario } from "../src/scenarios";
 import { registerNoopCallbacks, resetState } from "./helpers";
@@ -92,5 +92,69 @@ describe("a host that pings itself succeeds, with nothing on the wire (D14)", ()
     expect(result.ok).toBe(true);
     expect((result.data as Result).steps).toBeGreaterThan(0);
     expect(grade({ kind: "ping", from: "A", to: "B", label: "" }, { kind: "ping-fail", from: "A", to: "B", label: "" })).toEqual([true, false]);
+  });
+});
+
+// The same destination, learnt two ways: told at the start, or only once a
+// nameserver has answered. The second went on to ARP for the host's own address
+// — a question nobody else on the wire can answer — and failed (review R5).
+describe("a host that looks its own name up, and then uses it (R5)", () => {
+  const network = (extra: string[] = []) => {
+    resetState();
+    const lines = ["add server A", "add server NS", "add computer B", "add switch S", "link A S", "link NS S", "link B S", "ip A 10.0.0.1/24", "ip NS 10.0.0.53/24", "ip B 10.0.0.2/24", "nameserver A 10.0.0.53", "cli NS echo address=/myself/10.0.0.1 >> /etc/dnsmasq.conf", "cli NS echo address=/other/10.0.0.2 >> /etc/dnsmasq.conf", ...extra];
+    expect(runConsoleScript(lines.join("\n")).filter(r => !r.ok).map(r => r.output.join(" "))).toEqual([]);
+  };
+  // What crossed the wire, by protocol — and, for ARP, what was asked.
+  type Wire = { frame: { payload: { type: string; operation?: string; targetIp?: string; payload?: { type: string } } } };
+  const wire = (entries: Wire[]) => [...new Set(entries.map(({ frame: { payload: p } }) => p.type === "arp" ? (p.operation === "request" ? `who has ${p.targetIp}` : "arp reply") : p.payload!.type))];
+
+  for (const target of ["A", "myself"]) {
+    it(`real DNS, ${target}: the lookup is real frames, and nothing follows it`, () => {
+      network();
+      state.options.instantDns = false;
+      const result = exec(`run ping A ${target}`);
+      expect([result.ok, result.output![0].startsWith(`ping ${target}: reachable (ttl=64)`)]).toEqual([true, true]);
+      expect(wire(state.simulation.trace as unknown as Wire[])).toEqual(["who has 10.0.0.53", "arp reply", "dns"]);
+      expect(state.simulation.log.map(l => l.action)).toContain("10.0.0.1 is this host's own address — answered by A itself, nothing is sent on the wire");
+      expect(Object.values(state.simulation.pendingArp).flat()).toEqual([]);
+    });
+  }
+
+  it("direct address, Instant DNS and real DNS agree, headless and animated, for ping, nc and curl", () => {
+    const outcome = () => { const s = state.simulation; return { ping: s.pingSuccess, tcp: s.tcpSuccess, refused: s.tcpRefused, http: s.httpSuccess, ip: s.pingTargetIp, from: s.pingResponderIp }; };
+    const raf = globalThis as unknown as { requestAnimationFrame: unknown; cancelAnimationFrame: unknown };
+    const saved = { r: raf.requestAnimationFrame, c: raf.cancelAnimationFrame };
+    raf.requestAnimationFrame = () => 1; raf.cancelAnimationFrame = () => {};
+    try {
+      const flows: [string, string, string[], object][] = [
+        ["ping", "ping A {}", [], { ping: true, tcp: false, refused: false, http: false }],
+        ["nc, open", "connect A {} 22", ["ports A 22"], { ping: false, tcp: true, refused: false, http: false }],
+        ["nc, closed", "connect A {} 23", ["ports A 22"], { ping: false, tcp: false, refused: true, http: false }],
+        ["curl, web service on", "cli A curl {}", ["web A on"], { ping: false, tcp: true, refused: false, http: true }],
+        ["curl, web service off", "cli A curl {}", ["web A off"], { ping: false, tcp: true, refused: false, http: false }],
+      ];
+      for (const [flow, command, setup, want] of flows) {
+        for (const [how, target, instantDns] of [["address", "10.0.0.1", true], ["Instant DNS", "A", true], ["real DNS", "A", false]] as const) {
+          for (const run of command.startsWith("cli") ? [""] : ["run ", ""]) {
+            network(setup);
+            state.options.instantDns = instantDns;
+            const line = run + command.replace("{}", target);
+            exec(line);
+            for (let i = 0; state.simulation.status !== "done" && i < 200; i++) stepOnce();   // (a single step leaves the run paused)
+            expect({ flow, how, line, status: state.simulation.status, got: outcome() }).toEqual({ flow, how, line, status: "done",
+              got: { ...want, ip: "10.0.0.1", from: "refused" in want && want.refused ? null : "10.0.0.1" } as ReturnType<typeof outcome> });
+          }
+        }
+      }
+    } finally { raf.requestAnimationFrame = saved.r; raf.cancelAnimationFrame = saved.c; }
+  });
+
+  it("controls: an unknown name still fails at the lookup, and another host's name still goes out on the wire", () => {
+    network();
+    state.options.instantDns = false;
+    expect(exec("run ping A nobody").ok).toBe(false);
+    expect(state.simulation.pingSuccess).toBe(false);
+    expect(exec("run ping A other").ok).toBe(true);
+    expect(wire(state.simulation.trace as unknown as Wire[])).toContain("who has 10.0.0.2");
   });
 });

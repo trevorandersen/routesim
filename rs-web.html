@@ -7571,6 +7571,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     if (how.via === "dns") return buildResolveEvents(source, targetText.trim(), "tcp", port);
     if (how.via === "none") return `nc: cannot resolve ${targetText}`;
     const dstIp = how.ip;
+    if (dstIp === srcIp) return { events: [], pendingArp: {}, loopback: srcIp };
     const pendingArp = {};
     const firstHop = findFirstHop(source);
     if ("blocked" in firstHop) return `nc: Network is unreachable (${firstHop.blocked})`;
@@ -10585,6 +10586,10 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
             logStep(device, "sim-dns", `DNS: ${dns.name} is ${dns.address}`);
             if (sim.resolveThen && fromDeviceId) {
               sim.pingTargetIp = dns.address;
+              if (dns.address === config.ipv4Address) {
+                answerOwnAddress(device, sim.resolveThen, sim.tcpTargetPort);
+                return outgoing;
+              }
               const followOn = buildFollowOnFrames(device, config, dns.address, sim.resolveThen, sim.tcpTargetPort, frame.vlanTag);
               if (typeof followOn === "string") {
                 logStep(device, "sim-drop", followOn);
@@ -10625,6 +10630,39 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       }
     }
     return outgoing;
+  }
+  function answerOwnAddress(device, flow, port) {
+    const sim = state.simulation;
+    const config = device.config;
+    const ip = config.ipv4Address || "";
+    sim.pingTargetIp = ip;
+    const own = `${ip} is this host's own address`;
+    if (flow === "ping") {
+      sim.pingSuccess = true;
+      sim.pingTtl = 64;
+      sim.pingResponderIp = ip;
+      logStep(device, "sim-icmp", `${own} \u2014 answered by ${device.name} itself, nothing is sent on the wire`);
+      return;
+    }
+    const to = port ?? 80;
+    if (Array.isArray(config.openPorts) && !config.openPorts.includes(to)) {
+      sim.tcpRefused = true;
+      logStep(device, "sim-drop", `${own}, and port ${to} on it is closed \u2014 connection refused by ${device.name} itself, nothing is sent on the wire`);
+      return;
+    }
+    sim.tcpSuccess = true;
+    sim.pingResponderIp = ip;
+    logStep(device, "sim-tcp", `${own} \u2014 connected to port ${to} on ${device.name} itself, nothing is sent on the wire`);
+    if (flow !== "http") return;
+    if (!config.httpEnabled || to !== 80) {
+      logStep(device, "sim-drop", `HTTP GET ${sim.httpPath} on port ${to} \u2014 no web service (no response)`);
+      return;
+    }
+    sim.httpStatus = 200;
+    sim.httpStatusText = "OK";
+    sim.httpServerTitle = config.httpTitle || `${device.name} \u2014 RouteSim web server`;
+    sim.httpSuccess = true;
+    logStep(device, "sim-tcp", `HTTP GET ${sim.httpPath} \u2192 200 OK, from ${device.name} itself`);
   }
   function buildFollowOnFrames(device, config, dstIp, then, port, vlanTag) {
     const sim = state.simulation;
@@ -12175,14 +12213,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     resetRunState(setup, originDeviceId, targetIp, mode, targetPort, headless);
     holdBackPoweredOffSenders(setup);
     const self = setup.loopback ? getDevice(originDeviceId) : void 0;
-    if (self && setup.loopback) {
-      const sim2 = state.simulation;
-      sim2.pingTargetIp = setup.loopback;
-      sim2.pingSuccess = true;
-      sim2.pingTtl = 64;
-      sim2.pingResponderIp = setup.loopback;
-      logStep(self, "sim-icmp", `${setup.loopback} is this host's own address \u2014 answered by ${self.name} itself, nothing is sent on the wire`);
-    }
+    if (self) answerOwnAddress(self, mode === "tcp" || mode === "http" ? mode : "ping", targetPort);
     return null;
   }
   function holdBackPoweredOffSenders(setup) {

@@ -230,6 +230,12 @@ export function processAtComputer(device: Device, frame: EthernetFrame, fromDevi
           // Resolve-then-act: launch the flow the name lookup was for.
           if (sim.resolveThen && fromDeviceId) {
             sim.pingTargetIp = dns.address;
+            // The name was this host's own: it ends here, as it does when the
+            // address is known without asking (review R5).
+            if (dns.address === config.ipv4Address) {
+              answerOwnAddress(device, sim.resolveThen, sim.tcpTargetPort);
+              return outgoing;
+            }
             const followOn = buildFollowOnFrames(device, config, dns.address, sim.resolveThen, sim.tcpTargetPort, frame.vlanTag);
             if (typeof followOn === "string") {
               logStep(device, "sim-drop", followOn);
@@ -280,6 +286,48 @@ export function processAtComputer(device: Device, frame: EthernetFrame, fromDevi
   }
 
   return outgoing;
+}
+
+// A host reaching its OWN address: its network stack answers, and nothing goes
+// on the wire — no ARP, no packet. The one place such a flow ends, whether the
+// destination was known at the start (beginRun, from PingSetup.loopback) or
+// only once a nameserver had answered (above). The second way used to ARP for
+// the host's own address, which nobody answers, so `ping A` from A failed with
+// Instant DNS off and succeeded with it on (reviews D14, R5). The outcome is
+// the one the host would have given a neighbour: the same listener and web
+// service rules as the TCP branches above.
+export function answerOwnAddress(device: Device, flow: "ping" | "tcp" | "http", port: number | null): void {
+  const sim = state.simulation;
+  const config = device.config;
+  const ip = config.ipv4Address || "";
+  sim.pingTargetIp = ip;
+  const own = `${ip} is this host's own address`;
+  if (flow === "ping") {
+    sim.pingSuccess = true;
+    sim.pingTtl = 64;
+    sim.pingResponderIp = ip;
+    logStep(device, "sim-icmp", `${own} — answered by ${device.name} itself, nothing is sent on the wire`);
+    return;
+  }
+  const to = port ?? 80;
+  if (Array.isArray(config.openPorts) && !config.openPorts.includes(to)) {
+    sim.tcpRefused = true;
+    logStep(device, "sim-drop", `${own}, and port ${to} on it is closed — connection refused by ${device.name} itself, nothing is sent on the wire`);
+    return;
+  }
+  sim.tcpSuccess = true;
+  sim.pingResponderIp = ip;
+  logStep(device, "sim-tcp", `${own} — connected to port ${to} on ${device.name} itself, nothing is sent on the wire`);
+  if (flow !== "http") return;
+  if (!config.httpEnabled || to !== 80) {
+    logStep(device, "sim-drop", `HTTP GET ${sim.httpPath} on port ${to} — no web service (no response)`);
+    return;
+  }
+  sim.httpStatus = 200;
+  sim.httpStatusText = "OK";
+  sim.httpServerTitle = config.httpTitle || `${device.name} — RouteSim web server`;
+  sim.httpSuccess = true;
+  logStep(device, "sim-tcp", `HTTP GET ${sim.httpPath} → 200 OK, from ${device.name} itself`);
 }
 
 // After a DNS answer, the origin host starts the flow it resolved the name

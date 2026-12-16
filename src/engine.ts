@@ -20,7 +20,7 @@ import { logStep, resetIfaceNames, linkPeer, ownsIp, noteArpDrop } from "./handl
 import type { OutgoingFrame } from "./handlers/shared";
 import { processAtFirewall } from "./handlers/firewall";
 import { generateApipaAddress, assignApipa } from "./handlers/dhcp";
-import { attackCtx, processAtComputer, processAtServer } from "./handlers/host";
+import { answerOwnAddress, attackCtx, processAtComputer, processAtServer } from "./handlers/host";
 import { processAtSwitch, processAtHub, processAtIds } from "./handlers/switch";
 import { processAtInternet, processAtRouter } from "./handlers/router";
 import { ospfExchangeOutcome, ospfOutcomeLines } from "./handlers/ospf";
@@ -175,19 +175,12 @@ function beginRun(setup: PingSetup, originDeviceId: string, targetIp: string, mo
   }
   resetRunState(setup, originDeviceId, targetIp, mode, targetPort, headless);
   holdBackPoweredOffSenders(setup);
-  // A host pinging its own address (PingSetup.loopback): the reply is already
-  // in — answered by the host itself, with nothing sent. The run has no frames
-  // and ends on its first step, as a success, through the same finish as any
-  // other run (review D14).
+  // A host reaching its own address (PingSetup.loopback): the outcome is
+  // already in — the host answers itself, with nothing sent. The run has no
+  // frames and ends on its first step, through the same finish as any other run
+  // (reviews D14, R5).
   const self = setup.loopback ? getDevice(originDeviceId) : undefined;
-  if (self && setup.loopback) {
-    const sim = state.simulation;
-    sim.pingTargetIp = setup.loopback;
-    sim.pingSuccess = true;
-    sim.pingTtl = 64;
-    sim.pingResponderIp = setup.loopback;
-    logStep(self, "sim-icmp", `${setup.loopback} is this host's own address — answered by ${self.name} itself, nothing is sent on the wire`);
-  }
+  if (self) answerOwnAddress(self, mode === "tcp" || mode === "http" ? mode : "ping", targetPort);
   return null;
 }
 

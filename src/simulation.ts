@@ -18,8 +18,8 @@ export interface PingSetup {
   // The requested path for an HTTP flow (mode "http"); the engine sends the GET
   // once the TCP handshake completes.
   httpPath?: string;
-  // The host is pinging its OWN address: there are no frames, and the run is a
-  // success the moment it starts (the engine sets the outcome — beginRun). A
+  // The host is reaching its OWN address: there are no frames, and the outcome
+  // is settled the moment the run starts (answerOwnAddress, handlers/host.ts). A
   // run like any other, so every caller grades it the same way: it used to be
   // a string, which every caller reads as a refusal (review D14).
   loopback?: string;
@@ -319,6 +319,7 @@ export function buildConnectEvents(source: Device, targetText: string, port: num
   if (how.via === "dns") return buildResolveEvents(source, targetText.trim(), "tcp", port);
   if (how.via === "none") return `nc: cannot resolve ${targetText}`;
   const dstIp = how.ip;
+  if (dstIp === srcIp) return { events: [], pendingArp: {}, loopback: srcIp };   // its own address: no frames, as with ping
 
   const pendingArp: Record<string, EthernetFrame[]> = {};
   const firstHop = findFirstHop(source);

@@ -32,6 +32,7 @@ export interface Explanation {
   hops: ExplainHop[];     // the chain, oldest first; the last hop is the frame asked about
   outcome: ExplainLine[]; // what its receiver did with it ([] while it is still in flight)
   receiver: string;
+  edited: boolean;        // the network has been edited since the run this belongs to
   truncated: boolean;     // the chain was longer than CHAIN_LIMIT (the oldest hops are dropped)
 }
 
@@ -54,19 +55,27 @@ export function frameWords(frame: EthernetFrame): string {
 
 /**
  * The chain that led to `entry`, and what happened to it. `entries` is the
- * capture it belongs to (the live run or a saved one); `nameOf` resolves a
- * device id to its name (a device since deleted reads as "a removed device").
+ * capture it belongs to (the live run or a saved one).
+ *
+ * The explanation is of the run AS IT WAS. The reasons were logged with the
+ * names devices had then, so the hops use those too (CaptureEntry.run): looked
+ * up live, a device deleted since was "a removed device" in one line and itself
+ * in the next (review R11). `nameOf` names what the run did not record — a frame
+ * still in flight. `editsNow` (state.ts: editCount) tells whether the network
+ * has been edited since, which the explanation then says.
  */
 export function explainCapture(
-  entry: Pick<CaptureEntry, "frame" | "fromDeviceId" | "toDeviceId" | "why" | "outcome" | "cause"> & { no?: number },
+  entry: Pick<CaptureEntry, "frame" | "fromDeviceId" | "toDeviceId" | "why" | "outcome" | "cause" | "run"> & { no?: number },
   entries: readonly CaptureEntry[],
-  nameOf: (deviceId: string) => string
+  nameOf: (deviceId: string) => string,
+  editsNow?: number
 ): Explanation {
+  const name = (e: typeof entry, id: string) => e.run?.names.get(id) ?? nameOf(id);
   const byNo = new Map(entries.map(e => [e.no, e] as const));
   const hop = (e: typeof entry): ExplainHop => ({
     no: e.no ?? null,
-    from: nameOf(e.fromDeviceId),
-    to: nameOf(e.toDeviceId),
+    from: name(e, e.fromDeviceId),
+    to: name(e, e.toDeviceId),
     label: frameWords(e.frame),
     why: reasons(e.why),
   });
@@ -82,8 +91,11 @@ export function explainCapture(
     hops.unshift(hop(parent));
     cause = parent.cause;
   }
-  return { hops, outcome: reasons(entry.outcome), receiver: nameOf(entry.toDeviceId), truncated };
+  return { hops, outcome: reasons(entry.outcome), receiver: name(entry, entry.toDeviceId), truncated,
+    edited: !!entry.run && editsNow !== undefined && entry.run.edits !== editsNow };
 }
+
+export const EDITED_SINCE = "The network has been edited since this run: names and settings here are as they were then.";
 
 // The frame a bare `why` explains for a traced run: where the story ended — the
 // last frame something stopped, else simply the last frame.
@@ -128,6 +140,7 @@ export function explanationSummary(explanation: Explanation): string {
 // the form the tests read: the summary, then the chain it summarises.
 export function explanationText(explanation: Explanation): string[] {
   const lines: string[] = [explanationSummary(explanation)];
+  if (explanation.edited) lines.push(EDITED_SINCE);
   if (explanation.truncated) lines.push(`(earlier steps omitted — showing the last ${explanation.hops.length})`);
   explanation.hops.forEach((h, index) => {
     const last = index === explanation.hops.length - 1;

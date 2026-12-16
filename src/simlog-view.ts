@@ -140,8 +140,8 @@ function buildFilterRows(entries: CaptureEntry[]): FilterRow[] {
     step: entry.step,
     fromId: entry.fromDeviceId,
     toId: entry.toDeviceId,
-    fromName: getDevice(entry.fromDeviceId)?.name ?? "?",
-    toName: getDevice(entry.toDeviceId)?.name ?? "?",
+    fromName: getDevice(entry.fromDeviceId)?.name ?? entry.run?.names.get(entry.fromDeviceId) ?? "?",
+    toName: getDevice(entry.toDeviceId)?.name ?? entry.run?.names.get(entry.toDeviceId) ?? "?",
     linkId: entry.linkId,
   }));
 }

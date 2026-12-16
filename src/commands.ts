@@ -7,7 +7,7 @@
  * tests. See docs/scripting.md for the command reference.
  */
 import type { Device, DeviceType, SerialisedLink, RouterInterface } from "./types";
-import { state, undo, redo, undoBlockReason, sync, pushUndo, pushUndoSnapshot, networkSnapshot, THEMES, linksChanged, undoMark, retractEmptyUndo } from "./state";
+import { state, undo, redo, undoBlockReason, sync, pushUndo, pushUndoSnapshot, networkSnapshot, THEMES, linksChanged, undoMark, retractEmptyUndo, editCount } from "./state";
 import { USER_ADDABLE_TYPES, isHost, isDot1xSupplicant, defaultPortCount, isContainer } from "./device-registry";
 import { dom } from "./dom";
 import {
@@ -230,7 +230,7 @@ function cmdMove(args: string[]): CommandResult {
   if (typeof device === "string") return err(device);
   const x = Number(args[1]); const y = Number(args[2]);
   if (!Number.isFinite(x) || !Number.isFinite(y)) return err(`move: invalid coordinates.`);
-  pushUndo();
+  pushUndo(false);
   moveDevice(device, x, y);
   return ok(`Moved ${device.name} to ${x},${y}.`);
 }
@@ -1059,7 +1059,7 @@ function cmdWhy(args: string[]): CommandResult {
   // With no number: the inspected packet, or — for a traced run — where it ended.
   const entry = args[0] ? entries.find(e => e.no === Number(args[0])) : (inspected ?? storyEnd(entries));
   if (!entry) return err(`why: no packet ${args[0]} in ${trace ? "the last run" : "this capture"} (it holds ${range}).`);
-  const explanation = explainCapture(entry, entries, id => state.devices.find(d => d.id === id)?.name ?? "a removed device");
+  const explanation = explainCapture(entry, entries, id => state.devices.find(d => d.id === id)?.name ?? "a removed device", editCount());
   return ok(trace ? `Why frame ${entry.no} of ${entries.length} in the last run?` : `Why packet ${entry.no}?`, ...explanationText(explanation));
 }
 

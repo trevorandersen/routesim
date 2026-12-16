@@ -1,5 +1,5 @@
 import type { EthernetFrame, Ipv4Payload, Dot1xPayload, SimLogEntry, ActiveTransit, Device, DeviceType, Link, SimMode, ArpEntry } from "./types";
-import { state, pushRunUndo, settleRunUndo, sync, sessionFor, appendSessionLine, showDock } from "./state";
+import { state, editCount, pushRunUndo, settleRunUndo, sync, sessionFor, appendSessionLine, showDock } from "./state";
 import { dom } from "./dom";
 import { getDevice, linkName, linkById, linksFor, linkDataBlockReason, macsecState, macsOwnedBy, liveMacsOf, isPhysicalLink } from "./devices";
 import { isValidIpv4, normaliseMacAddress } from "./utils";
@@ -12,7 +12,7 @@ import { routingLookup, runRipConvergence, buildRoutingTable } from "./routing";
 import { runOspfConvergence } from "./ospf";
 import { runStpConvergence } from "./stp";
 import { isBootable, isHost } from "./device-registry";
-import type { CaptureEntry } from "./types";
+import type { CaptureEntry, RunRecord } from "./types";
 import { originReason } from "./explain";
 import { runHint, hintLine } from "./hints";
 import type { FailedFlow } from "./hints";
@@ -218,6 +218,7 @@ function resetRunState(setup: PingSetup, originDeviceId: string, targetIp: strin
   sim.headless = headless;
   sim.events = [];
   sim.log = [];
+  sim.run = headless ? null : runRecord();
   sim.trace = null;      // a traced headless run sets its own (runSimulationHeadless)
   sim.transits = [];
   sim.pendingArp = { ...setup.pendingArp };
@@ -270,6 +271,9 @@ function resetRunState(setup: PingSetup, originDeviceId: string, targetIp: strin
     if (d.config && Array.isArray((d.config).natTranslations)) (d.config).natTranslations = [];
   }
 }
+
+// What a run's recorded frames will need to be explained by later (review R11).
+const runRecord = (): RunRecord => ({ names: new Map(state.devices.map(d => [d.id, d.name])), edits: editCount() });
 
 // The terminal line announcing a run. A switch with no default makes a new
 // SimMode a compile error here rather than a silent "Simulating ping".
@@ -476,6 +480,7 @@ export function runSimulationHeadless(
   const sim = state.simulation;
   if (options?.trace) {
     sim.trace = [];
+    const run = sim.run = runRecord();
     // The origin's own first frames reach the first hop with no transit (a
     // headless run drains events directly): give each a row, so every chain
     // has a beginning — the same reason the animated first leg carries.
@@ -484,7 +489,7 @@ export function runSimulationHeadless(
       const src = getDevice(ev.fromDeviceId);
       const held = ev.frame.payload.type === "arp" ? setup.pendingArp[`${ev.fromDeviceId}:${ev.frame.payload.targetIp}`]?.[0] : null;
       sim.trace.push({
-        no: sim.trace.length + 1, step: 0, frame: ev.frame, fromDeviceId: ev.fromDeviceId, toDeviceId: ev.deviceId, linkId: ev.linkId,
+        no: sim.trace.length + 1, step: 0, frame: ev.frame, fromDeviceId: ev.fromDeviceId, toDeviceId: ev.deviceId, linkId: ev.linkId, run,
         ...(src ? { why: [{ device: src.name, kind: "sim-forward", text: originReason(ev.frame, held) }] } : {}),
       });
     }
@@ -841,6 +846,7 @@ function deliverCompletedTransits(): void {
         fromDeviceId: t.fromDeviceId,
         toDeviceId: t.toDeviceId,
         linkId: t.linkId,
+        ...(sim.run ? { run: sim.run } : {}),
         ...(macsec ? { macsec: true } : {}),
         ...(t.why?.length ? { why: t.why } : {}),
         ...(t.cause != null ? { cause: t.cause } : {}),

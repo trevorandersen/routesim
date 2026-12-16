@@ -910,6 +910,14 @@ export interface SimLogEntry {
 
 // One row of the Wireshark-style packet list: a frame captured as it crossed
 // a wire (one entry per link traversal, like a capture point on every cable).
+// The network a run ran on, as far as explaining the run later needs it. One
+// object per run, shared by all its capture entries, so it lives exactly as
+// long as they do.
+export interface RunRecord {
+  names: ReadonlyMap<string, string>;   // device id → its name when the run began
+  edits: number;                        // editCount() then
+}
+
 export interface CaptureEntry {
   no: number;        // 1-based capture number (Wireshark's "No.")
   step: number;      // simulation step it was delivered on
@@ -923,6 +931,7 @@ export interface CaptureEntry {
   why?: ExplainLine[];      // what the sender logged while deciding to send this frame
   outcome?: ExplainLine[];  // what the receiver logged while handling it
   cause?: number;           // capture `no` of the frame whose arrival made the sender act
+  run?: RunRecord;
 }
 
 // The kind of run a simulation is — one name for the union both run entry
@@ -939,6 +948,7 @@ export interface SimulationState {
   // hold, kept only so `why` can explain a console `run` (explain.ts). Null
   // unless the run asked for it; never shown in the packet list.
   trace: CaptureEntry[] | null;
+  run: RunRecord | null;     // what this run's entries are recorded with; null for an unrecorded (untraced headless) run
   transits: ActiveTransit[];
   pendingArp: Record<string, EthernetFrame[]>;
   speed: number;

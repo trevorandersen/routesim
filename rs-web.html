@@ -4358,6 +4358,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       log: [],
       capture: [],
       trace: null,
+      run: null,
       transits: [],
       pendingArp: {},
       speed: 1e3,
@@ -4876,9 +4877,16 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       instantDns: state.options.instantDns
     });
   }
-  function pushUndo() {
+  var edits = 0;
+  function editCount() {
+    return edits;
+  }
+  function pushUndo(edit = true) {
+    const before = edits;
+    if (edit) edits++;
     if (state.isApplyingCompositeChange) return;
     pushUndoSnapshot(networkSnapshot());
+    if (editPoint) editPoint.edits = before;
   }
   function pushUndoSnapshot(snapshot) {
     runPoint = null;
@@ -4914,6 +4922,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       return false;
     }
     if (!withdraw(editPoint)) return false;
+    edits = editPoint.edits ?? edits;
     editPoint = null;
     undoPoints = mark;
     return true;
@@ -5039,6 +5048,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const snapshot = input.dataset.undoSnapshot;
     delete input.dataset.undoSnapshot;
     if (snapshot && snapshot !== networkSnapshot()) {
+      edits++;
       pushUndoSnapshot(snapshot);
     }
   }
@@ -8589,12 +8599,13 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const cols = packetColumns(frame);
     return `${cols.protocol} ${cols.info}`.replace(/\s+/g, " ").trim();
   }
-  function explainCapture(entry, entries, nameOf) {
+  function explainCapture(entry, entries, nameOf, editsNow) {
+    const name = (e, id) => e.run?.names.get(id) ?? nameOf(id);
     const byNo = new Map(entries.map((e) => [e.no, e]));
     const hop = (e) => ({
       no: e.no ?? null,
-      from: nameOf(e.fromDeviceId),
-      to: nameOf(e.toDeviceId),
+      from: name(e, e.fromDeviceId),
+      to: name(e, e.toDeviceId),
       label: frameWords(e.frame),
       why: reasons(e.why)
     });
@@ -8613,8 +8624,15 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       hops.unshift(hop(parent));
       cause = parent.cause;
     }
-    return { hops, outcome: reasons(entry.outcome), receiver: nameOf(entry.toDeviceId), truncated };
+    return {
+      hops,
+      outcome: reasons(entry.outcome),
+      receiver: name(entry, entry.toDeviceId),
+      truncated,
+      edited: !!entry.run && editsNow !== void 0 && entry.run.edits !== editsNow
+    };
   }
+  var EDITED_SINCE = "The network has been edited since this run: names and settings here are as they were then.";
   function storyEnd(entries) {
     for (let i = entries.length - 1; i >= 0; i--) {
       if (entries[i].outcome?.some((line) => line.kind === "sim-drop")) return entries[i];
@@ -8644,6 +8662,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   }
   function explanationText(explanation) {
     const lines = [explanationSummary(explanation)];
+    if (explanation.edited) lines.push(EDITED_SINCE);
     if (explanation.truncated) lines.push(`(earlier steps omitted \u2014 showing the last ${explanation.hops.length})`);
     explanation.hops.forEach((h, index) => {
       const last = index === explanation.hops.length - 1;
@@ -12273,6 +12292,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     sim.headless = headless;
     sim.events = [];
     sim.log = [];
+    sim.run = headless ? null : runRecord();
     sim.trace = null;
     sim.transits = [];
     sim.pendingArp = { ...setup.pendingArp };
@@ -12323,6 +12343,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       if (d.config && Array.isArray(d.config.natTranslations)) d.config.natTranslations = [];
     }
   }
+  var runRecord = () => ({ names: new Map(state.devices.map((d) => [d.id, d.name])), edits: editCount() });
   function runLabel(mode, target) {
     const sim = state.simulation;
     switch (mode) {
@@ -12476,6 +12497,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const sim = state.simulation;
     if (options?.trace) {
       sim.trace = [];
+      const run2 = sim.run = runRecord();
       for (const ev of setup.events) {
         if (!ev.linkId || !ev.fromDeviceId || ev.fromDeviceId === ev.deviceId) continue;
         const src = getDevice(ev.fromDeviceId);
@@ -12487,6 +12509,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
           fromDeviceId: ev.fromDeviceId,
           toDeviceId: ev.deviceId,
           linkId: ev.linkId,
+          run: run2,
           ...src ? { why: [{ device: src.name, kind: "sim-forward", text: originReason(ev.frame, held) }] } : {}
         });
       }
@@ -12705,6 +12728,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
           fromDeviceId: t.fromDeviceId,
           toDeviceId: t.toDeviceId,
           linkId: t.linkId,
+          ...sim.run ? { run: sim.run } : {},
           ...macsec ? { macsec: true } : {},
           ...t.why?.length ? { why: t.why } : {},
           ...t.cause != null ? { cause: t.cause } : {}
@@ -17308,8 +17332,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       step: entry.step,
       fromId: entry.fromDeviceId,
       toId: entry.toDeviceId,
-      fromName: getDevice(entry.fromDeviceId)?.name ?? "?",
-      toName: getDevice(entry.toDeviceId)?.name ?? "?",
+      fromName: getDevice(entry.fromDeviceId)?.name ?? entry.run?.names.get(entry.fromDeviceId) ?? "?",
+      toName: getDevice(entry.toDeviceId)?.name ?? entry.run?.names.get(entry.toDeviceId) ?? "?",
       linkId: entry.linkId
     }));
   }
@@ -18389,7 +18413,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   function renderWhy(frame) {
     const found = whySubject(frame);
     if (!found) return "";
-    const explanation = explainCapture(found.subject, found.entries, (id) => getDevice(id)?.name ?? "a removed device");
+    const explanation = explainCapture(found.subject, found.entries, (id) => getDevice(id)?.name ?? "a removed device", editCount());
     const hops = explanation.hops.map((hop, index) => {
       const current = index === explanation.hops.length - 1;
       const number = hop.no == null ? `<span class="why-no">in flight</span>` : current ? `<span class="why-no" aria-current="true">#${hop.no}</span>` : `<button class="why-no why-jump" data-why-no="${hop.no}" type="button" aria-label="Show packet ${hop.no}">#${hop.no}</button>`;
@@ -18403,6 +18427,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     <section class="why" id="whyPanel" aria-label="Why this frame was sent">
       <h4 class="why-title">Why?</h4>
       <p class="why-summary">${escapeHtml(explanationSummary(explanation))}</p>
+      ${explanation.edited ? `<p class="why-then">${escapeHtml(EDITED_SINCE)}</p>` : ""}
       ${explanation.truncated ? `<p class="why-then">Earlier steps omitted \u2014 showing the last ${explanation.hops.length}.</p>` : ""}
       <ol class="why-chain">${hops}</ol>
       ${outcome}
@@ -22849,7 +22874,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     const x = Number(args[1]);
     const y = Number(args[2]);
     if (!Number.isFinite(x) || !Number.isFinite(y)) return err(`move: invalid coordinates.`);
-    pushUndo();
+    pushUndo(false);
     moveDevice(device, x, y);
     return ok(`Moved ${device.name} to ${x},${y}.`);
   }
@@ -23553,7 +23578,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     if (!args[0] && !inspected && !trace) return err(`why: which packet? Give its number from the packet list (${range}), or click a row first.`);
     const entry = args[0] ? entries.find((e) => e.no === Number(args[0])) : inspected ?? storyEnd(entries);
     if (!entry) return err(`why: no packet ${args[0]} in ${trace ? "the last run" : "this capture"} (it holds ${range}).`);
-    const explanation = explainCapture(entry, entries, (id) => state.devices.find((d) => d.id === id)?.name ?? "a removed device");
+    const explanation = explainCapture(entry, entries, (id) => state.devices.find((d) => d.id === id)?.name ?? "a removed device", editCount());
     return ok(trace ? `Why frame ${entry.no} of ${entries.length} in the last run?` : `Why packet ${entry.no}?`, ...explanationText(explanation));
   }
   function cmdSeed(args) {

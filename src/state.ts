@@ -96,6 +96,7 @@ export function freshSimulationState(): AppState["simulation"] {
     log: [],
     capture: [],
     trace: null,
+    run: null,
     transits: [],
     pendingArp: {},
     speed: 1000,
@@ -684,9 +685,18 @@ export function networkSnapshot(selection: Selection = state): string {
   });
 }
 
-export function pushUndo(): void {
+// How many edits have been made to the network, so what was recorded before one
+// can say so (`why`, review R11). A device moved on the canvas (`edit: false`)
+// is an undo point and no edit: nothing about the network is different.
+let edits = 0;
+export function editCount(): number { return edits; }
+
+export function pushUndo(edit = true): void {
+  const before = edits;
+  if (edit) edits++;
   if (state.isApplyingCompositeChange) return;
   pushUndoSnapshot(networkSnapshot());
+  if (editPoint) editPoint.edits = before;
 }
 
 // An undo point an EDIT takes (the engine takes a run's with pushRunUndo).
@@ -699,7 +709,7 @@ export function pushUndoSnapshot(snapshot: string): void {
 
 // What taking a point cost, so withdrawing it can put everything back: the redo
 // stack, and the oldest entry if the stack was full.
-interface UndoPoint { snapshot: string; selection: Selection; redo: string[]; dropped: string | undefined }
+interface UndoPoint { snapshot: string; selection: Selection; redo: string[]; dropped: string | undefined; edits?: number }
 interface Selection { selectedId: string | null; configuringId: string | null }
 
 // Null when the top of the stack already is this network (nothing was pushed).
@@ -751,6 +761,7 @@ export function retractEmptyUndo(mark: number): boolean {
   // going is not over: the one point covers both, so the run settles it.
   if (runInsideComposite) { runPoint = editPoint; editPoint = null; runInsideComposite = false; return false; }
   if (!withdraw(editPoint)) return false;
+  edits = editPoint.edits ?? edits;        // none of it was an edit after all
   editPoint = null;
   undoPoints = mark;
   return true;
@@ -940,6 +951,7 @@ function endUndoCapture(input: HTMLElement): void {
   const snapshot = input.dataset.undoSnapshot;
   delete input.dataset.undoSnapshot;
   if (snapshot && snapshot !== networkSnapshot()) {
+    edits++;
     pushUndoSnapshot(snapshot);
   }
 }

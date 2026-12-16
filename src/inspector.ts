@@ -1,9 +1,9 @@
 import type { Device, Link, DeviceType, EthernetFrame, CaptureEntry, ExplainLine, SwitchPort, DeviceConfig } from "./types";
-import { state, sync, pushUndo, captureUndoOnFocus, captureUndoOnFocusWithin, linksChanged } from "./state";
+import { state, sync, pushUndo, captureUndoOnFocus, captureUndoOnFocusWithin, linksChanged, editCount } from "./state";
 import { DEVICE_SPECS, isHost, offersTerminal, defaultPortCount } from "./device-registry";
 import { dom } from "./dom";
 import { dhcpXidText, ospfLsaText, ospfLsaDetail, ospfSeqText, ospfDbdFlags, ripEntryText, RIP_PORT } from "./frame";
-import { explainCapture, explanationSummary } from "./explain";
+import { explainCapture, explanationSummary, EDITED_SINCE } from "./explain";
 import { escapeHtml, isValidIpv4, intToIpv4, isValidMac, normaliseMacAddress, randomMac, parseIpv4Token, prefixOf, networkOf, normaliseSsid, normaliseWifiPassword, mutationText, clampFirewallPortCount, FIREWALL_PORT_RANGE } from "./utils";
 import { ensureConfig, normaliseVlans, normaliseDnsRecords, normaliseDhcpLeases, normaliseRadiusUsers } from "./normalise";
 import { snortRuleIssue } from "./snort";
@@ -1081,7 +1081,7 @@ const whyLine = (line: ExplainLine) =>
 export function renderWhy(frame: EthernetFrame): string {
   const found = whySubject(frame);
   if (!found) return "";
-  const explanation = explainCapture(found.subject, found.entries, id => getDevice(id)?.name ?? "a removed device");
+  const explanation = explainCapture(found.subject, found.entries, id => getDevice(id)?.name ?? "a removed device", editCount());
   const hops = explanation.hops.map((hop, index) => {
     const current = index === explanation.hops.length - 1;
     const number = hop.no == null ? `<span class="why-no">in flight</span>`
@@ -1099,6 +1099,7 @@ export function renderWhy(frame: EthernetFrame): string {
     <section class="why" id="whyPanel" aria-label="Why this frame was sent">
       <h4 class="why-title">Why?</h4>
       <p class="why-summary">${escapeHtml(explanationSummary(explanation))}</p>
+      ${explanation.edited ? `<p class="why-then">${escapeHtml(EDITED_SINCE)}</p>` : ""}
       ${explanation.truncated ? `<p class="why-then">Earlier steps omitted — showing the last ${explanation.hops.length}.</p>` : ""}
       <ol class="why-chain">${hops}</ol>
       ${outcome}

@@ -74,6 +74,20 @@ looking for (or asking) the other routers on the segment — and
   prints them as `why:` lines. An isolation check that fails because the flow
   got through says so.
 
+## A run explained after an edit
+
+A run is explained **as it was** (review R11). Every capture entry carries its
+run's `RunRecord` (`types.ts`; one object shared by all the run's entries): the
+names the devices had, and how many edits the network had seen (`editCount()`,
+`state.ts`). The hops are named from it, as the logged reasons already were, so
+deleting or renaming a device does not rewrite the explanation or leave it half
+"a removed device". When the network has been edited since, the console and the
+frame panel say so (`EDITED_SINCE`). Moving a device is an undo point but not an
+edit (`pushUndo(false)`), nor is a command that changed nothing, nor what a run
+itself learnt. The packet list shows live names and falls back to the recorded
+one when the device has gone. Replacing the network (Clear, a load, undo, redo)
+still drops the run altogether.
+
 ## Tests
 
 `tests/explain.test.ts`: the composition (chain order, truncation, cycle and

@@ -1013,10 +1013,32 @@ export function setSwitchManaged(device: Device, managed: boolean): MutationResu
   sync().recomputeStp();
   sync().syncPanel();
   sync().syncTerminal();   // an unmanaged switch has no CLI
-  // Off suspends; it does not erase (review R6). Said only when there is
-  // something to say: a switch with VLANs, port settings, STP or a mirror set.
-  const kept = !managed && Object.keys(suspendedSwitchSettings(device.config)).length > 0;
-  return { ok: true, message: `${device.name} is now ${managed ? "managed" : "unmanaged"}.${kept ? " Its VLAN, port and spanning-tree settings are kept, but do not apply until management is on again." : ""}`, warnings: [] };
+  return { ok: true, message: `${device.name} is now ${managed ? "managed" : "unmanaged"}.${managed ? "" : unmanagedNote(device)}`, warnings: [] };
+}
+
+// What turning management off does to what the switch holds, said only when
+// there is something to say. Off suspends; it does not erase (review R6) — and
+// it suspends the MANAGEMENT settings, each named: the message used to say
+// "VLAN, port and spanning-tree settings … do not apply", and 802.1X port
+// control is a port setting that goes on applying (consolidation review 2). It
+// is the port's access control, not part of the management plane, and labs rely
+// on it on an unmanaged switch; so the message says which ports still enforce it.
+function unmanagedNote(device: Device): string {
+  const held = suspendedSwitchSettings(device.config);
+  const kinds = [
+    held.vlans || held.portVlans ? "VLAN membership" : "",
+    held.portModes || held.trunkAllowedVlans || held.trunkNativeVlans ? "trunk" : "",
+    held.stp ? "spanning-tree" : "",
+    held.mirror ? "mirroring" : "",
+  ].filter(Boolean);
+  const list = kinds.length > 1 ? `${kinds.slice(0, -1).join(", ")} and ${kinds[kinds.length - 1]}` : kinds[0];
+  const kept = kinds.length ? ` Its ${list} settings are kept, but do not apply until management is on again.` : "";
+  const controlled = Object.entries(device.config?.portAuth || {})
+    .filter(([, mode]) => mode !== "force-authorized")
+    .sort(([a], [b]) => Number(a.replace(/\D/g, "")) - Number(b.replace(/\D/g, "")))
+    .map(([port, mode]) => `${port} (${mode})`);
+  const auth = controlled.length ? ` 802.1X port control is not part of management and stays in force: ${controlled.join(", ")}.` : "";
+  return `${kept}${auth}`;
 }
 
 // Delete what is selected. Returns a result only when there is something to

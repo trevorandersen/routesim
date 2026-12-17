@@ -550,6 +550,8 @@ function cmdPortAuth(args: string[]): CommandResult {
   const mode = (args[2] || "").toLowerCase();
   if (!port) return err("Usage: portauth <switch> <EthN> <auto|force-authorized|force-unauthorized>");
   if (!["auto", "force-authorized", "force-unauthorized"].includes(mode)) return err("portauth mode: auto|force-authorized|force-unauthorized");
+  // The same mode again changes nothing — and must not end the port's session.
+  if (sw.config?.portAuth?.[port] === mode) return ok(`${sw.name} ${port} 802.1X port-control is already ${mode}.`);
   pushUndo();
   ensureConfig(sw);
   sw.config.portAuth = sw.config.portAuth || {};

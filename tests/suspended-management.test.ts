@@ -18,6 +18,7 @@ const dev = (name: string) => state.devices.find(d => d.name === name)!;
 const reach = (target = "B") => exec(`run ping A ${target}`).ok;
 const settings = () => { const { managed, macTable, ethernetPorts, ...rest } = dev("S").config; return JSON.parse(JSON.stringify(rest)); };
 
+const OFF = "S is now unmanaged. Its VLAN membership, trunk, spanning-tree and mirroring settings are kept, but do not apply until management is on again.";
 const SETTINGS = [
   "mac S 02:00:00:00:00:0a", "vlan S add 10 Staff", "vlan S add 20",
   "port S Ethernet1 vlan 10", "port S Ethernet2 vlan 20",
@@ -45,7 +46,7 @@ describe("management off, then on, gives the same network however it was stored 
     it(how, () => {
       const before = settings();
       expect(reach()).toBe(false);                                // VLAN 10 and 20 are apart
-      expect(exec("managed S off").output).toEqual(["S is now unmanaged. Its VLAN, port and spanning-tree settings are kept, but do not apply until management is on again."]);
+      expect(exec("managed S off").output).toEqual([OFF]);
       through();
 
       expect(dev("S").config.managed).toBe(false);
@@ -90,5 +91,45 @@ describe("management off, then on, gives the same network however it was stored 
     exec("managed Plain on");
     expect(exec("managed Plain off").output).toEqual(["Plain is now unmanaged."]);
     expect(exportTopologyScript()).not.toContain("managed Plain");
+  });
+
+  // The message used to say "VLAN, port and spanning-tree settings … do not
+  // apply". 802.1X port control is a port setting, and it goes on applying
+  // (consolidation review 2): what is suspended is named, and so is what is not.
+  describe("the message says what is suspended, and what stays in force", () => {
+    const fresh = (...lines: string[]) => {
+      resetState();
+      expect(runConsoleScript(["add switch S", "managed S on", "add computer A", "add computer B", "link A S", "link B S", "ip A 10.0.0.1/24", "ip B 10.0.0.2/24", ...lines].join("\n")).filter(r => !r.ok)).toEqual([]);
+      return exec("managed S off").output!.join("\n");
+    };
+
+    it("names only the kinds of setting the switch holds", () => {
+      expect(fresh("vlan S add 10", "port S Ethernet1 vlan 10")).toBe("S is now unmanaged. Its VLAN membership settings are kept, but do not apply until management is on again.");
+      expect(fresh("port S Ethernet1 mode trunk")).toBe("S is now unmanaged. Its trunk settings are kept, but do not apply until management is on again.");
+      expect(fresh("stp S off")).toBe("S is now unmanaged. Its spanning-tree settings are kept, but do not apply until management is on again.");
+      expect(fresh("vlan S add 10", "mirror S Ethernet2 Ethernet1")).toBe("S is now unmanaged. Its VLAN membership and mirroring settings are kept, but do not apply until management is on again.");
+    });
+
+    it("802.1X port control is not suspended, and the message says which ports still enforce it", () => {
+      const said = fresh("vlan S add 10", "portauth S Ethernet2 force-unauthorized", "portauth S Ethernet1 auto");
+      expect(said).toBe("S is now unmanaged. Its VLAN membership settings are kept, but do not apply until management is on again. 802.1X port control is not part of management and stays in force: Ethernet1 (auto), Ethernet2 (force-unauthorized).");
+      // And it is true: the unmanaged switch still refuses the unauthenticated port.
+      const refused = exec("run ping A B");
+      expect(refused.ok).toBe(false);
+      expect(refused.output!.join("\n")).toContain("S Ethernet1 is under 802.1X control and A has not authenticated");
+    });
+
+    it("with port control and nothing else, only that is said; a port forced open is no control", () => {
+      expect(fresh("portauth S Ethernet1 auto")).toBe("S is now unmanaged. 802.1X port control is not part of management and stays in force: Ethernet1 (auto).");
+      expect(fresh("portauth S Ethernet1 force-authorized")).toBe("S is now unmanaged.");
+    });
+
+    it("port control survives the switch being stored while unmanaged", () => {
+      fresh("portauth S Ethernet1 auto");
+      for (const how of ["a saved file", "save and load by name", "the script export"]) {
+        store[how]();
+        expect([how, dev("S").config.managed, exec("run ping A B").ok]).toEqual([how, false, false]);
+      }
+    });
   });
 });

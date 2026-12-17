@@ -98,7 +98,7 @@ describe("the same for every other setting", () => {
   const twice = [
     "ip H2 10.0.0.2/24", "gateway H2 10.0.0.254", "nameserver H2 10.0.0.53", "mac H2 02:00:00:00:00:22",
     "managed S on", "vlan S add 10", "vlan S add 30 Staff", "port S Ethernet3 mode trunk", "port S Ethernet3 native 10", "port S Ethernet3 allowed add 10",
-    "stp S on", "stp S off", "portauth S Ethernet3 on", "portauth S Ethernet3 off", "noshut H2 S", "linkset H2 S latency 5", "linkset H2 S loss 0",
+    "stp S on", "stp S off", "portauth S Ethernet3 auto", "portauth S Ethernet3 force-unauthorized", "portauth S Ethernet3 force-authorized", "noshut H2 S", "linkset H2 S latency 5", "linkset H2 S loss 0",
     "cli S config vlan member add -t 10 Ethernet3", "cli S config vlan member del 10 Ethernet3",
     "cli H2 ip addr add 10.0.0.2/24 dev eth0",
   ];
@@ -113,3 +113,53 @@ describe("the same for every other setting", () => {
     });
   }
 });
+
+// The two port-control lines in the list above were `portauth S Ethernet3 on`
+// and `… off`, which the command rejects — so the loop proved only that a
+// refusal changes nothing (consolidation review 2). The valid modes are in the
+// list now; here each is seen to be ACCEPTED, stored, and a no-op the second
+// time, and the rejections are kept as what they are.
+describe("a repeated 802.1X port-control mode", () => {
+  for (const mode of ["auto", "force-authorized", "force-unauthorized"]) {
+    it(`${mode}: accepted and stored once, then already so`, () => {
+      const [undos] = depth();
+      expect(ok(`portauth S Ethernet3 ${mode}`)).toBe(`S Ethernet3 802.1X port-control: ${mode}.`);
+      expect(config("S").portAuth).toEqual({ Ethernet3: mode });
+      expect(depth()).toEqual([undos + 1, 0]);
+      const before = learnt(), stored = JSON.stringify(config("S"));
+      expect(ok(`portauth S Ethernet3 ${mode}`)).toBe(`S Ethernet3 802.1X port-control is already ${mode}.`);
+      expect({ learnt: learnt(), stored: JSON.stringify(config("S")), history: depth() }).toEqual({ learnt: before, stored, history: [undos + 1, 0] });
+    });
+  }
+
+  it("the same mode again keeps the redo branch", () => {
+    ok("portauth S Ethernet3 auto");
+    ok("move H3 10 10");
+    ok("undo");
+    const history = depth();
+    ok("portauth S Ethernet3 auto");
+    expect(depth()).toEqual(history);
+    expect(history[1]).toBe(1);
+  });
+
+  it("the same mode again does not end the port's session", () => {
+    for (const line of ["add server RAD", "link RAD S", "ip RAD 10.0.0.53/24", "radius RAD user pw", "portauth S Ethernet2 auto", "supplicant H2 user pw", "run dot1x H2"]) ok(line);
+    const cable = state.links.find(l => l.from === dev("H2").id || l.to === dev("H2").id)!;
+    expect(cable.dot1xAuthorized).toBe(true);
+    expect(ok("portauth S Ethernet2 auto")).toBe("S Ethernet2 802.1X port-control is already auto.");
+    expect(cable.dot1xAuthorized).toBe(true);
+    expect(ok("portauth S Ethernet2 force-authorized")).toContain("The port's 802.1X session was cleared");
+    expect(cable.dot1xAuthorized).toBeUndefined();
+  });
+
+  for (const word of ["on", "off", "open", ""]) {
+    it(`"${word}" is not a mode: refused, and nothing changes`, () => {
+      ok("portauth S Ethernet3 auto");
+      const before = learnt(), stored = JSON.stringify(config("S")), history = depth();
+      const refused = exec(`portauth S Ethernet3 ${word}`);
+      expect({ ok: refused.ok, said: refused.output }).toEqual({ ok: false, said: ["portauth mode: auto|force-authorized|force-unauthorized"] });
+      expect({ learnt: learnt(), stored: JSON.stringify(config("S")), history: depth() }).toEqual({ learnt: before, stored, history });
+    });
+  }
+});
+

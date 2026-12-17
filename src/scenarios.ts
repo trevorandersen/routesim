@@ -4,9 +4,12 @@
  * then verifies it. Goal evaluation reuses the headless simulation runner and the
  * topology system. See docs/scenarios.md.
  */
-import type { Device, DeviceConfig, Link, FrameHistoryEntry, NetworkLevel } from "./types";
+import type { Device, DeviceConfig, Link, FrameHistoryEntry, NetworkLevel, RouteEntry } from "./types";
 import { state, sync } from "./state";
-import { getDevice, isPhysicalLink, dot1xSession } from "./devices";
+import { getDevice, isPhysicalLink, dot1xSession, macsecSession } from "./devices";
+import { routeTowards, runRipConvergence } from "./routing";
+import { runOspfConvergence } from "./ospf";
+import { parseIpv4 } from "./utils";
 import { applyConfig } from "./config";
 import { normaliseConfig, shiftToPositive } from "./normalise";
 import { buildPingEvents, buildDhcpEvents, buildConnectEvents, buildResolveEvents, buildHttpEvents } from "./simulation";
@@ -42,6 +45,16 @@ export type ScenarioCheck =
   // the port carries data, which a port forced open does too; a goal that asks
   // for authentication states this beside it (consolidation review 2).
   | { kind: "dot1x"; host: string; switch: string; label: string }
+  // The cable between `a` and `b` is encrypted with MACsec now (macsecSession,
+  // devices.ts). A state check. A link whose key was taken off carries a ping
+  // as well as an encrypted one does.
+  | { kind: "macsec"; a: string; b: string; label: string }
+  // The route `router` uses towards `to` (a device, or an address) is of this
+  // kind: a connected network, a static route, or one learnt by RIP or OSPF
+  // (routeTowards, routing.ts, once RIP and OSPF have converged as they do
+  // before any run). It sends nothing. Reachability does not say which
+  // — four static routes "solve" a RIP exercise.
+  | { kind: "route"; router: string; to: string; via: RouteVia; label: string }
   // An IDS sensor raises an alert containing `contains` for a flow from→to (TCP
   // when `port` is given, otherwise a ping). Used for the IDS/SPAN scenario.
   | { kind: "alert"; from: string; to: string; port?: number; contains: string; label: string };
@@ -101,11 +114,17 @@ export const SCENARIOS: Scenario[] = [connectLan, ...CURRICULUM];
 // Keep built-in scenario topologies in positive coordinate space.
 for (const scenario of SCENARIOS) shiftToPositive(scenario.topology);
 
+export type RouteVia = "connected" | "static" | "rip" | "ospf";
+const ROUTE_VIA: Readonly<Record<RouteVia, RouteEntry["type"]>> = { connected: "C", static: "S", rip: "R", ospf: "O" };
+const ROUTE_WORDS: Readonly<Record<RouteEntry["type"], string>> = {
+  C: "a directly connected network", S: "a static route", R: "a route learnt by RIP", O: "a route learnt by OSPF",
+};
+
 export function getScenario(id: string | null): Scenario | undefined {
   return SCENARIOS.find(s => s.id === id);
 }
 
-const CHECK_KINDS = new Set(["link", "config", "ping", "ping-fail", "tcp", "tcp-fail", "http", "dns", "dhcp", "dot1x", "alert"]);
+const CHECK_KINDS = new Set(["link", "config", "ping", "ping-fail", "tcp", "tcp-fail", "http", "dns", "dhcp", "dot1x", "macsec", "route", "alert"]);
 const str = (v: unknown) => typeof v === "string" && v.length > 0;
 const optStr = (v: unknown) => v === undefined || str(v);
 const optInt = (v: unknown, lo: number, hi: number) => v === undefined || (Number.isInteger(v) && (v as number) >= lo && (v as number) <= hi);
@@ -210,13 +229,14 @@ const CONFIG_KINDS: Readonly<Record<ConfigFieldKind, ConfigKind>> = {
 type FieldHolder = { has: (d: Device) => boolean; who: string };
 const HOSTS: FieldHolder = { has: d => isHost(d.type), who: "a computer, laptop or server" };
 const SERVERS: FieldHolder = { has: d => d.type === "server", who: "a server" };
+const MANAGED_SWITCHES: FieldHolder = { has: d => d.type === "switch" && !!d.config?.managed, who: "a managed switch" };
 const WIFI: FieldHolder = { has: d => d.type === "laptop" || d.type === "access-point", who: "a laptop or an access point" };
 
 interface ConfigField {
   kind: ConfigFieldKind;
   holder: FieldHolder;      // applies
   unset?: unknown;          // default: what the field reads as when nothing is stored (a flag nobody has touched)
-  reads?: string;           // the stored property, when it is not the field's own name
+  read?: (config: Record<string, unknown>) => unknown;   // where the value is kept, when not in a property of the field's own name
   label?: string;           // what a failed goal calls it, when not its own name
 }
 const text = (holder: FieldHolder): ConfigField => ({ kind: "text", holder });
@@ -226,11 +246,13 @@ const CONFIG_FIELDS: Readonly<Record<string, ConfigField>> = {
   macAddress: text({ has: d => isHost(d.type) || (d.type === "switch" && !!d.config?.managed), who: "a computer, laptop, server or managed switch" }),
   dnsServerIp: text(HOSTS),
   openPorts: { kind: "numbers", holder: HOSTS },
-  listening: { kind: "listening", holder: HOSTS, reads: "openPorts", label: "listening policy" },
+  listening: { kind: "listening", holder: HOSTS, read: c => c.openPorts, label: "listening policy" },
   ipForward: flag(HOSTS),
   dnsmasqRunning: flag(SERVERS, true), dhcpRangeStart: text(SERVERS), dhcpRangeEnd: text(SERVERS), dhcpRouterIp: text(SERVERS),
   httpEnabled: flag(SERVERS), httpTitle: text(SERVERS),
   managed: flag({ has: d => d.type === "switch", who: "a switch" }),
+  // Spanning tree runs on a managed switch unless it was turned off (stp.ts).
+  spanningTree: { ...flag(MANAGED_SWITCHES, true), read: c => (c.stp as { enabled?: boolean } | undefined)?.enabled },
   role: text({ has: d => d.type === "router", who: "a router" }),
   ruleLang: text({ has: d => d.type === "router" || d.type === "firewall", who: "a router or firewall" }),
   ssid: text(WIFI), wifiPassword: text(WIFI),
@@ -264,7 +286,8 @@ function configCheckIssue(k: Record<string, unknown>): string | null {
 // `equals` has the field's kind.
 function configVerdict(device: Device, name: string, equals: unknown): { met: true } | { met: false; reason: string } {
   const field = CONFIG_FIELDS[name], kind = CONFIG_KINDS[field.kind];
-  const held = (device.config as Record<string, unknown> | undefined)?.[field.reads ?? name];
+  const config = (device.config ?? {}) as Record<string, unknown>;
+  const held = field.read ? field.read(config) : config[name];
   const stored = held === undefined && field.unset !== undefined ? field.unset : held;   // an untouched field is what it is in effect
   if (kind.matches(stored, equals)) return { met: true };
   return { met: false, reason: `${device.name}'s ${field.label ?? name} is ${kind.show(stored)}; the goal needs ${(kind.need ?? kind.show)(equals)}.` };
@@ -295,6 +318,8 @@ export function isValidScenarioCheck(c: unknown): c is ScenarioCheck {
     case "dns":      return str(k.from) && str(k.name) && optStr(k.ip);
     case "dhcp":     return str(k.host);
     case "dot1x":    return str(k.host) && str(k.switch);
+    case "macsec":   return str(k.a) && str(k.b);
+    case "route":    return str(k.router) && str(k.to) && typeof k.via === "string" && hasOwn(ROUTE_VIA, k.via);
     case "alert":    return str(k.from) && str(k.to) && str(k.contains) && optInt(k.port, 1, 65535);
   }
   return false;
@@ -486,6 +511,32 @@ function evaluate(check: ScenarioCheck): boolean {
     if (!sw) return because(missing(check.switch));
     const session = dot1xSession(sw, host);
     return session.authenticated || because(session.reason);
+  }
+  if (check.kind === "macsec") {
+    const a = resolve(check.a); const b = resolve(check.b);
+    if (!a) return because(missing(check.a));
+    if (!b) return because(missing(check.b));
+    const session = macsecSession(a, b);
+    return session.secured || because(session.reason);
+  }
+  if (check.kind === "route") {
+    const router = resolve(check.router);
+    if (!router) return because(missing(check.router));
+    if (router.type !== "router") return because(`${router.name} is not a router, so it has no routing table.`);
+    const target = resolve(check.to);
+    const ip = target ? target.config?.ipv4Address || "" : check.to;
+    if (target && !ip) return because(`${target.name} has no IP address to route towards.`);
+    if (parseIpv4(ip) === null) return because(missing(check.to));
+    const whom = target ? `${target.name} (${ip})` : ip;
+    const want = ROUTE_VIA[check.via];
+    // The table as a run would find it: every run starts by letting RIP and
+    // OSPF converge (beginRun, engine.ts), and so does this question.
+    runRipConvergence();
+    runOspfConvergence();
+    const route = routeTowards(router, ip);
+    if (!route) return because(`${router.name} has no route to ${whom}; the goal needs ${ROUTE_WORDS[want]}.`);
+    return route.type === want
+      || because(`${router.name} reaches ${whom} by ${ROUTE_WORDS[route.type]} (${route.network}${route.nextHop ? ` via ${route.nextHop}` : ""}); the goal needs ${ROUTE_WORDS[want]}.`);
   }
   if (check.kind === "alert") {
     const from = resolve(check.from);

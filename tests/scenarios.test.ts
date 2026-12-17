@@ -153,13 +153,17 @@ describe("scenarios — no counterexample completes its exercise", () => {
       expect(graded.passed).toBe(false);
       expect(graded.checks.filter(c => !c.passed).map(c => c.label).sort()).toEqual([...mustFail].sort());
       // A refusal that teaches: each unmet goal says why.
-      for (const check of graded.checks.filter(c => !c.passed)) expect(check.why?.length, `${file}: ${check.label} says why`).toBeGreaterThan(0);
+      for (const check of graded.checks.filter(c => !c.passed)) expect((check.why?.join("") || check.note || "").length, `${file}: ${check.label} says why`).toBeGreaterThan(0);
     });
   }
 
   it("the exercises that ask for a mechanism each have one", () => {
     const covered = new Set(counterexamples.map(name => name.split(".")[0]));
-    for (const id of ["port-auth-8021x"]) expect([...covered], `a counterexample for ${id}`).toContain(id);
+    const mechanism = [
+      "port-auth-8021x", "secure-access", "macsec-link", "spanning-tree", "nat-gateway", "wifi-join", "troubleshoot-wifi", "troubleshoot-vlan",
+      "static-routes", "rip-convergence", "ospf-single-area", "router-on-a-stick", "vlan-segmentation", "firewall-guard",
+    ];
+    for (const id of mechanism) expect([...covered], `a counterexample for ${id}`).toContain(id);
   });
 });
 
@@ -170,6 +174,8 @@ describe("scenario import validates every check before registering (F12)", () =>
       { kind: "config", device: "A", field: "ipv4Address", equals: "x", label: "l" },
       { kind: "ping", from: "A", to: "B", label: "l" },
       { kind: "dot1x", host: "A", switch: "S", label: "l" },
+      { kind: "macsec", a: "A", b: "S", label: "l" },
+      { kind: "route", router: "R", to: "A", via: "rip", label: "l" },
       { kind: "ping-fail", from: "A", to: "B", label: "l" },
       { kind: "tcp", from: "A", to: "B", port: 80, label: "l" },
       { kind: "tcp-fail", from: "A", to: "B", port: 22, label: "l" },

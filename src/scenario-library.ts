@@ -89,6 +89,8 @@ const routerOnAStick: Scenario = {
     ],
   },
   checks: [
+    { kind: "route", router: "RTR-1", to: "PC-A", via: "connected", label: "RTR-1 has a sub-interface on PC-A's network (VLAN 10)" },
+    { kind: "route", router: "RTR-1", to: "PC-B", via: "connected", label: "RTR-1 has a sub-interface on PC-B's network (VLAN 20)" },
     { kind: "ping", from: "PC-A", to: "PC-B", label: "VLAN 10 can reach VLAN 20" },
     { kind: "ping", from: "PC-B", to: "PC-A", label: "VLAN 20 can reach VLAN 10" },
   ],
@@ -125,6 +127,8 @@ const staticRoutes: Scenario = {
     ],
   },
   checks: [
+    { kind: "route", router: "R1", to: "PC-B", via: "static", label: "R1 reaches PC-B's LAN by a static route" },
+    { kind: "route", router: "R2", to: "PC-A", via: "static", label: "R2 reaches PC-A's LAN by a static route" },
     { kind: "ping", from: "PC-A", to: "PC-B", label: "PC-A can reach PC-B" },
     { kind: "ping", from: "PC-B", to: "PC-A", label: "PC-B can reach PC-A" },
   ],
@@ -186,6 +190,8 @@ const ripConvergence: Scenario = {
     ],
   },
   checks: [
+    { kind: "route", router: "R1", to: "PC-C", via: "rip", label: "R1 has learnt the way to PC-C's LAN by RIP" },
+    { kind: "route", router: "R3", to: "PC-A", via: "rip", label: "R3 has learnt the way to PC-A's LAN by RIP" },
     { kind: "ping", from: "PC-A", to: "PC-C", label: "PC-A can reach PC-C" },
     { kind: "ping", from: "PC-C", to: "PC-A", label: "PC-C can reach PC-A" },
   ],
@@ -229,6 +235,8 @@ const ospfSingleArea: Scenario = {
     ],
   },
   checks: [
+    { kind: "route", router: "R1", to: "PC-C", via: "ospf", label: "R1 has learnt the way to PC-C's LAN by OSPF" },
+    { kind: "route", router: "R3", to: "PC-A", via: "ospf", label: "R3 has learnt the way to PC-A's LAN by OSPF" },
     { kind: "ping", from: "PC-A", to: "PC-C", label: "PC-A can reach PC-C" },
     { kind: "ping", from: "PC-C", to: "PC-A", label: "PC-C can reach PC-A" },
   ],
@@ -295,29 +303,34 @@ const troubleshootVlan: Scenario = {
   level: "intermediate",
   tags: ["switching", "vlans", "troubleshooting"],
   name: "Troubleshoot: wrong VLAN",
-  objective: "PC-W was re-cabled during maintenance and can no longer reach its team. All of Sales should be on VLAN 10 — find the misassigned switch port and fix it.",
+  objective: "PC-W was re-cabled during maintenance and can no longer reach its team. All of Sales should be on VLAN 10, apart from the guest PC-G on VLAN 20 — find the misassigned switch port and fix it.",
   topology: {
     version: 1,
     devices: [
       { id: "v9-sw", type: "switch", name: "MSW-1", x: 0, y: 0, config: {
         managed: true, ethernetPorts: 8, macTable: [],
         vlans: [{ id: 10, name: "Sales" }, { id: 20, name: "Guests" }],
-        portVlans: { Ethernet1: 10, Ethernet2: 20, Ethernet3: 10 },  // Ethernet2 is wrong
+        portVlans: { Ethernet1: 10, Ethernet2: 20, Ethernet3: 10, Ethernet4: 20 },  // Ethernet2 is wrong
         portModes: {},
       } },
       { id: "v9-a", type: "computer", name: "PC-A", x: -280, y: -160, config: { ipv4Address: "192.168.1.11", gatewayIpv4Address: "", macAddress: "02:00:00:00:09:0A", arpTable: [] } },
       { id: "v9-w", type: "computer", name: "PC-W", x: -280, y: 160, config: { ipv4Address: "192.168.1.12", gatewayIpv4Address: "", macAddress: "02:00:00:00:09:0B", arpTable: [] } },
       { id: "v9-c", type: "computer", name: "PC-C", x: 280, y: 0, config: { ipv4Address: "192.168.1.13", gatewayIpv4Address: "", macAddress: "02:00:00:00:09:0C", arpTable: [] } },
+      // The guest: what the Sales VLAN is being kept apart from, so that "fixing"
+      // PC-W by taking the VLANs away is seen to break something.
+      { id: "v9-g", type: "computer", name: "PC-G", x: 280, y: 200, config: { ipv4Address: "192.168.1.14", gatewayIpv4Address: "", macAddress: "02:00:00:00:09:0D", arpTable: [] } },
     ],
     links: [
       { from: "v9-sw", to: "v9-a", fromPort: 1 },
       { from: "v9-sw", to: "v9-w", fromPort: 2 },
       { from: "v9-sw", to: "v9-c", fromPort: 3 },
+      { from: "v9-sw", to: "v9-g", fromPort: 4 },
     ],
   },
   checks: [
     { kind: "ping", from: "PC-A", to: "PC-W", label: "PC-A can reach PC-W" },
     { kind: "ping", from: "PC-W", to: "PC-C", label: "PC-W can reach PC-C" },
+    { kind: "ping-fail", from: "PC-G", to: "PC-A", blockedBy: "MSW-1", label: "The guest PC-G still cannot reach Sales (the VLANs stay apart)" },
   ],
 };
 
@@ -416,6 +429,7 @@ const natGateway: Scenario = {
   checks: [
     { kind: "ping", from: "PC-A", to: "ISP-SRV", label: "PC-A can ping the ISP server" },
     { kind: "tcp", from: "PC-A", to: "ISP-SRV", port: 80, label: "PC-A can reach the web server (80)" },
+    { kind: "config", device: "ISP-SRV", field: "gatewayIpv4Address", equals: null, label: "The ISP server still has no route to the private LAN" },
   ],
 };
 
@@ -606,6 +620,7 @@ const wifiJoin: Scenario = {
     ],
   },
   checks: [
+    { kind: "config", device: "AP-1", field: "wifiPassword", equals: "marigold42", label: "AP-1 is still secured with its password" },
     { kind: "link", a: "LT-1", b: "AP-1", label: "LT-1 is associated to AP-1" },
     { kind: "ping", from: "LT-1", to: "SRV-1", label: "LT-1 can reach SRV-1" },
     { kind: "tcp", from: "LT-1", to: "SRV-1", port: 80, label: "LT-1 can reach the web port (80)" },
@@ -633,6 +648,7 @@ const troubleshootWifi: Scenario = {
     ],
   },
   checks: [
+    { kind: "config", device: "AP-1", field: "wifiPassword", equals: "tulip-2024", label: "AP-1 is still secured with its password" },
     { kind: "config", device: "LT-1", field: "wifiPassword", equals: "tulip-2024", label: "LT-1 has the correct WiFi password" },
     { kind: "ping", from: "LT-1", to: "SRV-1", label: "LT-1 can reach SRV-1 over the WiFi" },
     { kind: "tcp", from: "LT-1", to: "SRV-1", port: 80, label: "LT-1 can reach the web server (80)" },
@@ -715,6 +731,7 @@ const macsecLink: Scenario = {
     ],
   },
   checks: [
+    { kind: "macsec", a: "SW-1", b: "SW-2", label: "The SW-1 ↔ SW-2 trunk is encrypted with MACsec" },
     { kind: "ping", from: "PC-A", to: "PC-B", label: "PC-A can reach PC-B across the encrypted trunk" },
     { kind: "ping", from: "PC-B", to: "PC-A", label: "PC-B can reach PC-A across the encrypted trunk" },
   ],
@@ -741,6 +758,8 @@ const secureAccess: Scenario = {
     ],
   },
   checks: [
+    { kind: "dot1x", host: "PC-1", switch: "SW-1", label: "PC-1 has authenticated on SW-1's 802.1X port" },
+    { kind: "macsec", a: "PC-1", b: "SW-1", label: "The PC-1 ↔ SW-1 link is encrypted with MACsec" },
     { kind: "ping", from: "PC-1", to: "PC-2", label: "PC-1 reaches PC-2 over the authenticated, encrypted link" },
   ],
 };
@@ -769,6 +788,9 @@ const spanningTree: Scenario = {
     ],
   },
   checks: [
+    { kind: "config", device: "SW-1", field: "spanningTree", equals: true, label: "Spanning tree is running on SW-1" },
+    { kind: "config", device: "SW-2", field: "spanningTree", equals: true, label: "Spanning tree is running on SW-2" },
+    { kind: "config", device: "SW-3", field: "spanningTree", equals: true, label: "Spanning tree is running on SW-3" },
     { kind: "ping", from: "PC-A", to: "PC-B", label: "PC-A can reach PC-B (the loop is broken)" },
   ],
 };

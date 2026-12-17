@@ -40,6 +40,8 @@ type ScenarioCheck =
   | { kind: "dns";       from: string; name: string; ip?: string; label: string }  // the name resolves (optionally to a given address)
   | { kind: "dhcp";      host: string; label: string }                      // a DHCP request from host succeeds (headless)
   | { kind: "dot1x";     host: string; switch: string; label: string }      // host holds an authenticated 802.1X session on switch — see "Goals that ask for a mechanism"
+  | { kind: "macsec";    a: string; b: string; label: string }              // the cable between a and b is encrypted with MACsec now
+  | { kind: "route";     router: string; to: string; via: "connected" | "static" | "rip" | "ospf"; label: string }  // the route router uses towards to (a device or an address) is of this kind
   | { kind: "alert";     from: string; to: string; port?: number; contains: string; label: string };  // a flow makes an IDS raise an alert containing the substring — an attacker `from` launches its port scan, otherwise a tcp connect (if port) or ping
 ```
 
@@ -56,7 +58,7 @@ A `config` check is data from a file, so both halves are defined in `scenarios.t
 |---|---|---|
 | text | `ipv4Address`, `ipSource`, `gatewayIpv4Address`, `macAddress`, `dnsServerIp`, `dhcpRangeStart`, `dhcpRangeEnd`, `dhcpRouterIp`, `httpTitle`, `role`, `ruleLang`, `ssid`, `wifiPassword` | a string, compared exactly; `null` (or `""`) for "not set" |
 | number | `prefixLength` | a number; `null` for "not set" — `0` is a value, not "not set" |
-| flag | `ipForward`, `dnsmasqRunning`, `httpEnabled`, `managed` | `true` or `false`. A flag nobody has touched reads as its default (`false`; for `dnsmasqRunning`, `true`) |
+| flag | `ipForward`, `dnsmasqRunning`, `httpEnabled`, `managed`, `spanningTree` | `true` or `false`. A flag nobody has touched reads as its default (`false`; for `dnsmasqRunning` and `spanningTree`, `true`). `spanningTree` belongs to a **managed** switch: it runs unless turned off (`stp <switch> off`), and an unmanaged switch has none to ask about |
 | numbers | `openPorts` | a list of whole numbers compared as a **set** — order and repeats do not matter; `null` or `[]` for "none". **Kept for exercises written with it — prefer `listening`**: "none" is met both by a host with no list (it accepts any port) and by one with an empty list (it refuses every port), which are opposite |
 | listening | `listening` | a host's listening policy, read from its ports: `"unrestricted"` (no list — a connection to any port is accepted, `ports <host> none`), `"closed"` (an empty list — every connection is refused, `ports <host> closed`; `[]` means the same), or the exact set of ports as a list. There is no "not set": `null` is refused at import |
 
@@ -86,6 +88,8 @@ A flow that is dead for another reason stays dead in the what-if, so the check f
 - `sessionContext()` / `resumeSession(context, keepInstantDns?)` — what a saved or shared network remembers besides its devices and cables (the active scenario's id and Instant DNS), and putting it back over a network that has just been loaded. Autosave and shared links both use them; a scenario id this page does not know resumes nothing.
 - `ping`/`dns`/`dhcp` checks reuse `buildPingEvents`/`buildResolveEvents`/`buildDhcpEvents` (simulation.ts) + `runSimulationHeadless` (engine.ts). A `ping`/`tcp` check whose `to` is neither a device nor an IP is a real hostname — the headless run performs the DNS resolution first, so name-based goals exercise the full resolver path.
 - A `dot1x` check runs nothing: it reads the session (`dot1xSession`, devices.ts) — `host` cabled to `switch` **now**, on a port whose control mode is `auto` **now**, with a login on that cable that ended in EAP-Success. Each way of not being there has its own reason (not cabled, the port forced open or forced closed, not authenticated yet, a peer that is not a supplicant). A session is the cable's and is not saved: a re-cabled host, a port taken out of control (`portauth` ends the session) or a reloaded network must authenticate again.
+- A `macsec` check reads the cable between `a` and `b` (`macsecSession`, devices.ts): met when both ends hold a key and agree — or, for keys derived from 802.1X, once the port has authenticated. Otherwise it says which: no cable, no key at either end, a should-secure key falling back to plaintext, or MACsec failed with the link's own reason (`S1 requires MACsec but S2 has none configured`).
+- A `route` check asks **how** `router` reaches `to` — the longest match in its table (`routeTowards`, routing.ts) — after RIP and OSPF have converged the way they do before every run. It sends nothing. `to` is a device (its address is used) or an address. Unmet, it says what the router does instead: `R1 reaches PC-C (192.168.3.10) by a static route (192.168.3.0/24 via 10.0.12.2); the goal needs a route learnt by RIP.`
 - An `alert` check branches on its source. When `from` is an **attacker** (a Red Team host) it launches that host's **port scan** against `to` (`buildScanEvents(from, check.to)`, sim mode `"attack"`) — the burst of SYN probes is what an IDS rule matches; for any other source it falls back to a TCP connect when a `port` is given, else a ping. Either way the check first clears every sensor's runtime `alerts`, runs the flow headless, and passes when some IDS raised an alert containing `contains`.
 
 ## Level and tags
@@ -153,7 +157,7 @@ The curriculum is a progression from L2 basics to routing, services, security, a
 | `rip-convergence` | RIP convergence | Basic | `routing` | Enable RIP (with the right `network` statements) on a 3-router chain so the end LANs converge. |
 | `firewall-guard` | Firewall: allow SSH, block Telnet | Basic | `firewall`, `security` | Write iptables rules on FW-1 so Telnet (23) is blocked while SSH (22) and ping keep working. |
 | `troubleshoot-gateway` | Troubleshoot: broken gateway | Basic | `routing`, `troubleshooting` | One-way reachability — find and fix PC-A's wrong default gateway. |
-| `troubleshoot-vlan` | Troubleshoot: wrong VLAN | Intermediate | `switching`, `vlans`, `troubleshooting` | A re-cabled PC landed on the wrong access VLAN — find the misassigned port. |
+| `troubleshoot-vlan` | Troubleshoot: wrong VLAN | Intermediate | `switching`, `vlans`, `troubleshooting` | A re-cabled PC landed on the wrong access VLAN — find the misassigned port, with the guest PC-G on VLAN 20 kept apart from Sales (a `ping-fail` with `blockedBy`, so the "fix" cannot be to take the VLANs away). |
 | `troubleshoot-firewall` | Troubleshoot: overzealous firewall | Basic | `firewall`, `security`, `troubleshooting` | The change blocked SSH (22) instead of Telnet (23) — inspect and fix the rules. |
 | `troubleshoot-static-route` | Troubleshoot: bad static route | Basic | `routing`, `troubleshooting` | A typo'd next-hop broke inter-office routing — read `show ip route` and repair it. |
 | `nat-gateway` | NAT gateway | Intermediate | `nat` | The ISP server has no route back to the LAN — configure PAT (`ip nat inside/outside`) so the private network reaches it. |
@@ -182,8 +186,27 @@ A `ping` goal is met by **anything** that delivers the ping. When the exercise i
 | The exercise teaches | State | Not only |
 |---|---|---|
 | 802.1X authentication | `dot1x` — a session on the host's current, controlled port | `ping` through the port |
+| Link encryption | `macsec` — the cable is encrypted now | `ping` across it (a link with its key removed carries one too) |
+| A routing protocol, or static routing | `route` with `via` — how the router reaches the far network | `ping` between the LANs (four static routes "solve" a RIP exercise) |
 | A policy that isolates | `ping-fail` / `tcp-fail` with `blockedBy` | a bare `ping-fail` (any failure passes) |
 | A setting | `config` on the field | the traffic it enables |
+| Keeping what was there | `config` on what must not be given up (the access point's password), or a `…-fail` with `blockedBy` (the guest VLAN stays apart) | the repaired flow alone |
+
+The built-in exercises were gone through for this (consolidation review 2): each row is an exercise a shortcut used to complete, the shortcut, and the goal that now refuses it. `vlan-segmentation` and `firewall-guard` already refused theirs (`blockedBy`) and gained only the counterexample.
+
+| Exercise | Used to be completed by | Goal added |
+|---|---|---|
+| `secure-access` | removing the MACsec keys, then forcing the port open or authenticating in plaintext | `dot1x` PC-1 on SW-1; `macsec` PC-1 ↔ SW-1 |
+| `macsec-link` | removing SW-1's key, or relaxing it to should-secure | `macsec` SW-1 ↔ SW-2 |
+| `spanning-tree` | shutting or unplugging one side of the triangle | `config` `spanningTree == true` on each bridge |
+| `static-routes` | running RIP | `route … via static` on each router |
+| `rip-convergence`, `ospf-single-area` | static routes | `route … via rip` / `via ospf` on the two end routers |
+| `router-on-a-stick` | putting both PCs in one VLAN and one subnet | `route RTR-1 … via connected` to each PC's network (a sub-interface per VLAN) |
+| `nat-gateway` | giving the ISP server a gateway | `config` ISP-SRV `gatewayIpv4Address == null` |
+| `wifi-join`, `troubleshoot-wifi` | taking the password off the access point | `config` AP-1 `wifiPassword` unchanged |
+| `troubleshoot-vlan` | unmanaging the switch, or moving Sales to the guest VLAN | a guest PC-G on VLAN 20, and `ping-fail` PC-G → PC-A `blockedBy` MSW-1 |
+
+Graded on the outcome alone, deliberately: the cabling, DHCP, DNS and web exercises (their goals already run the mechanism — a lease, a lookup, an HTTP GET), the port-forward pair (only a translation answers on the router's public address), the two IDS exercises (only a sensor that sees the traffic alerts), and `troubleshoot-gateway` / `troubleshoot-static-route` / `troubleshoot-dns`, where any repair that restores the service is a repair.
 
 ### Counterexamples
 

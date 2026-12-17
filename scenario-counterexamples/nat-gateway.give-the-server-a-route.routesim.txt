@@ -1,0 +1,12 @@
+# NAT gateway  ·  scenario id: nat-gateway
+# Counterexample: give the ISP server a route back
+#
+# Pointing the server's gateway at R1 gets PC-A its replies with no address
+# translation at all — by announcing a private LAN to the outside, which is
+# what NAT is there to avoid (and not something you could do to a real ISP).
+#
+# must fail: The ISP server still has no route to the private LAN
+
+scenario load nat-gateway
+gateway ISP-SRV 203.0.113.2
+scenario check

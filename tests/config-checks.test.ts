@@ -165,11 +165,18 @@ describe("a field the device cannot have: no expectation is met, and the reason 
   });
 
   it("every built-in scenario asks its config questions of a device that has the field", () => {
-    for (const s of SCENARIOS) for (const c of s.checks) {
-      if (c.kind !== "config") continue;
-      const type = (s.topology as { devices: { name: string; type: string }[] }).devices.find(d => d.name === c.device)?.type;
-      expect([s.id, type]).toEqual([s.id, "laptop"]);                 // today: the two WiFi goals
+    let asked = 0;
+    for (const s of SCENARIOS) {
+      if (!s.checks.some(c => c.kind === "config")) continue;
+      expect(exec(`scenario load ${s.id}`).ok).toBe(true);
+      const graded = checkScenario(s).checks;
+      s.checks.forEach((c, i) => {
+        if (c.kind !== "config") return;
+        asked++;
+        expect([s.id, c.field, (graded[i].why ?? []).filter(w => w.includes(`has no ${c.field} setting`))]).toEqual([s.id, c.field, []]);
+      });
     }
+    expect(asked).toBeGreaterThanOrEqual(8);   // WiFi names and passwords, spanning tree on three bridges, the ISP server's gateway
   });
 });
 

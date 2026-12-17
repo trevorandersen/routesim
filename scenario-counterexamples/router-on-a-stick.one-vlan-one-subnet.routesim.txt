@@ -1,0 +1,14 @@
+# Router on a stick  ·  scenario id: router-on-a-stick
+# Counterexample: put both PCs in one VLAN and one subnet
+#
+# Re-addressing PC-B into PC-A's subnet and moving its port to VLAN 10 lets
+# the two reach each other with no routing at all — by abolishing the second
+# VLAN rather than routing between the two.
+#
+# must fail: RTR-1 has a sub-interface on PC-A's network (VLAN 10)
+# must fail: RTR-1 has a sub-interface on PC-B's network (VLAN 20)
+
+scenario load router-on-a-stick
+ip PC-B 192.168.10.20/24
+port MSW-1 Ethernet3 vlan 10
+scenario check

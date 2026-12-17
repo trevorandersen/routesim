@@ -1,0 +1,13 @@
+# VLAN segmentation  ·  scenario id: vlan-segmentation
+# Counterexample: re-address one team instead of using VLANs
+#
+# Moving Engineering to another subnet stops the teams reaching each other —
+# at the hosts, where either PC's owner can undo it. No VLAN exists.
+#
+# must fail: Sales cannot reach Engineering
+# must fail: Engineering cannot reach Sales
+
+scenario load vlan-segmentation
+ip PC-E1 10.9.9.1/24
+ip PC-E2 10.9.9.2/24
+scenario check

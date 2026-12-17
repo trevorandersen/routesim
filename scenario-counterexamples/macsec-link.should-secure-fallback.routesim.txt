@@ -1,0 +1,11 @@
+# MACsec the inter-switch trunk  ·  scenario id: macsec-link
+# Counterexample: relax SW-1 to should-secure
+#
+# should-secure falls back to plaintext when the peer has no key, so the trunk
+# comes up and the ping succeeds — unencrypted.
+#
+# must fail: The SW-1 ↔ SW-2 trunk is encrypted with MACsec
+
+scenario load macsec-link
+macsec SW-1 SW-2 CAKKEY0123456789 should
+scenario check

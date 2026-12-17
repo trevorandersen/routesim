@@ -1,0 +1,15 @@
+# RIP convergence  ·  scenario id: rip-convergence
+# Counterexample: write static routes instead
+#
+# Four static routes join the end LANs, so the pings succeed — with RIP not
+# running anywhere.
+#
+# must fail: R1 has learnt the way to PC-C's LAN by RIP
+# must fail: R3 has learnt the way to PC-A's LAN by RIP
+
+scenario load rip-convergence
+route R1 192.168.3.0/24 10.0.12.2
+route R2 192.168.3.0/24 10.0.23.3
+route R2 192.168.1.0/24 10.0.12.1
+route R3 192.168.1.0/24 10.0.23.2
+scenario check

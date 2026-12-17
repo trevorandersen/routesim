@@ -1,0 +1,11 @@
+# Firewall: allow SSH, block Telnet  ·  scenario id: firewall-guard
+# Counterexample: close Telnet on the server
+#
+# With the server no longer listening on 23, Telnet fails — at the server,
+# with FW-1 still passing everything.
+#
+# must fail: Telnet (23) is blocked
+
+scenario load firewall-guard
+ports SRV-1 22
+scenario check

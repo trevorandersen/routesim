@@ -1,0 +1,21 @@
+# Static routes  ·  scenario id: static-routes
+# Counterexample: run RIP instead
+#
+# RIP on both routers exchanges the two LANs, so the pings succeed — with no
+# static route written, which is what this exercise practises.
+#
+# must fail: R1 reaches PC-B's LAN by a static route
+# must fail: R2 reaches PC-A's LAN by a static route
+
+scenario load static-routes
+cli R1 enable
+cli R1 configure terminal
+cli R1 router rip
+cli R1 network 192.168.1.0/24
+cli R1 network 10.0.0.0/24
+cli R2 enable
+cli R2 configure terminal
+cli R2 router rip
+cli R2 network 192.168.2.0/24
+cli R2 network 10.0.0.0/24
+scenario check

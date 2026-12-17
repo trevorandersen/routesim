@@ -1,0 +1,11 @@
+# Troubleshoot: wrong VLAN  ·  scenario id: troubleshoot-vlan
+# Counterexample: move the rest of Sales to PC-W's VLAN
+#
+# Putting PC-A and PC-C on VLAN 20 reunites the team — on the guest VLAN.
+#
+# must fail: The guest PC-G still cannot reach Sales (the VLANs stay apart)
+
+scenario load troubleshoot-vlan
+port MSW-1 Ethernet1 vlan 20
+port MSW-1 Ethernet3 vlan 20
+scenario check

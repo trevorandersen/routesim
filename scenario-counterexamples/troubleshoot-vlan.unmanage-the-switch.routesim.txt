@@ -1,0 +1,11 @@
+# Troubleshoot: wrong VLAN  ·  scenario id: troubleshoot-vlan
+# Counterexample: turn the switch's management off
+#
+# An unmanaged switch has no VLANs, so PC-W reaches its team — and the guest
+# reaches Sales too.
+#
+# must fail: The guest PC-G still cannot reach Sales (the VLANs stay apart)
+
+scenario load troubleshoot-vlan
+managed MSW-1 off
+scenario check

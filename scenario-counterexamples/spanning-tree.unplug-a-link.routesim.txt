@@ -1,0 +1,13 @@
+# Break the loop (spanning tree)  ·  scenario id: spanning-tree
+# Counterexample: unplug one side of the triangle
+#
+# Removing a trunk breaks the loop by hand. The ping succeeds; spanning tree
+# is still off on all three bridges.
+#
+# must fail: Spanning tree is running on SW-1
+# must fail: Spanning tree is running on SW-2
+# must fail: Spanning tree is running on SW-3
+
+scenario load spanning-tree
+unlink SW-1 SW-3
+scenario check

@@ -1,0 +1,12 @@
+# MACsec the inter-switch trunk  ·  scenario id: macsec-link
+# Counterexample: remove SW-1's key instead of giving SW-2 one
+#
+# A must-secure key with no partner fails the link; with no key at either end
+# it is simply an ordinary trunk again. The ping succeeds — in plaintext, on a
+# link compliance requires to be encrypted.
+#
+# must fail: The SW-1 ↔ SW-2 trunk is encrypted with MACsec
+
+scenario load macsec-link
+macsec SW-1 SW-2 off
+scenario check

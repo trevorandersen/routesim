@@ -1,0 +1,14 @@
+# Break the loop (spanning tree)  ·  scenario id: spanning-tree
+# Counterexample: shut one side of the triangle
+#
+# With one of the three trunks shut there is no loop left to storm, so the ping
+# succeeds — and no redundancy either: spanning tree is still off, and the
+# next cable plugged in brings the storm back.
+#
+# must fail: Spanning tree is running on SW-1
+# must fail: Spanning tree is running on SW-2
+# must fail: Spanning tree is running on SW-3
+
+scenario load spanning-tree
+shut SW-1 SW-3
+scenario check

@@ -414,6 +414,23 @@ function macsecFailureDetail(link: Link): string {
   return `${strict?.name ?? "one end"} requires MACsec but ${bare?.name ?? "its peer"} has none configured`;
 }
 
+// Is the cable between two devices encrypted right now — and if not, why, in
+// the learner's words. What a scenario's `macsec` goal asks (scenarios.ts): a
+// ping across the link says it carries data, which a link with its key removed
+// does too.
+export function macsecSession(a: Device, b: Device): { secured: true } | { secured: false; reason: string } {
+  const link = state.links.find(l => (l.from === a.id && l.to === b.id) || (l.from === b.id && l.to === a.id));
+  if (!link) return { secured: false, reason: `No cable joins ${a.name} and ${b.name}.` };
+  const status = macsecState(link);
+  if (status === "secured") return { secured: true };
+  if (status === "failed") return { secured: false, reason: `MACsec has not come up between ${a.name} and ${b.name}: ${macsecFailureDetail(link)}.` };
+  const keyed = [a, b].filter(d => d.config?.macsec?.[d === a ? b.id : a.id]);
+  const why = keyed.length === 0 ? "neither end has a MACsec key"
+    : keyed.length === 1 ? `only ${keyed[0].name} has a key, and should-secure falls back to plaintext when the peer has none`
+    : "the two ends do not agree on a key, and should-secure falls back to plaintext";
+  return { secured: false, reason: `The ${a.name} ↔ ${b.name} link is not encrypted: ${why}.` };
+}
+
 // The console command a supplicant needs next: an identity first (`dot1x`
 // refuses a host without one), then the exchange itself. The name is quoted the
 // way the command line needs it, so a hostname with a space stays runnable.

@@ -1,0 +1,13 @@
+# Troubleshoot: wrong WiFi password  ·  scenario id: troubleshoot-wifi
+# Counterexample: take the password off the access point
+#
+# With the network opened, LT-1's saved password no longer matters and it
+# reaches the server. The fault was LT-1's password; the fix is not to remove
+# everyone's.
+#
+# must fail: AP-1 is still secured with its password
+
+scenario load troubleshoot-wifi
+ssid AP-1 Acme-Guest
+ssid LT-1 Acme-Guest tulip-2024
+scenario check

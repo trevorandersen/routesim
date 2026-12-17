@@ -5520,6 +5520,16 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const [strict, bare] = aCfg ? [a, b] : [b, a];
     return `${strict?.name ?? "one end"} requires MACsec but ${bare?.name ?? "its peer"} has none configured`;
   }
+  function macsecSession(a, b) {
+    const link = state.links.find((l) => l.from === a.id && l.to === b.id || l.from === b.id && l.to === a.id);
+    if (!link) return { secured: false, reason: `No cable joins ${a.name} and ${b.name}.` };
+    const status = macsecState(link);
+    if (status === "secured") return { secured: true };
+    if (status === "failed") return { secured: false, reason: `MACsec has not come up between ${a.name} and ${b.name}: ${macsecFailureDetail(link)}.` };
+    const keyed = [a, b].filter((d) => d.config?.macsec?.[d === a ? b.id : a.id]);
+    const why = keyed.length === 0 ? "neither end has a MACsec key" : keyed.length === 1 ? `only ${keyed[0].name} has a key, and should-secure falls back to plaintext when the peer has none` : "the two ends do not agree on a key, and should-secure falls back to plaintext";
+    return { secured: false, reason: `The ${a.name} \u2194 ${b.name} link is not encrypted: ${why}.` };
+  }
   function dot1xNextStep(peer) {
     const name = quoteArg(peer.name);
     return peer.config?.dot1x?.identity ? `run dot1x ${name} first` : `give it an identity with supplicant ${name} <identity> <password>, then run dot1x ${name}`;
@@ -9167,6 +9177,10 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       }
     }
     return best;
+  }
+  function routeTowards(router, dstIp) {
+    const dst = parseIpv4(dstIp);
+    return dst === null ? null : longestMatch(buildRoutingTable(router), dst, false);
   }
   function routingLookup(router, dstIp, prebuilt) {
     const table = prebuilt ?? buildRoutingTable(router);
@@ -19645,6 +19659,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       ]
     },
     checks: [
+      { kind: "route", router: "RTR-1", to: "PC-A", via: "connected", label: "RTR-1 has a sub-interface on PC-A's network (VLAN 10)" },
+      { kind: "route", router: "RTR-1", to: "PC-B", via: "connected", label: "RTR-1 has a sub-interface on PC-B's network (VLAN 20)" },
       { kind: "ping", from: "PC-A", to: "PC-B", label: "VLAN 10 can reach VLAN 20" },
       { kind: "ping", from: "PC-B", to: "PC-A", label: "VLAN 20 can reach VLAN 10" }
     ]
@@ -19680,6 +19696,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       ]
     },
     checks: [
+      { kind: "route", router: "R1", to: "PC-B", via: "static", label: "R1 reaches PC-B's LAN by a static route" },
+      { kind: "route", router: "R2", to: "PC-A", via: "static", label: "R2 reaches PC-A's LAN by a static route" },
       { kind: "ping", from: "PC-A", to: "PC-B", label: "PC-A can reach PC-B" },
       { kind: "ping", from: "PC-B", to: "PC-A", label: "PC-B can reach PC-A" }
     ]
@@ -19739,6 +19757,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       ]
     },
     checks: [
+      { kind: "route", router: "R1", to: "PC-C", via: "rip", label: "R1 has learnt the way to PC-C's LAN by RIP" },
+      { kind: "route", router: "R3", to: "PC-A", via: "rip", label: "R3 has learnt the way to PC-A's LAN by RIP" },
       { kind: "ping", from: "PC-A", to: "PC-C", label: "PC-A can reach PC-C" },
       { kind: "ping", from: "PC-C", to: "PC-A", label: "PC-C can reach PC-A" }
     ]
@@ -19778,6 +19798,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       ]
     },
     checks: [
+      { kind: "route", router: "R1", to: "PC-C", via: "ospf", label: "R1 has learnt the way to PC-C's LAN by OSPF" },
+      { kind: "route", router: "R3", to: "PC-A", via: "ospf", label: "R3 has learnt the way to PC-A's LAN by OSPF" },
       { kind: "ping", from: "PC-A", to: "PC-C", label: "PC-A can reach PC-C" },
       { kind: "ping", from: "PC-C", to: "PC-A", label: "PC-C can reach PC-A" }
     ]
@@ -19841,7 +19863,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     level: "intermediate",
     tags: ["switching", "vlans", "troubleshooting"],
     name: "Troubleshoot: wrong VLAN",
-    objective: "PC-W was re-cabled during maintenance and can no longer reach its team. All of Sales should be on VLAN 10 \u2014 find the misassigned switch port and fix it.",
+    objective: "PC-W was re-cabled during maintenance and can no longer reach its team. All of Sales should be on VLAN 10, apart from the guest PC-G on VLAN 20 \u2014 find the misassigned switch port and fix it.",
     topology: {
       version: 1,
       devices: [
@@ -19850,23 +19872,28 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
           ethernetPorts: 8,
           macTable: [],
           vlans: [{ id: 10, name: "Sales" }, { id: 20, name: "Guests" }],
-          portVlans: { Ethernet1: 10, Ethernet2: 20, Ethernet3: 10 },
+          portVlans: { Ethernet1: 10, Ethernet2: 20, Ethernet3: 10, Ethernet4: 20 },
           // Ethernet2 is wrong
           portModes: {}
         } },
         { id: "v9-a", type: "computer", name: "PC-A", x: -280, y: -160, config: { ipv4Address: "192.168.1.11", gatewayIpv4Address: "", macAddress: "02:00:00:00:09:0A", arpTable: [] } },
         { id: "v9-w", type: "computer", name: "PC-W", x: -280, y: 160, config: { ipv4Address: "192.168.1.12", gatewayIpv4Address: "", macAddress: "02:00:00:00:09:0B", arpTable: [] } },
-        { id: "v9-c", type: "computer", name: "PC-C", x: 280, y: 0, config: { ipv4Address: "192.168.1.13", gatewayIpv4Address: "", macAddress: "02:00:00:00:09:0C", arpTable: [] } }
+        { id: "v9-c", type: "computer", name: "PC-C", x: 280, y: 0, config: { ipv4Address: "192.168.1.13", gatewayIpv4Address: "", macAddress: "02:00:00:00:09:0C", arpTable: [] } },
+        // The guest: what the Sales VLAN is being kept apart from, so that "fixing"
+        // PC-W by taking the VLANs away is seen to break something.
+        { id: "v9-g", type: "computer", name: "PC-G", x: 280, y: 200, config: { ipv4Address: "192.168.1.14", gatewayIpv4Address: "", macAddress: "02:00:00:00:09:0D", arpTable: [] } }
       ],
       links: [
         { from: "v9-sw", to: "v9-a", fromPort: 1 },
         { from: "v9-sw", to: "v9-w", fromPort: 2 },
-        { from: "v9-sw", to: "v9-c", fromPort: 3 }
+        { from: "v9-sw", to: "v9-c", fromPort: 3 },
+        { from: "v9-sw", to: "v9-g", fromPort: 4 }
       ]
     },
     checks: [
       { kind: "ping", from: "PC-A", to: "PC-W", label: "PC-A can reach PC-W" },
-      { kind: "ping", from: "PC-W", to: "PC-C", label: "PC-W can reach PC-C" }
+      { kind: "ping", from: "PC-W", to: "PC-C", label: "PC-W can reach PC-C" },
+      { kind: "ping-fail", from: "PC-G", to: "PC-A", blockedBy: "MSW-1", label: "The guest PC-G still cannot reach Sales (the VLANs stay apart)" }
     ]
   };
   var troubleshootFirewall = {
@@ -19969,7 +19996,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     },
     checks: [
       { kind: "ping", from: "PC-A", to: "ISP-SRV", label: "PC-A can ping the ISP server" },
-      { kind: "tcp", from: "PC-A", to: "ISP-SRV", port: 80, label: "PC-A can reach the web server (80)" }
+      { kind: "tcp", from: "PC-A", to: "ISP-SRV", port: 80, label: "PC-A can reach the web server (80)" },
+      { kind: "config", device: "ISP-SRV", field: "gatewayIpv4Address", equals: null, label: "The ISP server still has no route to the private LAN" }
     ]
   };
   var acrossTheInternet = {
@@ -20153,6 +20181,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       ]
     },
     checks: [
+      { kind: "config", device: "AP-1", field: "wifiPassword", equals: "marigold42", label: "AP-1 is still secured with its password" },
       { kind: "link", a: "LT-1", b: "AP-1", label: "LT-1 is associated to AP-1" },
       { kind: "ping", from: "LT-1", to: "SRV-1", label: "LT-1 can reach SRV-1" },
       { kind: "tcp", from: "LT-1", to: "SRV-1", port: 80, label: "LT-1 can reach the web port (80)" }
@@ -20179,6 +20208,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       ]
     },
     checks: [
+      { kind: "config", device: "AP-1", field: "wifiPassword", equals: "tulip-2024", label: "AP-1 is still secured with its password" },
       { kind: "config", device: "LT-1", field: "wifiPassword", equals: "tulip-2024", label: "LT-1 has the correct WiFi password" },
       { kind: "ping", from: "LT-1", to: "SRV-1", label: "LT-1 can reach SRV-1 over the WiFi" },
       { kind: "tcp", from: "LT-1", to: "SRV-1", port: 80, label: "LT-1 can reach the web server (80)" }
@@ -20258,6 +20288,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       ]
     },
     checks: [
+      { kind: "macsec", a: "SW-1", b: "SW-2", label: "The SW-1 \u2194 SW-2 trunk is encrypted with MACsec" },
       { kind: "ping", from: "PC-A", to: "PC-B", label: "PC-A can reach PC-B across the encrypted trunk" },
       { kind: "ping", from: "PC-B", to: "PC-A", label: "PC-B can reach PC-A across the encrypted trunk" }
     ]
@@ -20283,6 +20314,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       ]
     },
     checks: [
+      { kind: "dot1x", host: "PC-1", switch: "SW-1", label: "PC-1 has authenticated on SW-1's 802.1X port" },
+      { kind: "macsec", a: "PC-1", b: "SW-1", label: "The PC-1 \u2194 SW-1 link is encrypted with MACsec" },
       { kind: "ping", from: "PC-1", to: "PC-2", label: "PC-1 reaches PC-2 over the authenticated, encrypted link" }
     ]
   };
@@ -20310,6 +20343,9 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       ]
     },
     checks: [
+      { kind: "config", device: "SW-1", field: "spanningTree", equals: true, label: "Spanning tree is running on SW-1" },
+      { kind: "config", device: "SW-2", field: "spanningTree", equals: true, label: "Spanning tree is running on SW-2" },
+      { kind: "config", device: "SW-3", field: "spanningTree", equals: true, label: "Spanning tree is running on SW-3" },
       { kind: "ping", from: "PC-A", to: "PC-B", label: "PC-A can reach PC-B (the loop is broken)" }
     ]
   };
@@ -20625,10 +20661,17 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   };
   var SCENARIOS = [connectLan, ...CURRICULUM];
   for (const scenario of SCENARIOS) shiftToPositive(scenario.topology);
+  var ROUTE_VIA = { connected: "C", static: "S", rip: "R", ospf: "O" };
+  var ROUTE_WORDS = {
+    C: "a directly connected network",
+    S: "a static route",
+    R: "a route learnt by RIP",
+    O: "a route learnt by OSPF"
+  };
   function getScenario(id) {
     return SCENARIOS.find((s) => s.id === id);
   }
-  var CHECK_KINDS = /* @__PURE__ */ new Set(["link", "config", "ping", "ping-fail", "tcp", "tcp-fail", "http", "dns", "dhcp", "dot1x", "alert"]);
+  var CHECK_KINDS = /* @__PURE__ */ new Set(["link", "config", "ping", "ping-fail", "tcp", "tcp-fail", "http", "dns", "dhcp", "dot1x", "macsec", "route", "alert"]);
   var str = (v) => typeof v === "string" && v.length > 0;
   var optStr = (v) => v === void 0 || str(v);
   var optInt = (v, lo, hi) => v === void 0 || Number.isInteger(v) && v >= lo && v <= hi;
@@ -20689,6 +20732,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   };
   var HOSTS = { has: (d) => isHost(d.type), who: "a computer, laptop or server" };
   var SERVERS = { has: (d) => d.type === "server", who: "a server" };
+  var MANAGED_SWITCHES = { has: (d) => d.type === "switch" && !!d.config?.managed, who: "a managed switch" };
   var WIFI = { has: (d) => d.type === "laptop" || d.type === "access-point", who: "a laptop or an access point" };
   var text = (holder) => ({ kind: "text", holder });
   var flag = (holder, unset = false) => ({ kind: "flag", holder, unset });
@@ -20700,7 +20744,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     macAddress: text({ has: (d) => isHost(d.type) || d.type === "switch" && !!d.config?.managed, who: "a computer, laptop, server or managed switch" }),
     dnsServerIp: text(HOSTS),
     openPorts: { kind: "numbers", holder: HOSTS },
-    listening: { kind: "listening", holder: HOSTS, reads: "openPorts", label: "listening policy" },
+    listening: { kind: "listening", holder: HOSTS, read: (c) => c.openPorts, label: "listening policy" },
     ipForward: flag(HOSTS),
     dnsmasqRunning: flag(SERVERS, true),
     dhcpRangeStart: text(SERVERS),
@@ -20709,6 +20753,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     httpEnabled: flag(SERVERS),
     httpTitle: text(SERVERS),
     managed: flag({ has: (d) => d.type === "switch", who: "a switch" }),
+    // Spanning tree runs on a managed switch unless it was turned off (stp.ts).
+    spanningTree: { ...flag(MANAGED_SWITCHES, true), read: (c) => c.stp?.enabled },
     role: text({ has: (d) => d.type === "router", who: "a router" }),
     ruleLang: text({ has: (d) => d.type === "router" || d.type === "firewall", who: "a router or firewall" }),
     ssid: text(WIFI),
@@ -20732,7 +20778,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   }
   function configVerdict(device, name, equals) {
     const field = CONFIG_FIELDS[name], kind = CONFIG_KINDS[field.kind];
-    const held = device.config?.[field.reads ?? name];
+    const config = device.config ?? {};
+    const held = field.read ? field.read(config) : config[name];
     const stored = held === void 0 && field.unset !== void 0 ? field.unset : held;
     if (kind.matches(stored, equals)) return { met: true };
     return { met: false, reason: `${device.name}'s ${field.label ?? name} is ${kind.show(stored)}; the goal needs ${(kind.need ?? kind.show)(equals)}.` };
@@ -20763,6 +20810,10 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
         return str(k.host);
       case "dot1x":
         return str(k.host) && str(k.switch);
+      case "macsec":
+        return str(k.a) && str(k.b);
+      case "route":
+        return str(k.router) && str(k.to) && typeof k.via === "string" && hasOwn(ROUTE_VIA, k.via);
       case "alert":
         return str(k.from) && str(k.to) && str(k.contains) && optInt(k.port, 1, 65535);
     }
@@ -20907,6 +20958,30 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       if (!sw) return because(missing(check.switch));
       const session = dot1xSession(sw, host);
       return session.authenticated || because(session.reason);
+    }
+    if (check.kind === "macsec") {
+      const a = resolve(check.a);
+      const b = resolve(check.b);
+      if (!a) return because(missing(check.a));
+      if (!b) return because(missing(check.b));
+      const session = macsecSession(a, b);
+      return session.secured || because(session.reason);
+    }
+    if (check.kind === "route") {
+      const router = resolve(check.router);
+      if (!router) return because(missing(check.router));
+      if (router.type !== "router") return because(`${router.name} is not a router, so it has no routing table.`);
+      const target = resolve(check.to);
+      const ip = target ? target.config?.ipv4Address || "" : check.to;
+      if (target && !ip) return because(`${target.name} has no IP address to route towards.`);
+      if (parseIpv4(ip) === null) return because(missing(check.to));
+      const whom = target ? `${target.name} (${ip})` : ip;
+      const want = ROUTE_VIA[check.via];
+      runRipConvergence();
+      runOspfConvergence();
+      const route = routeTowards(router, ip);
+      if (!route) return because(`${router.name} has no route to ${whom}; the goal needs ${ROUTE_WORDS[want]}.`);
+      return route.type === want || because(`${router.name} reaches ${whom} by ${ROUTE_WORDS[route.type]} (${route.network}${route.nextHop ? ` via ${route.nextHop}` : ""}); the goal needs ${ROUTE_WORDS[want]}.`);
     }
     if (check.kind === "alert") {
       const from = resolve(check.from);

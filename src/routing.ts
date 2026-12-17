@@ -152,6 +152,15 @@ function longestMatch(table: RouteEntry[], addr: number, connectedOnly: boolean)
   return best;
 }
 
+// The route `router` would use towards an address — the longest match in its
+// table as it stands — or null. For a question about HOW it gets there (a
+// scenario's `route` goal: static, RIP, OSPF), which routingLookup's interface
+// and next hop do not say.
+export function routeTowards(router: Device, dstIp: string): RouteEntry | null {
+  const dst = parseIpv4(dstIp);
+  return dst === null ? null : longestMatch(buildRoutingTable(router), dst, false);
+}
+
 export function routingLookup(router: Device, dstIp: string, prebuilt?: RouteEntry[]): { egressIface: RouterInterface; nextHopIp: string } | null {
   // A caller resolving several frames for the same router in one pass (e.g. an
   // ARP-reply flushing buffered frames) can pass a table built once.

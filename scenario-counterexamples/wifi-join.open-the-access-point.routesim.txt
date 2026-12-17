@@ -1,0 +1,13 @@
+# Join a WiFi network  ·  scenario id: wifi-join
+# Counterexample: take the password off the access point
+#
+# An open network needs no password, so LT-1 joins and reaches the server —
+# and so would anyone else. The exercise is to join the secured network.
+#
+# must fail: AP-1 is still secured with its password
+
+scenario load wifi-join
+ssid AP-1 Acme-Corp
+ssid LT-1 Acme-Corp
+link LT-1 AP-1
+scenario check

@@ -101,7 +101,7 @@ The record of what has been done about the findings; the review above is left as
 | C3 | §3 — an unchanged edit while a run is paused loses redo, and counts as an edit | Fixed | `353e718` |
 | C4 | §3 — a refused Redo stops a run | Fixed | `353e718` |
 | C5 | §3 — one Undo after a genuine mid-run edit removes the edit and the run's result together | Fixed | `353e718` |
-| C6 | §2 — the `managed off` message says port settings do not apply; port authentication still does | Open | |
-| C7 | §2 — the repeated `portauth` tests use modes the command rejects | Open | |
+| C6 | §2 — the `managed off` message says port settings do not apply; port authentication still does | Fixed | `e5cedf9` |
+| C7 | §2 — the repeated `portauth` tests use modes the command rejects | Fixed | `e5cedf9` |
 | C8 | §2 — a `config` check cannot tell a closed listener from an unrestricted one | Open | |
 | C9 | Order 3–4 — other exercises that require a mechanism but test only reachability; a counterexample beside each solution | Open | |

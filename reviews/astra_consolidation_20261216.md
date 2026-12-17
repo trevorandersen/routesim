@@ -96,7 +96,7 @@ The record of what has been done about the findings; the review above is left as
 
 | ID | Finding | Status | Commit |
 |---|---|---|---|
-| C1 | §1 — a ping refused by address passes by name: the route decision after name resolution | Open | |
+| C1 | §1 — a ping refused by address passes by name: the route decision after name resolution | Fixed | `82d7d45` |
 | C2 | §2 — the `port-auth-8021x` exercise passes without an authenticated session | Open | |
 | C3 | §3 — an unchanged edit while a run is paused loses redo, and counts as an edit | Open | |
 | C4 | §3 — a refused Redo stops a run | Open | |

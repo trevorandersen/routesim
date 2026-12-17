@@ -1,0 +1,15 @@
+# 802.1X port authentication  ·  scenario id: port-auth-8021x
+# Counterexample: cable PC-1 somewhere else
+#
+# A second, unmanaged switch joins PC-1 to the LAN through SW-1's open
+# Ethernet5. PC-1 reaches PC-2, and is no longer on the port it was to
+# authenticate on.
+#
+# must fail: PC-1 has authenticated on SW-1's 802.1X port
+
+scenario load port-auth-8021x
+unlink PC-1 SW-1
+add switch SW-2
+link PC-1 SW-2
+link SW-2 SW-1 auto 5
+scenario check

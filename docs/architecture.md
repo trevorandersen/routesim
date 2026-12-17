@@ -49,6 +49,7 @@ The toolchain is esbuild plus bun. See [build.md](build.md).
 | `tsconfig.json`, `tsconfig.tests.json` | Strict type-check configs for `src/` and for `tests/` plus `src/`. |
 | `bunfig.toml` | Registers the test preload. |
 | `scenario-solutions/` | Answer-key command scripts, one per built-in scenario, exercised by the test suite. |
+| `scenario-counterexamples/` | Scripts that take a shortcut round an exercise's mechanism and must **not** complete it, exercised by the test suite. |
 | `docs/` | This documentation. `docs/src/` has one file per module or feature. |
 | `reviews/` | Code-review documents and their resolution records. |
 | `CLAUDE.md`, `ROADMAP.md`, `README.md` | Working conventions, forward plan, project readme. |
@@ -406,7 +407,7 @@ Many paths replace the whole network. All of them must leave no trace of the pre
 
 ## 12. Scenarios, tutorial and help
 
-**Scenarios** are data: a starting topology plus a list of `ScenarioCheck`s (link exists, config field equals, ping succeeds or fails, TCP, HTTP, DNS, DHCP, IDS alert). `loadScenario` applies the topology; `checkScenario` evaluates each check, running headless simulations for the traffic kinds. `scenario-ui.ts` shows the goal banner. Each built-in scenario has an answer-key script in `scenario-solutions/`, and the test suite replays every one and expects its checks to pass. See [scenarios.md](scenarios.md).
+**Scenarios** are data: a starting topology plus a list of `ScenarioCheck`s (link exists, config field equals, ping succeeds or fails, TCP, HTTP, DNS, DHCP, an 802.1X session, IDS alert). `loadScenario` applies the topology; `checkScenario` evaluates each check, running headless simulations for the traffic kinds. `scenario-ui.ts` shows the goal banner. Each built-in scenario has an answer-key script in `scenario-solutions/`, and the test suite replays every one and expects its checks to pass. See [scenarios.md](scenarios.md).
 
 **The tutorial** builds a small network in front of the learner. It moves a fake cursor to real UI elements, then fires the equivalent console command, so what the learner watches is exactly what they would build by hand. It runs as a single undo point and ignores keyboard shortcuts while a field has focus. See [tutorial.md](src/tutorial.md).
 

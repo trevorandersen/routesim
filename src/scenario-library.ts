@@ -685,8 +685,12 @@ const portAuth8021x: Scenario = {
       { from: "px-sw", to: "px-rad", fromPort: 3 },
     ],
   },
+  // Two goals, because they are two facts: the ping says the port carries
+  // data, and a port forced open (`portauth … force-authorized`) does that with
+  // nobody having authenticated. The exercise is the login.
   checks: [
-    { kind: "ping", from: "PC-1", to: "PC-2", label: "PC-1 can reach PC-2 once the port is authenticated" },
+    { kind: "dot1x", host: "PC-1", switch: "SW-1", label: "PC-1 has authenticated on SW-1's 802.1X port" },
+    { kind: "ping", from: "PC-1", to: "PC-2", label: "PC-1 can reach PC-2 through the authenticated port" },
   ],
 };
 

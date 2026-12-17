@@ -6,7 +6,7 @@
  */
 import type { Device, DeviceConfig, Link, FrameHistoryEntry, NetworkLevel } from "./types";
 import { state, sync } from "./state";
-import { getDevice, isPhysicalLink } from "./devices";
+import { getDevice, isPhysicalLink, dot1xSession } from "./devices";
 import { applyConfig } from "./config";
 import { normaliseConfig, shiftToPositive } from "./normalise";
 import { buildPingEvents, buildDhcpEvents, buildConnectEvents, buildResolveEvents, buildHttpEvents } from "./simulation";
@@ -36,6 +36,12 @@ export type ScenarioCheck =
   | { kind: "http"; from: string; to: string; path?: string; status?: number; label: string }   // an HTTP GET returns 2xx (or the given status)
   | { kind: "dns"; from: string; name: string; ip?: string; label: string }   // name resolves (optionally to a given address)
   | { kind: "dhcp"; host: string; label: string }
+  // `host` holds an authenticated 802.1X session on `switch`: cabled to it now,
+  // on a port under 802.1X control (`auto`) now, with a login that succeeded
+  // (dot1xSession, devices.ts). A state check — it runs nothing. A `ping` says
+  // the port carries data, which a port forced open does too; a goal that asks
+  // for authentication states this beside it (consolidation review 2).
+  | { kind: "dot1x"; host: string; switch: string; label: string }
   // An IDS sensor raises an alert containing `contains` for a flow from→to (TCP
   // when `port` is given, otherwise a ping). Used for the IDS/SPAN scenario.
   | { kind: "alert"; from: string; to: string; port?: number; contains: string; label: string };
@@ -99,7 +105,7 @@ export function getScenario(id: string | null): Scenario | undefined {
   return SCENARIOS.find(s => s.id === id);
 }
 
-const CHECK_KINDS = new Set(["link", "config", "ping", "ping-fail", "tcp", "tcp-fail", "http", "dns", "dhcp", "alert"]);
+const CHECK_KINDS = new Set(["link", "config", "ping", "ping-fail", "tcp", "tcp-fail", "http", "dns", "dhcp", "dot1x", "alert"]);
 const str = (v: unknown) => typeof v === "string" && v.length > 0;
 const optStr = (v: unknown) => v === undefined || str(v);
 const optInt = (v: unknown, lo: number, hi: number) => v === undefined || (Number.isInteger(v) && (v as number) >= lo && (v as number) <= hi);
@@ -219,6 +225,7 @@ export function isValidScenarioCheck(c: unknown): c is ScenarioCheck {
         && (k.kind === "tcp" || optStr(k.blockedBy));
     case "dns":      return str(k.from) && str(k.name) && optStr(k.ip);
     case "dhcp":     return str(k.host);
+    case "dot1x":    return str(k.host) && str(k.switch);
     case "alert":    return str(k.from) && str(k.to) && str(k.contains) && optInt(k.port, 1, 65535);
   }
   return false;
@@ -410,6 +417,13 @@ function evaluate(check: ScenarioCheck): boolean {
       checkWhy = [`No DHCP server answered ${host.name}'s Discover: nothing on its segment is handing out addresses (a server needs a dhcp-range in dnsmasq.conf and a running dnsmasq; a router needs an address on that interface).`];
     }
     return leased;
+  }
+  if (check.kind === "dot1x") {
+    const host = resolve(check.host); const sw = resolve(check.switch);
+    if (!host) return because(missing(check.host));
+    if (!sw) return because(missing(check.switch));
+    const session = dot1xSession(sw, host);
+    return session.authenticated || because(session.reason);
   }
   if (check.kind === "alert") {
     const from = resolve(check.from);

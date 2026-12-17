@@ -1,0 +1,11 @@
+# 802.1X port authentication  ·  scenario id: port-auth-8021x
+# Counterexample: open the port by hand
+#
+# Forcing the port open carries PC-1's traffic, so the ping succeeds — but
+# nobody has authenticated, which is what the exercise asks for.
+#
+# must fail: PC-1 has authenticated on SW-1's 802.1X port
+
+scenario load port-auth-8021x
+portauth SW-1 Ethernet1 force-authorized
+scenario check

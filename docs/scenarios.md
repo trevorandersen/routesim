@@ -39,6 +39,7 @@ type ScenarioCheck =
   | { kind: "http";      from: string; to: string; path?: string; status?: number; label: string }  // an HTTP GET returns 2xx (or the given status)
   | { kind: "dns";       from: string; name: string; ip?: string; label: string }  // the name resolves (optionally to a given address)
   | { kind: "dhcp";      host: string; label: string }                      // a DHCP request from host succeeds (headless)
+  | { kind: "dot1x";     host: string; switch: string; label: string }      // host holds an authenticated 802.1X session on switch — see "Goals that ask for a mechanism"
   | { kind: "alert";     from: string; to: string; port?: number; contains: string; label: string };  // a flow makes an IDS raise an alert containing the substring — an attacker `from` launches its port scan, otherwise a tcp connect (if port) or ping
 ```
 
@@ -81,6 +82,7 @@ A flow that is dead for another reason stays dead in the what-if, so the check f
 - `loadScenario(id)` → `applyConfig(normaliseConfig(topology))` + sets `state.activeScenarioId` + refreshes the banner. Loading a plain topology or clearing the network drops the active scenario.
 - `sessionContext()` / `resumeSession(context, keepInstantDns?)` — what a saved or shared network remembers besides its devices and cables (the active scenario's id and Instant DNS), and putting it back over a network that has just been loaded. Autosave and shared links both use them; a scenario id this page does not know resumes nothing.
 - `ping`/`dns`/`dhcp` checks reuse `buildPingEvents`/`buildResolveEvents`/`buildDhcpEvents` (simulation.ts) + `runSimulationHeadless` (engine.ts). A `ping`/`tcp` check whose `to` is neither a device nor an IP is a real hostname — the headless run performs the DNS resolution first, so name-based goals exercise the full resolver path.
+- A `dot1x` check runs nothing: it reads the session (`dot1xSession`, devices.ts) — `host` cabled to `switch` **now**, on a port whose control mode is `auto` **now**, with a login on that cable that ended in EAP-Success. Each way of not being there has its own reason (not cabled, the port forced open or forced closed, not authenticated yet, a peer that is not a supplicant). A session is the cable's and is not saved: a re-cabled host, a port taken out of control (`portauth` ends the session) or a reloaded network must authenticate again.
 - An `alert` check branches on its source. When `from` is an **attacker** (a Red Team host) it launches that host's **port scan** against `to` (`buildScanEvents(from, check.to)`, sim mode `"attack"`) — the burst of SYN probes is what an IDS rule matches; for any other source it falls back to a TCP connect when a `port` is given, else a ping. Either way the check first clears every sensor's runtime `alerts`, runs the flow headless, and passes when some IDS raised an alert containing `contains`.
 
 ## Level and tags
@@ -162,13 +164,27 @@ The curriculum is a progression from L2 basics to routing, services, security, a
 | `wifi-join` | Join a WiFi network | Intermediate | `wireless` | Set the laptop's SSID + password to match the secured access point, then associate it so it reaches the wired server. |
 | `troubleshoot-wifi` | Troubleshoot: wrong WiFi password | Intermediate | `wireless`, `troubleshooting` | A laptop is "associated" but offline — a wrong saved password leaves the link unauthenticated; re-join with the correct credentials. |
 | `wifi-dhcp` | WiFi hotspot + DHCP | Intermediate | `wireless`, `dhcp` | Join an open guest hotspot and let the laptop pull an address from the DHCP server automatically, over the air. |
-| `port-auth-8021x` | 802.1X port authentication | Intermediate | `switching`, `security` | Configure the host's supplicant credentials and authenticate (`run dot1x`) so the switch's `auto` port opens and carries data. |
+| `port-auth-8021x` | 802.1X port authentication | Intermediate | `switching`, `security` | Configure the host's supplicant credentials and authenticate (`run dot1x`) so the switch's `auto` port opens and carries data. Two goals: an authenticated session on that port (`dot1x`), and the ping — opening the port by hand delivers the ping and does not complete it. |
 | `macsec-link` | MACsec the inter-switch trunk | Intermediate | `switching`, `security` | A must-secure trunk is down for want of a key — set the matching CAK on the other switch to bring the encrypted link up. |
 | `secure-access` | Secure access (802.1X + MACsec) | Intermediate | `switching`, `security` | Capstone: one 802.1X exchange both authorises the port and derives its MACsec key (must-secure), bringing the encrypted link up. |
 | `spanning-tree` | Break the loop (spanning tree) | Intermediate | `switching` | Three managed switches are wired in a triangle with STP disabled, so a redundant link loops broadcasts into a storm and PC-A can't reach PC-B — re-enable spanning tree on all three so the bridges block a port and clear the storm. |
 | `ids-monitor` | Catch the intruder (IDS + SPAN) | Intermediate | `switching`, `security` | An attacker telnets to a server and an IDS is cabled to SW-1, but no SPAN session feeds it — set the switch's monitor port (`mirror SW-1 Ethernet3`) so the mirrored traffic reaches the sensor and the `alert` check fires. |
 | `red-team-scan` | Detect the Red Team scan (IDS rule) | Intermediate | `security` | Red Team host RT-1 is set to port-scan SRV through SW-1, whose SPAN session already mirrors to IDS-1's monitor port (Ethernet3) — but the Snort sensor's rule set is empty, so the scan slips past. Author a Snort rule that flags the scan's Telnet probe (TCP 23) so IDS-1 alerts. Where `ids-monitor` teaches wiring the SPAN session, this teaches writing the detection rule. See [red-team.md](src/red-team.md). |
 | `stateful-firewall` | Stateful firewall: browse out, block scans in | Basic | `firewall`, `security` | PC-A (inside) — FW-1 — SW-1 — { SRV (web server, TCP 80), RT (a Red Team host) }, with FW-1 starting wide open. Write a stateful FORWARD ruleset so PC-A can still reach SRV on 80 (its replies come back ESTABLISHED) while RT cannot open a new connection in to PC-A — the crux is a `-m state --state ESTABLISHED,RELATED -j ACCEPT` rule, since a plain default-drop would also break PC-A's own return traffic. A `tcp` check (PC-A → SRV:80) and a `tcp-fail` check (RT → PC-A:22) prove it. |
+
+## Goals that ask for a mechanism
+
+A `ping` goal is met by **anything** that delivers the ping. When the exercise is *how* the traffic gets through, that is not enough: `port-auth-8021x` asked the learner to authenticate and graded only a ping, so forcing the port open (`portauth SW-1 Ethernet1 force-authorized`) completed it with nobody having logged in (consolidation review 2). State the mechanism as a goal of its own, beside the delivery:
+
+| The exercise teaches | State | Not only |
+|---|---|---|
+| 802.1X authentication | `dot1x` — a session on the host's current, controlled port | `ping` through the port |
+| A policy that isolates | `ping-fail` / `tcp-fail` with `blockedBy` | a bare `ping-fail` (any failure passes) |
+| A setting | `config` on the field | the traffic it enables |
+
+### Counterexamples
+
+A reference solution proves one correct route to a pass; it cannot rule out the incorrect ones. [`scenario-counterexamples/`](../scenario-counterexamples/) holds the other half: `<id>.<what it tries>.routesim.txt`, a console script that loads the scenario, takes a shortcut round the mechanism, and ends with `scenario check`. Each names the goals it must leave unmet in `# must fail: <label>` lines. `tests/scenarios.test.ts` runs every one and requires that each step is accepted, that the exercise is **not** complete, that exactly the named goals fail (so the shortcut really does deliver what a weaker goal would have accepted) and that each failed goal says why. When an exercise's goal is a mechanism, add a counterexample for the obvious way round it.
 
 ## Solution scripts (answer key)
 

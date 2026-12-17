@@ -1,0 +1,13 @@
+# 802.1X port authentication  ·  scenario id: port-auth-8021x
+# Counterexample: authenticate, then take the port out of 802.1X control
+#
+# Changing a port's control mode ends its session: the port is open, and no
+# longer because PC-1 authenticated.
+#
+# must fail: PC-1 has authenticated on SW-1's 802.1X port
+
+scenario load port-auth-8021x
+supplicant PC-1 emp01 Net$2024
+run dot1x PC-1
+portauth SW-1 Ethernet1 force-authorized
+scenario check

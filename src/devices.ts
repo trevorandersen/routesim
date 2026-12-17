@@ -321,6 +321,33 @@ export function dot1xPortFacing(sw: Device | undefined, peerId: string | null | 
   return null;
 }
 
+// Whether `peer` holds an authenticated 802.1X SESSION on `sw` — the question a
+// goal asks ("PC-1 has authenticated"), which is not the question the data gate
+// asks ("does this port carry data"): a port forced open carries the same
+// traffic with nobody having logged in, so a ping alone cannot tell the two
+// apart (consolidation review 2). True only for the cable `peer` is on NOW, on
+// a port under 802.1X control (`auto`) NOW, with a login on it that ended in
+// EAP-Success — so re-cabling the host to an uncontrolled port, or taking the
+// port out of control, earns nothing. Otherwise the reason, in the learner's words.
+export function dot1xSession(sw: Device, peer: Device): { authenticated: true; port: string } | { authenticated: false; reason: string } {
+  const link = linksFor(sw.id).find(l => !l.wireless && isPhysicalLink(l) && (l.from === peer.id || l.to === peer.id));
+  if (!link) return { authenticated: false, reason: `${peer.name} is not cabled to ${sw.name}.` };
+  const port = switchPortOfLink(sw.id, link.id);
+  if (sw.type !== "switch" || !port) return { authenticated: false, reason: `${sw.name} is not a switch, so it has no port to authenticate ${peer.name} on.` };
+  const mode: Dot1xPortMode = sw.config?.portAuth?.[port] || "force-authorized";
+  const where = `${sw.name} ${port}`;
+  if (mode === "force-authorized") {
+    return { authenticated: false, reason: `${where} is not under 802.1X control (its port-control is force-authorized): it carries ${peer.name}'s traffic without anyone authenticating. The goal needs ${peer.name} to authenticate on a port left in auto.` };
+  }
+  if (mode === "force-unauthorized") {
+    return { authenticated: false, reason: `${where} is forced closed (force-unauthorized), so no login on it can succeed. The goal needs ${peer.name} to authenticate on a port left in auto.` };
+  }
+  if (link.dot1xAuthorized) return { authenticated: true, port };
+  return { authenticated: false, reason: isDot1xSupplicant(peer.type)
+    ? `${where} is under 802.1X control and ${peer.name} has not authenticated — ${dot1xNextStep(peer)}.`
+    : `${where} is under 802.1X control and ${peer.name} cannot authenticate (it is not an 802.1X supplicant).` };
+}
+
 // Whether one authenticator end lets data through. force-authorized (the
 // default / no 802.1X) always passes; force-unauthorized never; "auto" passes
 // only after a successful EAP exchange (stored on the link as dot1xAuthorized).

@@ -2,7 +2,7 @@
  * Scenario framework tests — loading, goal evaluation, and console parity.
  */
 import { describe, it, expect, beforeAll, beforeEach } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { state, defaultConfig, vlanRoasConfig, routerMeshConfig, wifiVlanConfig, undo, redo, networkSnapshot, restoreSnapshot, registerCallbacks } from "../src/state";
 import { SCENARIOS, getScenario, loadScenario, checkScenario, registerScenario, isValidScenarioCheck, unregisterScenario, scenarioIssue } from "../src/scenarios";
@@ -117,12 +117,59 @@ describe("scenarios — every curriculum entry is solvable", () => {
   }
 });
 
+// ─── Counterexamples ───────────────────────────────────────────────────────────
+// A reference solution proves one correct route to a pass. It cannot rule out
+// the incorrect ones: `port-auth-8021x` asked for a login and graded a ping, so
+// forcing the port open passed it (consolidation review 2). A counterexample is
+// the other half — a script in scenario-counterexamples/ that takes a shortcut
+// round the mechanism the exercise teaches, and must NOT complete it. Each
+// names, in `# must fail: <label>` lines, exactly the goals it leaves unmet; the
+// rest must pass, so the shortcut demonstrably delivers what a weaker goal
+// would have accepted.
+
+const COUNTER_DIR = join(import.meta.dir, "..", "scenario-counterexamples");
+const counterexamples = readdirSync(COUNTER_DIR).filter(name => name.endsWith(".routesim.txt")).sort();
+
+describe("scenarios — no counterexample completes its exercise", () => {
+  beforeEach(() => resetState());
+
+  for (const file of counterexamples) {
+    it(file, () => {
+      const id = file.split(".")[0];
+      const scenario = getScenario(id);
+      expect(scenario, `${file} must be named <scenario id>.<what it tries>.routesim.txt`).toBeDefined();
+      const text = readFileSync(join(COUNTER_DIR, file), "utf8");
+      const mustFail = text.split("\n").filter(line => line.startsWith("# must fail: ")).map(line => line.slice("# must fail: ".length).trim());
+      expect(mustFail.length, `${file} names the goals it must leave unmet`).toBeGreaterThan(0);
+      for (const label of mustFail) expect(scenario!.checks.map(c => c.label), `${file}: a goal of ${id}`).toContain(label);
+
+      const results = runConsoleScript(text);
+      // Every step of the shortcut is accepted; only the closing check says no.
+      expect(results.slice(0, -1).filter(r => !r.ok).map(r => r.output.join(" "))).toEqual([]);
+      expect(results[results.length - 1].ok, `${file} must not complete ${id}`).toBe(false);
+      expect(state.activeScenarioId).toBe(id);
+
+      const graded = checkScenario(scenario!);
+      expect(graded.passed).toBe(false);
+      expect(graded.checks.filter(c => !c.passed).map(c => c.label).sort()).toEqual([...mustFail].sort());
+      // A refusal that teaches: each unmet goal says why.
+      for (const check of graded.checks.filter(c => !c.passed)) expect(check.why?.length, `${file}: ${check.label} says why`).toBeGreaterThan(0);
+    });
+  }
+
+  it("the exercises that ask for a mechanism each have one", () => {
+    const covered = new Set(counterexamples.map(name => name.split(".")[0]));
+    for (const id of ["port-auth-8021x"]) expect([...covered], `a counterexample for ${id}`).toContain(id);
+  });
+});
+
 describe("scenario import validates every check before registering (F12)", () => {
   it("accepts every well-formed kind", () => {
     const ok = [
       { kind: "link", a: "A", b: "B", label: "l" },
       { kind: "config", device: "A", field: "ipv4Address", equals: "x", label: "l" },
       { kind: "ping", from: "A", to: "B", label: "l" },
+      { kind: "dot1x", host: "A", switch: "S", label: "l" },
       { kind: "ping-fail", from: "A", to: "B", label: "l" },
       { kind: "tcp", from: "A", to: "B", port: 80, label: "l" },
       { kind: "tcp-fail", from: "A", to: "B", port: 22, label: "l" },

@@ -5410,6 +5410,22 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     }
     return null;
   }
+  function dot1xSession(sw, peer) {
+    const link = linksFor(sw.id).find((l) => !l.wireless && isPhysicalLink(l) && (l.from === peer.id || l.to === peer.id));
+    if (!link) return { authenticated: false, reason: `${peer.name} is not cabled to ${sw.name}.` };
+    const port = switchPortOfLink(sw.id, link.id);
+    if (sw.type !== "switch" || !port) return { authenticated: false, reason: `${sw.name} is not a switch, so it has no port to authenticate ${peer.name} on.` };
+    const mode = sw.config?.portAuth?.[port] || "force-authorized";
+    const where = `${sw.name} ${port}`;
+    if (mode === "force-authorized") {
+      return { authenticated: false, reason: `${where} is not under 802.1X control (its port-control is force-authorized): it carries ${peer.name}'s traffic without anyone authenticating. The goal needs ${peer.name} to authenticate on a port left in auto.` };
+    }
+    if (mode === "force-unauthorized") {
+      return { authenticated: false, reason: `${where} is forced closed (force-unauthorized), so no login on it can succeed. The goal needs ${peer.name} to authenticate on a port left in auto.` };
+    }
+    if (link.dot1xAuthorized) return { authenticated: true, port };
+    return { authenticated: false, reason: isDot1xSupplicant(peer.type) ? `${where} is under 802.1X control and ${peer.name} has not authenticated \u2014 ${dot1xNextStep(peer)}.` : `${where} is under 802.1X control and ${peer.name} cannot authenticate (it is not an 802.1X supplicant).` };
+  }
   function dot1xEndAuthorized(link, info) {
     if (!info || info.mode === "force-authorized") return true;
     if (info.mode === "force-unauthorized") return false;
@@ -20146,8 +20162,12 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
         { from: "px-sw", to: "px-rad", fromPort: 3 }
       ]
     },
+    // Two goals, because they are two facts: the ping says the port carries
+    // data, and a port forced open (`portauth … force-authorized`) does that with
+    // nobody having authenticated. The exercise is the login.
     checks: [
-      { kind: "ping", from: "PC-1", to: "PC-2", label: "PC-1 can reach PC-2 once the port is authenticated" }
+      { kind: "dot1x", host: "PC-1", switch: "SW-1", label: "PC-1 has authenticated on SW-1's 802.1X port" },
+      { kind: "ping", from: "PC-1", to: "PC-2", label: "PC-1 can reach PC-2 through the authenticated port" }
     ]
   };
   var macsecLink = {
@@ -20541,7 +20561,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   function getScenario(id) {
     return SCENARIOS.find((s) => s.id === id);
   }
-  var CHECK_KINDS = /* @__PURE__ */ new Set(["link", "config", "ping", "ping-fail", "tcp", "tcp-fail", "http", "dns", "dhcp", "alert"]);
+  var CHECK_KINDS = /* @__PURE__ */ new Set(["link", "config", "ping", "ping-fail", "tcp", "tcp-fail", "http", "dns", "dhcp", "dot1x", "alert"]);
   var str = (v) => typeof v === "string" && v.length > 0;
   var optStr = (v) => v === void 0 || str(v);
   var optInt = (v, lo, hi) => v === void 0 || Number.isInteger(v) && v >= lo && v <= hi;
@@ -20651,6 +20671,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
         return str(k.from) && str(k.name) && optStr(k.ip);
       case "dhcp":
         return str(k.host);
+      case "dot1x":
+        return str(k.host) && str(k.switch);
       case "alert":
         return str(k.from) && str(k.to) && str(k.contains) && optInt(k.port, 1, 65535);
     }
@@ -20790,6 +20812,14 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
         checkWhy = [`No DHCP server answered ${host.name}'s Discover: nothing on its segment is handing out addresses (a server needs a dhcp-range in dnsmasq.conf and a running dnsmasq; a router needs an address on that interface).`];
       }
       return leased;
+    }
+    if (check.kind === "dot1x") {
+      const host = resolve(check.host);
+      const sw = resolve(check.switch);
+      if (!host) return because(missing(check.host));
+      if (!sw) return because(missing(check.switch));
+      const session = dot1xSession(sw, host);
+      return session.authenticated || because(session.reason);
     }
     if (check.kind === "alert") {
       const from = resolve(check.from);

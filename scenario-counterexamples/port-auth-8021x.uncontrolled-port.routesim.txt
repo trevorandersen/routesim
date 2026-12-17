@@ -1,0 +1,12 @@
+# 802.1X port authentication  ·  scenario id: port-auth-8021x
+# Counterexample: move the cable to a port with no access control
+#
+# Ethernet4 was never put under 802.1X control, so PC-1 reaches PC-2 from it
+# without logging in.
+#
+# must fail: PC-1 has authenticated on SW-1's 802.1X port
+
+scenario load port-auth-8021x
+unlink PC-1 SW-1
+link PC-1 SW-1 auto 4
+scenario check

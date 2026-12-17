@@ -34,6 +34,7 @@ routesim/
 ├── rs-web.html         # Build output — the single portable file
 ├── docs/               # Architecture, build, testing, scripting, scenario docs
 ├── scenario-solutions/ # Runnable console scripts that solve each built-in scenario
+├── scenario-counterexamples/ # Shortcuts that must NOT complete an exercise (tested)
 ├── tests/              # Bun test suites + benchmark harness
 └── src/
     ├── app.ts          # Entry point — wires callbacks, initialises the app

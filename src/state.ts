@@ -696,17 +696,39 @@ export function pushUndo(edit = true): void {
   const before = edits;
   if (edit) edits++;
   if (state.isApplyingCompositeChange) return;
-  pushUndoSnapshot(networkSnapshot());
-  if (editPoint) editPoint.edits = before;
+  const snapshot = networkSnapshot();
+  const cost = pushUndoSnapshot(snapshot);
+  if (cost) cost.edits = before;
+  // No point was taken (the top of the stack already is this network — a run
+  // in flight's, usually): remember what the counter was, in case the edit
+  // comes to nothing (retractEmptyUndo).
+  else if (unpushed?.mark !== undoPoints) unpushed = { mark: undoPoints, edits: before, snapshot, selection: currentSelection() };
 }
 
-// An undo point an EDIT takes (the engine takes a run's with pushRunUndo).
-export function pushUndoSnapshot(snapshot: string): void {
-  runPoint = null;   // from here the top of the stack is an edit's, even when it shares the run's snapshot
-  const cost = pushSnapshot(snapshot);
+// An undo point an EDIT takes (the engine takes a run's with pushRunUndo):
+// `snapshot` is the network before the edit. Returns what taking it cost, or
+// null when no entry was made — the top of the stack already holds it.
+//
+// While a run is in flight the top of the stack is usually the RUN's point,
+// and an edit SHARES it rather than taking it away: the edit may come to
+// nothing (the address the host already has), and the run must then still be
+// able to give its point back when it ends. It used to lose it here — a
+// repeated `ip`, a repeated `move` or a script of comments typed while a ping
+// was paused left a dead Undo and no Redo (consolidation review 3). If the edit
+// is real, the shared point is the edit's from then on, and the run takes a new
+// one after it (splitRunUndo).
+export function pushUndoSnapshot(snapshot: string): UndoPoint | null {
+  let cost: UndoPoint | null = null;
+  const earlier = runInFlight && runEditedFrom ? !sameBarSelection(runEditedFrom.snapshot, snapshot) : false;
+  if (earlier) runPoint = null;   // an earlier edit under this run was real and has the run's point: this one takes its own
+  if (runInFlight && !runEditedFrom) runEditedFrom = { snapshot, selection: currentSelection() };
+  if (!(runPoint && topUndo() === runPoint.snapshot)) cost = pushSnapshot(snapshot);
   if (cost) { editPoint = cost; undoPoints++; }
   syncUndoButton();
+  return cost;
 }
+
+const currentSelection = (): Selection => ({ selectedId: state.selectedId, configuringId: state.configuringId });
 
 // What taking a point cost, so withdrawing it can put everything back: the redo
 // stack, and the oldest entry if the stack was full.
@@ -751,12 +773,31 @@ let undoPoints = 0;                        // points taken by edits, ever — wh
 let editPoint: UndoPoint | null = null;    // the last one, while it may still be withdrawn
 let runPoint: UndoPoint | null = null;     // the run in flight's, until it is over
 let runInsideComposite = false;            // a run began under a composite change, which holds the only point
+let runInFlight = false;                   // between pushRunUndo and the run's end, whether or not it took a point of its own
+// The network before the first edit made under the run in flight — until the
+// run's next step, where it is asked whether that edit changed anything.
+let runEditedFrom: { snapshot: string; selection: Selection } | null = null;
+// An edit that took no point because the top of the stack already held the
+// network: what the edit counter was before it.
+let unpushed: { mark: number; edits: number; snapshot: string; selection: Selection } | null = null;
+let lastWithdrawn: UndoPoint | null = null; // how undo() sees that the run it cancelled gave its own point back
 
 export function undoMark(): number {
   return undoPoints;
 }
 
+// True when the operation came to nothing and has left no point behind.
 export function retractEmptyUndo(mark: number): boolean {
+  // It took no point (it shared the one on top) — and if it changed nothing
+  // either, it was not an edit: `why` must not say the network was edited.
+  if (unpushed && undoPoints === mark) {
+    const { mark: at, edits: before, snapshot, selection } = unpushed;
+    unpushed = null;
+    if (at !== mark || !sameNetwork(snapshot, networkSnapshot(selection))) return false;
+    edits = before;
+    if (runEditedFrom?.snapshot === snapshot) runEditedFrom = null;   // seen to end, and it changed nothing: the run's point is the run's alone
+    return true;
+  }
   if (undoPoints !== mark + 1 || !editPoint) return false;   // it took several points, none, or a run has it now
   // A composite change (an imported script) that started a run which is still
   // going is not over: the one point covers both, so the run settles it.
@@ -769,6 +810,8 @@ export function retractEmptyUndo(mark: number): boolean {
 }
 
 export function pushRunUndo(): void {
+  runInFlight = true;
+  runEditedFrom = null;
   if (state.isApplyingCompositeChange) { runInsideComposite = true; return; }
   // If the network is already the top of the stack (the command that starts
   // this run took a point and has changed nothing), the run takes that one over.
@@ -778,12 +821,44 @@ export function pushRunUndo(): void {
   syncUndoButton();
 }
 
+// An edit was made while the run was in flight; the run is about to do more
+// (the engine asks before each step of an animated run). If the edit changed
+// nothing, nothing is different: the run still has its point. If it was REAL,
+// the point the run shared with it is the edit's now, and what the run changes
+// from here is a step of its own, taken after the edit — so one Undo takes back
+// what the run did since, and the next takes back the edit. They used to come
+// back together: a server moved while a DHCP request was in flight lost its
+// move and the client's lease to a single Undo (consolidation review 3).
+export function splitRunUndo(): void {
+  const from = runEditedFrom;
+  if (!from) return;
+  runEditedFrom = null;
+  if (!runInFlight || sameNetwork(from.snapshot, networkSnapshot(from.selection))) return;
+  runPoint = pushSnapshot(networkSnapshot());
+  editPoint = null;   // the top is the run's: no command may withdraw it
+  syncUndoButton();
+}
+
 // The run (or the whole boot chain) is over: did it change anything?
 export function settleRunUndo(): void {
+  const edit = runEditedFrom;
+  splitRunUndo();   // an edit made after its last step
   const point = runPoint;
   runPoint = null;
-  runInsideComposite = false;
-  if (point) withdraw(point);
+  runInsideComposite = runInFlight = false;
+  if (!point) return;
+  // An edit that shares the point and has not been seen to end may be what is
+  // stopping the run — loading a topology takes its undo point, stops the run,
+  // and only then replaces the network. The point is that edit's to keep, or to
+  // withdraw when its command returns.
+  if (edit && topUndo() === point.snapshot && sameNetwork(edit.snapshot, networkSnapshot(edit.selection))) {
+    point.edits = unpushed?.edits;
+    unpushed = null;
+    editPoint = point;
+    undoPoints++;
+    return;
+  }
+  withdraw(point);
 }
 
 // Take `point` back if it is still the top of the stack and the network is
@@ -795,6 +870,7 @@ function withdraw(point: UndoPoint): boolean {
   state.undoStack.pop();
   if (point.dropped !== undefined) state.undoStack.unshift(point.dropped);
   state.redoStack = point.redo;
+  lastWithdrawn = point;
   syncUndoButton();
   return true;
 }
@@ -802,7 +878,16 @@ function withdraw(point: UndoPoint): boolean {
 // Undo and redo move the stacks themselves: nothing may be withdrawn after them.
 function releaseUndoPoints(): void {
   editPoint = runPoint = null;
-  runInsideComposite = false;
+  runInsideComposite = runInFlight = false;
+  runEditedFrom = unpushed = null;
+}
+
+// Two snapshots of the same network, whatever is selected in each (a snapshot
+// carries the selection, and a learner clicks about while a run animates).
+function sameBarSelection(a: string, b: string): boolean {
+  if (a === b) return true;
+  const bare = (text: string): string => JSON.stringify({ ...JSON.parse(text), selectedId: null, configuringId: null });
+  return sameNetwork(bare(a), bare(b));
 }
 
 // Two snapshots of the same network. Usually the same string; but a snapshot
@@ -915,10 +1000,24 @@ export function undoBlockReason(): string | null {
 }
 
 // Returns false when there was nothing to undo (or it is refused right now).
+//
+// Whether there is anything to undo or redo is asked FIRST: a refused Undo or
+// Redo changes nothing, so it must not stop a run either. `redo` with nothing
+// to redo used to cancel a paused run and strand its undo point (consolidation
+// review 3).
 export function undo(): boolean {
   if (undoBlockReason()) return false;
-  releaseUndoPoints();   // BEFORE the run is cancelled: this Undo is for the run's own point
+  if (!state.undoStack.length) return false;
+  // A run in flight is what this Undo takes back. Stopping it settles its
+  // point: if it had changed nothing, the point is withdrawn — and that was the
+  // Undo (the history is as it was before the run, redo branch included).
+  // An edit made under it is another matter: that is what Undo takes back.
+  const runs = runInFlight ? runPoint : null;
+  lastWithdrawn = null;
   cancelActiveRun();
+  const runGaveItsPointBack = runs !== null && lastWithdrawn === runs;
+  releaseUndoPoints();
+  if (runGaveItsPointBack) return true;
   const snapshot = state.undoStack.pop();
   if (!snapshot) return false;
   state.redoStack.push(networkSnapshot()); // so redo can return here
@@ -930,6 +1029,7 @@ export function undo(): boolean {
 
 export function redo(): boolean {
   if (undoBlockReason()) return false;
+  if (!state.redoStack.length) return false;   // nothing to redo: a run in flight carries on
   releaseUndoPoints();
   cancelActiveRun();
   const snapshot = state.redoStack.pop();

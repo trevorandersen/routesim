@@ -1,5 +1,5 @@
 import type { EthernetFrame, Ipv4Payload, Dot1xPayload, SimLogEntry, ActiveTransit, Device, DeviceType, Link, SimMode, ArpEntry } from "./types";
-import { state, editCount, pushRunUndo, settleRunUndo, sync, sessionFor, appendSessionLine, showDock } from "./state";
+import { state, editCount, pushRunUndo, settleRunUndo, splitRunUndo, sync, sessionFor, appendSessionLine, showDock } from "./state";
 import { dom } from "./dom";
 import { getDevice, linkName, linkById, linksFor, linkDataBlockReason, macsecState, macsOwnedBy, liveMacsOf, isPhysicalLink } from "./devices";
 import { isValidIpv4, normaliseMacAddress } from "./utils";
@@ -955,6 +955,9 @@ function processNextStep(): void {
 
 function runNextStep(): void {
   const sim = state.simulation;
+  // An edit made since the last step is a step of history of its own: what the
+  // run changes from here is undone separately (splitRunUndo, state.ts).
+  if (!sim.headless) splitRunUndo();
   if (sim.events.length === 0) {
     // No more events — simulation complete
     finishSimulation();

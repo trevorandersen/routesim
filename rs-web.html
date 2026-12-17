@@ -4897,18 +4897,25 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const before = edits;
     if (edit) edits++;
     if (state.isApplyingCompositeChange) return;
-    pushUndoSnapshot(networkSnapshot());
-    if (editPoint) editPoint.edits = before;
+    const snapshot = networkSnapshot();
+    const cost = pushUndoSnapshot(snapshot);
+    if (cost) cost.edits = before;
+    else if (unpushed?.mark !== undoPoints) unpushed = { mark: undoPoints, edits: before, snapshot, selection: currentSelection() };
   }
   function pushUndoSnapshot(snapshot) {
-    runPoint = null;
-    const cost = pushSnapshot(snapshot);
+    let cost = null;
+    const earlier = runInFlight && runEditedFrom ? !sameBarSelection(runEditedFrom.snapshot, snapshot) : false;
+    if (earlier) runPoint = null;
+    if (runInFlight && !runEditedFrom) runEditedFrom = { snapshot, selection: currentSelection() };
+    if (!(runPoint && topUndo() === runPoint.snapshot)) cost = pushSnapshot(snapshot);
     if (cost) {
       editPoint = cost;
       undoPoints++;
     }
     syncUndoButton();
+    return cost;
   }
+  var currentSelection = () => ({ selectedId: state.selectedId, configuringId: state.configuringId });
   function pushSnapshot(snapshot) {
     if (topUndo() === snapshot) return null;
     state.undoStack.push(snapshot);
@@ -4922,10 +4929,22 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   var editPoint = null;
   var runPoint = null;
   var runInsideComposite = false;
+  var runInFlight = false;
+  var runEditedFrom = null;
+  var unpushed = null;
+  var lastWithdrawn = null;
   function undoMark() {
     return undoPoints;
   }
   function retractEmptyUndo(mark) {
+    if (unpushed && undoPoints === mark) {
+      const { mark: at, edits: before, snapshot, selection } = unpushed;
+      unpushed = null;
+      if (at !== mark || !sameNetwork(snapshot, networkSnapshot(selection))) return false;
+      edits = before;
+      if (runEditedFrom?.snapshot === snapshot) runEditedFrom = null;
+      return true;
+    }
     if (undoPoints !== mark + 1 || !editPoint) return false;
     if (runInsideComposite) {
       runPoint = editPoint;
@@ -4940,6 +4959,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     return true;
   }
   function pushRunUndo() {
+    runInFlight = true;
+    runEditedFrom = null;
     if (state.isApplyingCompositeChange) {
       runInsideComposite = true;
       return;
@@ -4949,11 +4970,30 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     editPoint = null;
     syncUndoButton();
   }
+  function splitRunUndo() {
+    const from = runEditedFrom;
+    if (!from) return;
+    runEditedFrom = null;
+    if (!runInFlight || sameNetwork(from.snapshot, networkSnapshot(from.selection))) return;
+    runPoint = pushSnapshot(networkSnapshot());
+    editPoint = null;
+    syncUndoButton();
+  }
   function settleRunUndo() {
+    const edit = runEditedFrom;
+    splitRunUndo();
     const point = runPoint;
     runPoint = null;
-    runInsideComposite = false;
-    if (point) withdraw(point);
+    runInsideComposite = runInFlight = false;
+    if (!point) return;
+    if (edit && topUndo() === point.snapshot && sameNetwork(edit.snapshot, networkSnapshot(edit.selection))) {
+      point.edits = unpushed?.edits;
+      unpushed = null;
+      editPoint = point;
+      undoPoints++;
+      return;
+    }
+    withdraw(point);
   }
   function withdraw(point) {
     if (topUndo() !== point.snapshot) return false;
@@ -4961,12 +5001,19 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     state.undoStack.pop();
     if (point.dropped !== void 0) state.undoStack.unshift(point.dropped);
     state.redoStack = point.redo;
+    lastWithdrawn = point;
     syncUndoButton();
     return true;
   }
   function releaseUndoPoints() {
     editPoint = runPoint = null;
-    runInsideComposite = false;
+    runInsideComposite = runInFlight = false;
+    runEditedFrom = unpushed = null;
+  }
+  function sameBarSelection(a, b) {
+    if (a === b) return true;
+    const bare = (text) => JSON.stringify({ ...JSON.parse(text), selectedId: null, configuringId: null });
+    return sameNetwork(bare(a), bare(b));
   }
   function sameNetwork(a, b) {
     if (a === b) return true;
@@ -5029,8 +5076,13 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   }
   function undo() {
     if (undoBlockReason()) return false;
-    releaseUndoPoints();
+    if (!state.undoStack.length) return false;
+    const runs = runInFlight ? runPoint : null;
+    lastWithdrawn = null;
     cancelActiveRun();
+    const runGaveItsPointBack = runs !== null && lastWithdrawn === runs;
+    releaseUndoPoints();
+    if (runGaveItsPointBack) return true;
     const snapshot = state.undoStack.pop();
     if (!snapshot) return false;
     state.redoStack.push(networkSnapshot());
@@ -5041,6 +5093,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   }
   function redo() {
     if (undoBlockReason()) return false;
+    if (!state.redoStack.length) return false;
     releaseUndoPoints();
     cancelActiveRun();
     const snapshot = state.redoStack.pop();
@@ -12810,6 +12863,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   }
   function runNextStep() {
     const sim = state.simulation;
+    if (!sim.headless) splitRunUndo();
     if (sim.events.length === 0) {
       finishSimulation();
       return;

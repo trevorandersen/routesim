@@ -9,7 +9,7 @@ import type { EthernetFrame, SimLogEntry, RouterInterface, Device, Link, DeviceC
 import { state } from "../state";
 import { getDevice, routerInterfacesWithNames } from "../devices";
 import { normaliseArpTable } from "../normalise";
-import { sameSubnet, prefixOf, isValidIpv4, isValidMac, normaliseMacAddress } from "../utils";
+import { sameSubnet, prefixOf, hostRoute, NO_GATEWAY, isValidIpv4, isValidMac, normaliseMacAddress } from "../utils";
 import { createArpRequest, frameLabel } from "../frame";
 
 export interface OutgoingFrame {
@@ -38,7 +38,7 @@ export function ownsIp(device: Device, ip: string): boolean {
 }
 
 // The L2 next hop for a host's REPLY — the same decision an originated frame
-// makes (buildFollowOnFrames): an on-link peer directly, otherwise the
+// makes (hostRoute, utils.ts): an on-link peer directly, otherwise the
 // CONFIGURED default gateway, resolved through ARP like any other next hop.
 // Replies used to reflect to the ingress frame's source MAC, so a host with a
 // WRONG gateway still answered across subnets — hiding exactly the
@@ -47,13 +47,14 @@ export function ownsIp(device: Device, ip: string): boolean {
 type ReplyPath = { dstMac: string } | { arpFor: string } | { drop: string };
 
 export function hostReplyPath(config: DeviceConfig, dstIp: string, ingressMac: string): ReplyPath {
-  const srcIp = config.ipv4Address;
-  if (sameSubnet(srcIp, dstIp, prefixOf(config))) return { dstMac: ingressMac };   // on-link: the peer that spoke to us
-  const gw = config.gatewayIpv4Address;
-  if (!gw || !isValidIpv4(gw)) return { drop: `Cannot reply to ${dstIp} — no route (no default gateway)` };
-  if (!sameSubnet(srcIp, gw, prefixOf(config))) return { drop: `Cannot reply to ${dstIp} — gateway ${gw} is not on this host's subnet` };
-  const entry = (config.arpTable || []).find((e) => e.ipv4Address === gw);
-  return entry ? { dstMac: entry.macAddress } : { arpFor: gw };
+  const route = hostRoute(config, dstIp);   // the rule an originated frame follows
+  if (route.via === "unreachable") {
+    return { drop: route.reason === NO_GATEWAY ? `Cannot reply to ${dstIp} — no route (${NO_GATEWAY})`
+      : `Cannot reply to ${dstIp} — gateway ${config.gatewayIpv4Address} is not on this host's subnet` };
+  }
+  if (route.via !== "gateway") return { dstMac: ingressMac };   // on-link: the peer that spoke to us
+  const entry = (config.arpTable || []).find((e) => e.ipv4Address === route.nextHop);
+  return entry ? { dstMac: entry.macAddress } : { arpFor: route.nextHop };
 }
 
 // Emit a reply along `path`: send it, or buffer it behind an ARP Request for

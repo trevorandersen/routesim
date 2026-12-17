@@ -3121,6 +3121,17 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   function prefixOf(holder) {
     return clampPrefixLength(holder?.prefixLength);
   }
+  var NO_GATEWAY = "no default gateway";
+  var GATEWAY_OFF_SUBNET = "gateway not on source subnet";
+  function hostRoute(config, dstIp) {
+    const srcIp = config.ipv4Address;
+    if (dstIp === srcIp) return { via: "local" };
+    if (sameSubnet(srcIp, dstIp, prefixOf(config))) return { via: "direct", nextHop: dstIp };
+    const gateway = config.gatewayIpv4Address;
+    if (!gateway || !isValidIpv4(gateway)) return { via: "unreachable", reason: NO_GATEWAY };
+    if (!sameSubnet(srcIp, gateway, prefixOf(config))) return { via: "unreachable", reason: GATEWAY_OFF_SUBNET };
+    return { via: "gateway", nextHop: gateway };
+  }
   function maskOfPrefix(prefixLength) {
     return prefixLength <= 0 ? 0 : ~0 << 32 - prefixLength >>> 0;
   }
@@ -7554,39 +7565,14 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const pendingArp = {};
     const firstHop = findFirstHop(source);
     if ("blocked" in firstHop) return `ping: connect: Network is unreachable (${firstHop.blocked})`;
-    if (sameSubnet(srcIp, dstIp, prefixOf(source.config))) {
-      const arpEntry = (source.config.arpTable || []).find((e) => e.ipv4Address === dstIp);
-      let initialFrame2;
-      if (arpEntry) {
-        initialFrame2 = createIcmpEchoRequest(srcMac, arpEntry.macAddress, srcIp, dstIp, ttl, vlanTag);
-      } else {
-        initialFrame2 = createArpRequest(srcMac, srcIp, dstIp, vlanTag);
-        const deferredIcmp = createIcmpEchoRequest(srcMac, "00:00:00:00:00:00", srcIp, dstIp, ttl, vlanTag);
-        pendingArp[`${source.id}:${dstIp}`] = [deferredIcmp];
-      }
-      return {
-        events: [{
-          type: "frame_arrive",
-          frame: initialFrame2,
-          deviceId: firstHop.peerId,
-          fromDeviceId: source.id,
-          linkId: firstHop.linkId
-        }],
-        pendingArp
-      };
-    }
-    if (!source.config?.gatewayIpv4Address) return `ping: connect: Network is unreachable (no default gateway)`;
-    const gwIp = source.config.gatewayIpv4Address;
-    if (!sameSubnet(gwIp, srcIp, prefixOf(source.config))) return `ping: connect: Network is unreachable (gateway not on source subnet)`;
-    const gwArpEntry = (source.config.arpTable || []).find((e) => e.ipv4Address === gwIp);
-    let initialFrame;
-    if (gwArpEntry) {
-      initialFrame = createIcmpEchoRequest(srcMac, gwArpEntry.macAddress, srcIp, dstIp, ttl, vlanTag);
-    } else {
-      initialFrame = createArpRequest(srcMac, srcIp, gwIp, vlanTag);
-      const deferredIcmp = createIcmpEchoRequest(srcMac, "00:00:00:00:00:00", srcIp, dstIp, ttl, vlanTag);
-      pendingArp[`${source.id}:${gwIp}`] = [deferredIcmp];
-    }
+    const route = hostRoute(source.config, dstIp);
+    if (route.via === "unreachable") return `ping: connect: Network is unreachable (${route.reason})`;
+    const initialFrame = openingFrame(
+      source,
+      route.via === "local" ? dstIp : route.nextHop,
+      pendingArp,
+      (dstMac) => createIcmpEchoRequest(srcMac, dstMac, srcIp, dstIp, ttl, vlanTag)
+    );
     return {
       events: [{
         type: "frame_arrive",
@@ -7597,6 +7583,12 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       }],
       pendingArp
     };
+  }
+  function openingFrame(source, nextHop, pendingArp, make) {
+    const cached = (source.config.arpTable || []).find((e) => e.ipv4Address === nextHop);
+    if (cached) return make(cached.macAddress);
+    pendingArp[`${source.id}:${nextHop}`] = [make("00:00:00:00:00:00")];
+    return createArpRequest(source.config.macAddress || "", source.config.ipv4Address || "", nextHop, null);
   }
   function buildConnectEvents(source, targetText, port) {
     const off = originRefusal(source);
@@ -7618,27 +7610,9 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const firstHop = findFirstHop(source);
     if ("blocked" in firstHop) return `nc: Network is unreachable (${firstHop.blocked})`;
     const syn = (dstMac) => createTcpSegment(srcMac, dstMac, srcIp, dstIp, srcPort, port, "syn");
-    let initialFrame;
-    if (sameSubnet(srcIp, dstIp, prefixOf(source.config))) {
-      const arpEntry = (source.config.arpTable || []).find((e) => e.ipv4Address === dstIp);
-      if (arpEntry) {
-        initialFrame = syn(arpEntry.macAddress);
-      } else {
-        initialFrame = createArpRequest(srcMac, srcIp, dstIp, null);
-        pendingArp[`${source.id}:${dstIp}`] = [syn("00:00:00:00:00:00")];
-      }
-    } else {
-      if (!source.config?.gatewayIpv4Address) return `nc: connect: Network is unreachable (no default gateway)`;
-      const gwIp = source.config.gatewayIpv4Address;
-      if (!sameSubnet(gwIp, srcIp, prefixOf(source.config))) return `nc: connect: Network is unreachable (gateway not on source subnet)`;
-      const gwArpEntry = (source.config.arpTable || []).find((e) => e.ipv4Address === gwIp);
-      if (gwArpEntry) {
-        initialFrame = syn(gwArpEntry.macAddress);
-      } else {
-        initialFrame = createArpRequest(srcMac, srcIp, gwIp, null);
-        pendingArp[`${source.id}:${gwIp}`] = [syn("00:00:00:00:00:00")];
-      }
-    }
+    const route = hostRoute(source.config, dstIp);
+    if (route.via === "unreachable") return `nc: connect: Network is unreachable (${route.reason})`;
+    const initialFrame = openingFrame(source, route.via === "local" ? dstIp : route.nextHop, pendingArp, syn);
     return {
       events: [{
         type: "frame_arrive",
@@ -7688,23 +7662,16 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     if (dnsIp === srcIp) return { events: [], pendingArp: {}, loopback: srcIp, dns: { name, then, port } };
     const firstHop = findFirstHop(source);
     if ("blocked" in firstHop) return `;; connection timed out; no servers could be reached (${firstHop.blocked})`;
-    let nextHopIp = dnsIp;
-    if (!sameSubnet(srcIp, dnsIp, prefixOf(source.config))) {
-      if (!source.config?.gatewayIpv4Address) return `;; no route to nameserver ${dnsIp} (no default gateway)`;
-      const gwIp = source.config.gatewayIpv4Address;
-      if (!sameSubnet(gwIp, srcIp, prefixOf(source.config))) return `;; no route to nameserver ${dnsIp} (gateway not on source subnet)`;
-      nextHopIp = gwIp;
-    }
+    const route = hostRoute(source.config, dnsIp);
+    if (route.via === "unreachable") return `;; no route to nameserver ${dnsIp} (${route.reason})`;
     const pendingArp = {};
-    const arpEntry = (source.config.arpTable || []).find((e) => e.ipv4Address === nextHopIp);
     const dnsId = simRandomInt(4096, 65536);
-    let initialFrame;
-    if (arpEntry) {
-      initialFrame = createDnsQuery(srcMac, arpEntry.macAddress, srcIp, dnsIp, name, dnsId);
-    } else {
-      initialFrame = createArpRequest(srcMac, srcIp, nextHopIp, null);
-      pendingArp[`${source.id}:${nextHopIp}`] = [createDnsQuery(srcMac, "00:00:00:00:00:00", srcIp, dnsIp, name, dnsId)];
-    }
+    const initialFrame = openingFrame(
+      source,
+      route.via === "local" ? dnsIp : route.nextHop,
+      pendingArp,
+      (dstMac) => createDnsQuery(srcMac, dstMac, srcIp, dnsIp, name, dnsId)
+    );
     return {
       events: [{
         type: "frame_arrive",
@@ -8994,14 +8961,12 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       ctx2.logStep(device, "sim-drop", `ip_forward: TTL expired forwarding to ${ipv4.dstIp} \u2014 dropped`);
       return;
     }
-    let nextHopIp = ipv4.dstIp;
-    if (!sameSubnet(config.ipv4Address, ipv4.dstIp, prefixOf(config))) {
-      if (!config.gatewayIpv4Address) {
-        ctx2.logStep(device, "sim-drop", `ip_forward: no route to ${ipv4.dstIp} (no default gateway) \u2014 dropped`);
-        return;
-      }
-      nextHopIp = config.gatewayIpv4Address;
+    const route = hostRoute(config, ipv4.dstIp);
+    if (route.via === "unreachable") {
+      ctx2.logStep(device, "sim-drop", `ip_forward: no route to ${ipv4.dstIp} (${route.reason}) \u2014 dropped`);
+      return;
     }
+    const nextHopIp = route.via === "local" ? ipv4.dstIp : route.nextHop;
     const forwarded = { ...frame, srcMac: config.macAddress || "", payload: { ...ipv4, ttl: ipv4.ttl - 1 } };
     const entry = (config.arpTable || []).find((e) => e.ipv4Address === nextHopIp);
     if (entry) {
@@ -9925,13 +9890,13 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     return cfg?.ipv4Address === ip || !!cfg?.interfaces?.some((iface) => iface.ipv4Address === ip);
   }
   function hostReplyPath(config, dstIp, ingressMac) {
-    const srcIp = config.ipv4Address;
-    if (sameSubnet(srcIp, dstIp, prefixOf(config))) return { dstMac: ingressMac };
-    const gw = config.gatewayIpv4Address;
-    if (!gw || !isValidIpv4(gw)) return { drop: `Cannot reply to ${dstIp} \u2014 no route (no default gateway)` };
-    if (!sameSubnet(srcIp, gw, prefixOf(config))) return { drop: `Cannot reply to ${dstIp} \u2014 gateway ${gw} is not on this host's subnet` };
-    const entry = (config.arpTable || []).find((e) => e.ipv4Address === gw);
-    return entry ? { dstMac: entry.macAddress } : { arpFor: gw };
+    const route = hostRoute(config, dstIp);
+    if (route.via === "unreachable") {
+      return { drop: route.reason === NO_GATEWAY ? `Cannot reply to ${dstIp} \u2014 no route (${NO_GATEWAY})` : `Cannot reply to ${dstIp} \u2014 gateway ${config.gatewayIpv4Address} is not on this host's subnet` };
+    }
+    if (route.via !== "gateway") return { dstMac: ingressMac };
+    const entry = (config.arpTable || []).find((e) => e.ipv4Address === route.nextHop);
+    return entry ? { dstMac: entry.macAddress } : { arpFor: route.nextHop };
   }
   function emitHostReply(device, config, path, make, fromDeviceId, outgoing, vlanTag) {
     if ("drop" in path) {
@@ -10680,7 +10645,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     if (address === config.ipv4Address) return answerOwnAddress(device, sim.resolveThen, sim.tcpTargetPort);
     const followOn = buildFollowOnFrames(device, config, address, sim.resolveThen, sim.tcpTargetPort, vlanTag);
     if (typeof followOn !== "string") return followOn;
-    logStep(device, "sim-drop", followOn);
+    sim.originBlocked = followOn;
+    logStep(device, "sim-drop", `${followOn} \u2014 ${sim.resolveThen === "ping" ? "the ping" : "the connection"} to ${address} is not sent`);
     return [];
   }
   function answerOwnAddress(device, flow, port) {
@@ -10732,11 +10698,9 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const sim = state.simulation;
     const srcIp = config.ipv4Address || "";
     const srcMac = config.macAddress || "";
-    let nextHopIp = dstIp;
-    if (!sameSubnet(srcIp, dstIp, prefixOf(config))) {
-      if (!config.gatewayIpv4Address) return `Cannot reach ${dstIp} \u2014 no default gateway`;
-      nextHopIp = config.gatewayIpv4Address;
-    }
+    const route = hostRoute(config, dstIp);
+    if (route.via === "unreachable") return `Network is unreachable (${route.reason})`;
+    const nextHopIp = route.via === "local" ? dstIp : route.nextHop;
     const srcPort = 3e4 + sim.stepIndex % 2e4;
     const make = (dstMac) => then === "ping" ? createIcmpEchoRequest(srcMac, dstMac, srcIp, dstIp, 64, vlanTag) : createTcpSegment(srcMac, dstMac, srcIp, dstIp, srcPort, port ?? 80, "syn", 64, vlanTag);
     const arpEntry = (config.arpTable || []).find((e) => e.ipv4Address === nextHopIp);

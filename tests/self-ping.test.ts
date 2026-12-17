@@ -268,7 +268,7 @@ describe("a server that is its own nameserver", () => {
   it("what follows the lookup takes the ordinary path: through the gateway, or refused for want of one", () => {
     network("server", ["cli A echo address=/far/10.9.0.5 >> /etc/dnsmasq.conf"]);
     expect(exec("run ping A far").ok).toBe(false);
-    expect(said()).toContain("Cannot reach 10.9.0.5 — no default gateway");
+    expect(said()).toContain("Network is unreachable (no default gateway) — the ping to 10.9.0.5 is not sent");
     expect(state.simulation.trace).toEqual([]);
     exec("gateway A 10.0.0.2");
     exec("run ping A far");

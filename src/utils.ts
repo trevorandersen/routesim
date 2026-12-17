@@ -74,6 +74,36 @@ export function prefixOf(holder: { prefixLength?: number } | null | undefined): 
   return clampPrefixLength(holder?.prefixLength);
 }
 
+// ── A host's next hop ────────────────────────────────────────────────────────
+// Where a single-NIC host sends a packet for `dstIp`: nowhere (its own
+// address), straight to the destination (on its subnet), to its default gateway
+// — or not at all, with the reason every caller prints in brackets. ONE rule for
+// everything a host originates or answers: the builders of a ping, a TCP
+// connect and a DNS query (simulation.ts), the flow that starts once a name has
+// resolved, a reply, and a relayed frame (handlers/). The flow after a DNS
+// answer used to decide this again and left out the last test, so a host whose
+// gateway was outside its subnet was refused `ping 10.1.0.1` and allowed
+// `ping target` for the same address — it ARPed for a gateway it could never
+// reach directly, and a router that happened to hear answered (consolidation
+// review 1). Pure: frames and wording stay with the callers.
+export const NO_GATEWAY = "no default gateway";
+export const GATEWAY_OFF_SUBNET = "gateway not on source subnet";
+export type HostRoute =
+  | { via: "local" }
+  | { via: "direct"; nextHop: string }
+  | { via: "gateway"; nextHop: string }
+  | { via: "unreachable"; reason: typeof NO_GATEWAY | typeof GATEWAY_OFF_SUBNET };
+
+export function hostRoute(config: { ipv4Address?: string; prefixLength?: number; gatewayIpv4Address?: string }, dstIp: string): HostRoute {
+  const srcIp = config.ipv4Address;
+  if (dstIp === srcIp) return { via: "local" };
+  if (sameSubnet(srcIp, dstIp, prefixOf(config))) return { via: "direct", nextHop: dstIp };
+  const gateway = config.gatewayIpv4Address;
+  if (!gateway || !isValidIpv4(gateway)) return { via: "unreachable", reason: NO_GATEWAY };
+  if (!sameSubnet(srcIp, gateway, prefixOf(config))) return { via: "unreachable", reason: GATEWAY_OFF_SUBNET };
+  return { via: "gateway", nextHop: gateway };
+}
+
 export function maskOfPrefix(prefixLength: number): number {
   return prefixLength <= 0 ? 0 : (~0 << (32 - prefixLength)) >>> 0;
 }

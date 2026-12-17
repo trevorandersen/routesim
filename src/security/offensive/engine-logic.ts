@@ -18,7 +18,7 @@ import type { Device, EthernetFrame, Ipv4Payload, ArpPayload, SimulationState } 
 import type { OutgoingFrame } from "../../handlers/shared";
 import { state } from "../../state";
 import { getDevice } from "../../devices";
-import { sameSubnet, prefixOf, normaliseMacAddress } from "../../utils";
+import { sameSubnet, prefixOf, hostRoute, normaliseMacAddress } from "../../utils";
 import { createArpRequest, frameLabel } from "../../frame";
 
 // The engine-private helpers the offensive logic needs, injected (the context
@@ -76,15 +76,14 @@ export function forwardIntercepted(device: Device, config: any, frame: EthernetF
     ctx.logStep(device, "sim-drop", `ip_forward: TTL expired forwarding to ${ipv4.dstIp} — dropped`);
     return;
   }
-  // Next hop: on our subnet → the destination itself; otherwise our gateway.
-  let nextHopIp = ipv4.dstIp;
-  if (!sameSubnet(config.ipv4Address, ipv4.dstIp, prefixOf(config))) {
-    if (!config.gatewayIpv4Address) {
-      ctx.logStep(device, "sim-drop", `ip_forward: no route to ${ipv4.dstIp} (no default gateway) — dropped`);
-      return;
-    }
-    nextHopIp = config.gatewayIpv4Address;
+  // Next hop: on our subnet → the destination itself; otherwise our gateway —
+  // the rule every host frame follows (hostRoute, utils.ts).
+  const route = hostRoute(config, ipv4.dstIp);
+  if (route.via === "unreachable") {
+    ctx.logStep(device, "sim-drop", `ip_forward: no route to ${ipv4.dstIp} (${route.reason}) — dropped`);
+    return;
   }
+  const nextHopIp = route.via === "local" ? ipv4.dstIp : route.nextHop;
   const forwarded: EthernetFrame = { ...frame, srcMac: config.macAddress || "", payload: { ...ipv4, ttl: ipv4.ttl - 1 } };
   const entry = (config.arpTable || []).find((e: any) => e.ipv4Address === nextHopIp);
   if (entry) {

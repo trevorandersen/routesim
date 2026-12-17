@@ -3,7 +3,7 @@ import { state } from "./state";
 import { getDevice, linkedPortsFor, linksFor, linkAuthorizedForData, linkDataBlockReason, linkName, linkPortName, dot1xLinkInfo, isPhysicalLink, switchPortCarries } from "./devices";
 import { runStpConvergence, isStpParticipant } from "./stp";
 import { normalisePortVlans, normalisePortModes, normaliseTrunkAllowedVlans, memoPortVlans } from "./normalise";
-import { isValidIpv4, sameSubnet, prefixOf, deriveMac, networkOf, prefixLengthOfCidr, ipv4ToInt, intToIpv4 } from "./utils";
+import { isValidIpv4, sameSubnet, prefixOf, hostRoute, deriveMac, networkOf, prefixLengthOfCidr, ipv4ToInt, intToIpv4 } from "./utils";
 import { createArpRequest, createArpReply, createIcmpEchoRequest, createDhcpDiscover, createTcpSegment, createDnsQuery, createDot11Frame, createDot1xFrame, createBpduFrame, BROADCAST_MAC } from "./frame";
 import { simRandomInt, seedSimRng } from "./prng";
 import { isHost, isDot1xSupplicant } from "./device-registry";
@@ -242,49 +242,15 @@ export function buildPingEvents(source: Device, targetText: string, options: { t
   const firstHop = findFirstHop(source);
   if ("blocked" in firstHop) return `ping: connect: Network is unreachable (${firstHop.blocked})`;
 
-  if (sameSubnet(srcIp, dstIp, prefixOf(source.config))) {
-    // Same subnet — check ARP cache
-    const arpEntry = (source.config.arpTable || []).find((e) => e.ipv4Address === dstIp);
-    let initialFrame;
-    if (arpEntry) {
-      initialFrame = createIcmpEchoRequest(srcMac, arpEntry.macAddress, srcIp, dstIp, ttl, vlanTag);
-    } else {
-      // ARP first, defer the ICMP
-      initialFrame = createArpRequest(srcMac, srcIp, dstIp, vlanTag);
-      const deferredIcmp = createIcmpEchoRequest(srcMac, "00:00:00:00:00:00", srcIp, dstIp, ttl, vlanTag);
-      pendingArp[`${source.id}:${dstIp}`] = [deferredIcmp];
-    }
-    return {
-      events: [{
-        type: "frame_arrive" as const,
-        frame: initialFrame,
-        deviceId: firstHop.peerId,
-        fromDeviceId: source.id,
-        linkId: firstHop.linkId
-      }],
-      pendingArp
-    };
-  }
-
-  // Cross-subnet — need gateway
-  if (!source.config?.gatewayIpv4Address) return `ping: connect: Network is unreachable (no default gateway)`;
-  const gwIp = source.config.gatewayIpv4Address;
-  if (!sameSubnet(gwIp, srcIp, prefixOf(source.config))) return `ping: connect: Network is unreachable (gateway not on source subnet)`;
-
-  // Always hand the packet to the default gateway via an ARP (unless the gateway
-  // MAC is already cached). Whether the destination is actually routable is then
-  // decided by the simulation — the router forwards it or drops it ("No route"),
-  // and a non-existent gateway/host makes the ARP or routed packet time out.
-  // We deliberately do NOT pre-check reachability here, so the ARP is always seen.
-  const gwArpEntry = (source.config.arpTable || []).find((e) => e.ipv4Address === gwIp);
-  let initialFrame;
-  if (gwArpEntry) {
-    initialFrame = createIcmpEchoRequest(srcMac, gwArpEntry.macAddress, srcIp, dstIp, ttl, vlanTag);
-  } else {
-    initialFrame = createArpRequest(srcMac, srcIp, gwIp, vlanTag);
-    const deferredIcmp = createIcmpEchoRequest(srcMac, "00:00:00:00:00:00", srcIp, dstIp, ttl, vlanTag);
-    pendingArp[`${source.id}:${gwIp}`] = [deferredIcmp];
-  }
+  // Direct, or by the default gateway — the one rule (hostRoute). Whether the
+  // destination is actually reachable is then decided by the simulation: the
+  // router forwards the packet or drops it ("No route"), and an address nobody
+  // has makes the ARP time out. We deliberately do NOT pre-check reachability
+  // here, so the ARP is always seen.
+  const route = hostRoute(source.config, dstIp);
+  if (route.via === "unreachable") return `ping: connect: Network is unreachable (${route.reason})`;
+  const initialFrame = openingFrame(source, route.via === "local" ? dstIp : route.nextHop, pendingArp,
+    dstMac => createIcmpEchoRequest(srcMac, dstMac, srcIp, dstIp, ttl, vlanTag));
 
   return {
     events: [{
@@ -296,6 +262,16 @@ export function buildPingEvents(source: Device, targetText: string, options: { t
     }],
     pendingArp
   };
+}
+
+// The frame that opens a flow toward `nextHop`: the real one when the host
+// already knows that address's MAC, otherwise an ARP Request with the real one
+// held back behind it (`pendingArp`, flushed when the reply arrives).
+function openingFrame(source: Device, nextHop: string, pendingArp: Record<string, EthernetFrame[]>, make: (dstMac: string) => EthernetFrame): EthernetFrame {
+  const cached = (source.config.arpTable || []).find((e) => e.ipv4Address === nextHop);
+  if (cached) return make(cached.macAddress);
+  pendingArp[`${source.id}:${nextHop}`] = [make("00:00:00:00:00:00")];
+  return createArpRequest(source.config.macAddress || "", source.config.ipv4Address || "", nextHop, null);
 }
 
 /**
@@ -328,27 +304,9 @@ export function buildConnectEvents(source: Device, targetText: string, port: num
 
   const syn = (dstMac: string) => createTcpSegment(srcMac, dstMac, srcIp, dstIp, srcPort, port, "syn");
 
-  let initialFrame: EthernetFrame;
-  if (sameSubnet(srcIp, dstIp, prefixOf(source.config))) {
-    const arpEntry = (source.config.arpTable || []).find((e) => e.ipv4Address === dstIp);
-    if (arpEntry) {
-      initialFrame = syn(arpEntry.macAddress);
-    } else {
-      initialFrame = createArpRequest(srcMac, srcIp, dstIp, null);
-      pendingArp[`${source.id}:${dstIp}`] = [syn("00:00:00:00:00:00")];
-    }
-  } else {
-    if (!source.config?.gatewayIpv4Address) return `nc: connect: Network is unreachable (no default gateway)`;
-    const gwIp = source.config.gatewayIpv4Address;
-    if (!sameSubnet(gwIp, srcIp, prefixOf(source.config))) return `nc: connect: Network is unreachable (gateway not on source subnet)`;
-    const gwArpEntry = (source.config.arpTable || []).find((e) => e.ipv4Address === gwIp);
-    if (gwArpEntry) {
-      initialFrame = syn(gwArpEntry.macAddress);
-    } else {
-      initialFrame = createArpRequest(srcMac, srcIp, gwIp, null);
-      pendingArp[`${source.id}:${gwIp}`] = [syn("00:00:00:00:00:00")];
-    }
-  }
+  const route = hostRoute(source.config, dstIp);   // the same decision as ping
+  if (route.via === "unreachable") return `nc: connect: Network is unreachable (${route.reason})`;
+  const initialFrame = openingFrame(source, route.via === "local" ? dstIp : route.nextHop, pendingArp, syn);
 
   return {
     events: [{
@@ -421,25 +379,14 @@ export function buildResolveEvents(source: Device, name: string, then: "ping" | 
   if ("blocked" in firstHop) return `;; connection timed out; no servers could be reached (${firstHop.blocked})`;
 
   // Next hop toward the nameserver: on-subnet → the server itself, otherwise
-  // the default gateway (same decision a ping makes).
-  let nextHopIp = dnsIp;
-  if (!sameSubnet(srcIp, dnsIp, prefixOf(source.config))) {
-    if (!source.config?.gatewayIpv4Address) return `;; no route to nameserver ${dnsIp} (no default gateway)`;
-    const gwIp = source.config.gatewayIpv4Address;
-    if (!sameSubnet(gwIp, srcIp, prefixOf(source.config))) return `;; no route to nameserver ${dnsIp} (gateway not on source subnet)`;
-    nextHopIp = gwIp;
-  }
+  // the default gateway (the same decision a ping makes — hostRoute).
+  const route = hostRoute(source.config, dnsIp);
+  if (route.via === "unreachable") return `;; no route to nameserver ${dnsIp} (${route.reason})`;
 
   const pendingArp: Record<string, EthernetFrame[]> = {};
-  const arpEntry = (source.config.arpTable || []).find((e) => e.ipv4Address === nextHopIp);
   const dnsId = simRandomInt(0x1000, 0x10000);   // seeded xid — reproducible when the seed is pinned (also the PAT flow id)
-  let initialFrame: EthernetFrame;
-  if (arpEntry) {
-    initialFrame = createDnsQuery(srcMac, arpEntry.macAddress, srcIp, dnsIp, name, dnsId);
-  } else {
-    initialFrame = createArpRequest(srcMac, srcIp, nextHopIp, null);
-    pendingArp[`${source.id}:${nextHopIp}`] = [createDnsQuery(srcMac, "00:00:00:00:00:00", srcIp, dnsIp, name, dnsId)];
-  }
+  const initialFrame = openingFrame(source, route.via === "local" ? dnsIp : route.nextHop, pendingArp,
+    dstMac => createDnsQuery(srcMac, dstMac, srcIp, dnsIp, name, dnsId));
 
   return {
     events: [{

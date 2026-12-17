@@ -9,7 +9,7 @@ import type { EthernetFrame, ArpPayload, Ipv4Payload, DhcpPayload, TcpPayload, D
 import { state } from "../state";
 import { assignIpv4 } from "../devices";
 import { normaliseDhcpLeases } from "../normalise";
-import { sameSubnet, prefixOf, normaliseMacAddress } from "../utils";
+import { sameSubnet, prefixOf, hostRoute, normaliseMacAddress } from "../utils";
 import { createArpRequest, createArpReply, createIcmpEchoRequest, createIcmpEchoReply, createIcmpDestUnreachable, icmpOriginalOf, createDhcpOffer, createDhcpRequest, createDhcpAck, createTcpSegment, createHttpRequest, createHttpResponse, createDnsResponse, BROADCAST_MAC, frameLabel } from "../frame";
 import { hostnameToIp } from "../simulation";
 import { forwardIntercepted, recordArpPoison } from "../security/offensive/engine-logic";
@@ -286,7 +286,11 @@ function takeDnsAnswer(device: Device, config: DeviceConfig, name: string, addre
   if (address === config.ipv4Address) return answerOwnAddress(device, sim.resolveThen, sim.tcpTargetPort);
   const followOn = buildFollowOnFrames(device, config, address, sim.resolveThen, sim.tcpTargetPort, vlanTag);
   if (typeof followOn !== "string") return followOn;
-  logStep(device, "sim-drop", followOn);
+  // The name resolved, and the host has no way to send to the answer. The run
+  // has begun, so it cannot be refused: its diagnosis states it, in the words
+  // the same flow is refused with when the address is typed (originBlocked).
+  sim.originBlocked = followOn;
+  logStep(device, "sim-drop", `${followOn} — ${sim.resolveThen === "ping" ? "the ping" : "the connection"} to ${address} is not sent`);
   return [];
 }
 
@@ -350,20 +354,20 @@ export function answerOwnAddress(device: Device, flow: "ping" | "tcp" | "http" |
 }
 
 // After a DNS answer, the origin host starts the flow it resolved the name
-// for: an ICMP echo (ping) or a TCP SYN (nc). Same next-hop decision as the
-// setup builders — on-subnet direct, otherwise via the default gateway — with
-// the real frame buffered behind an ARP request when the MAC is unknown.
+// for: an ICMP echo (ping) or a TCP SYN (nc). The next hop is the decision the
+// setup builders make for a typed address — hostRoute, including its refusal of
+// a gateway outside the host's subnet (consolidation review 1) — with the real
+// frame buffered behind an ARP request when the MAC is unknown. A string is the
+// refusal, worded as the builders word it.
 function buildFollowOnFrames(device: Device, config: DeviceConfig, dstIp: string, then: "ping" | "tcp" | "http", port: number | null, vlanTag: number | null): EthernetFrame[] | string {
   const sim = state.simulation;
   // The origin host just received a DNS answer addressed to it, so both are set
   // (the `|| ""` is the same fallback the other host handlers use).
   const srcIp = config.ipv4Address || "";
   const srcMac = config.macAddress || "";
-  let nextHopIp = dstIp;
-  if (!sameSubnet(srcIp, dstIp, prefixOf(config))) {
-    if (!config.gatewayIpv4Address) return `Cannot reach ${dstIp} — no default gateway`;
-    nextHopIp = config.gatewayIpv4Address;
-  }
+  const route = hostRoute(config, dstIp);
+  if (route.via === "unreachable") return `Network is unreachable (${route.reason})`;
+  const nextHopIp = route.via === "local" ? dstIp : route.nextHop;   // "local" is answered before this is asked (takeDnsAnswer)
   const srcPort = 30000 + (sim.stepIndex % 20000); // deterministic ephemeral port
   // tcp and http both open with a SYN (HTTP sends its GET once established); ping is ICMP.
   const make = (dstMac: string) => then === "ping"

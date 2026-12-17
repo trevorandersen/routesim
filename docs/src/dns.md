@@ -82,6 +82,13 @@ match it as UDP (`iptables … -p udp -j DROP` blocks resolution).
 - When the origin has the response, `takeDnsAnswer` launches the resolved flow
   (`buildFollowOnFrames`); `sim.dnsName`/`dnsResolvedIp`/`resolveThen` track the state,
   and `SimResult.resolvedIp` reports it (mode `"dns"` succeeds iff resolved).
+- **The resolved flow is routed by the rule a typed address follows** (`hostRoute`,
+  utils.ts). A host with no default gateway, or one outside its own subnet, sends
+  nothing to an off-subnet answer — no ARP for the gateway — and the run's
+  diagnosis is the builders' refusal, `Network is unreachable (gateway not on
+  source subnet)`, with the same `Likely cause:` under it. It used to ARP for
+  the off-subnet gateway, so `ping target` could pass where `ping <its address>`
+  was refused (consolidation review 1).
 
 ## DHCP from the server
 

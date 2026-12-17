@@ -3177,11 +3177,11 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     return { net: (ip & mask) >>> 0, mask, prefix };
   }
   function parseCidr(cidr) {
-    const text = String(cidr || "");
-    const slash = text.indexOf("/");
-    const ip = parseIpv4(slash >= 0 ? text.slice(0, slash) : text);
+    const text2 = String(cidr || "");
+    const slash = text2.indexOf("/");
+    const ip = parseIpv4(slash >= 0 ? text2.slice(0, slash) : text2);
     if (ip === null) return null;
-    return cidrOf(ip, slash >= 0 ? clampPrefixLength(Number(text.slice(slash + 1))) : DEFAULT_PREFIX_LENGTH);
+    return cidrOf(ip, slash >= 0 ? clampPrefixLength(Number(text2.slice(slash + 1))) : DEFAULT_PREFIX_LENGTH);
   }
   var CIDR_CACHE_LIMIT = 4096;
   var cidrCache = /* @__PURE__ */ new Map();
@@ -3787,8 +3787,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       const cidr = parseCidr(String(network ?? "").trim());
       const areaId = Number(area);
       if (!cidr || !Number.isInteger(areaId) || areaId < 0 || areaId > 4294967295) continue;
-      const text = cidrText(cidr);
-      if (!networks.some((n) => n.network === text)) networks.push({ network: text, area: areaId });
+      const text2 = cidrText(cidr);
+      if (!networks.some((n) => n.network === text2)) networks.push({ network: text2, area: areaId });
     }
     const routerId = typeof raw.routerId === "string" && isValidIpv4(raw.routerId.trim()) ? raw.routerId.trim() : void 0;
     return {
@@ -5012,7 +5012,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   }
   function sameBarSelection(a, b) {
     if (a === b) return true;
-    const bare = (text) => JSON.stringify({ ...JSON.parse(text), selectedId: null, configuringId: null });
+    const bare = (text2) => JSON.stringify({ ...JSON.parse(text2), selectedId: null, configuringId: null });
     return sameNetwork(bare(a), bare(b));
   }
   function sameNetwork(a, b) {
@@ -7706,8 +7706,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       pendingArp
     };
   }
-  function parseHttpTarget(text, fallbackPath = "/") {
-    let s = String(text || "").trim().replace(/^https?:\/\//i, "");
+  function parseHttpTarget(text2, fallbackPath = "/") {
+    let s = String(text2 || "").trim().replace(/^https?:\/\//i, "");
     let path = fallbackPath || "/";
     const slash = s.indexOf("/");
     if (slash >= 0) {
@@ -8302,10 +8302,10 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   }
   function drawGroupBadge(device) {
     const count = device.id ? groupMembers(device).length : GROUP_DEFAULT_SIZE;
-    const text = `\xD7${count}`;
+    const text2 = `\xD7${count}`;
     ctx.save();
     ctx.font = "bold 11px system-ui, sans-serif";
-    const w = Math.max(22, ctx.measureText(text).width + 10);
+    const w = Math.max(22, ctx.measureText(text2).width + 10);
     const x = device.x + device.width / 2 - w / 2 - 4;
     const y = device.y - device.height / 2 + 13;
     ctx.fillStyle = cssColor("--pc-stroke");
@@ -8317,7 +8317,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     ctx.fillStyle = cssColor("--panel");
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(text, x, y + 0.5);
+    ctx.fillText(text2, x, y + 0.5);
     ctx.restore();
   }
   function drawDevice(device) {
@@ -8437,9 +8437,9 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     }
     ctx.restore();
   }
-  function clampText(text, maxWidth) {
-    if (ctx.measureText(text).width <= maxWidth) return text;
-    let next = text;
+  function clampText(text2, maxWidth) {
+    if (ctx.measureText(text2).width <= maxWidth) return text2;
+    let next = text2;
     while (next.length > 1 && ctx.measureText(`${next}...`).width > maxWidth) {
       next = next.slice(0, -1);
     }
@@ -8540,12 +8540,12 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       let lx = bx + padX;
       for (const tk of toks) {
         const echoed = tk.echoed && !tk.changed;
-        const text = (tk.changed ? "\u270E" : echoed ? "\u21A9" : "") + tk.t;
+        const text2 = (tk.changed ? "\u270E" : echoed ? "\u21A9" : "") + tk.t;
         ctx.globalAlpha = tk.changed ? pulse : 0.92;
         ctx.fillStyle = cssColor(tk.changed ? "--label-primary" : echoed ? "--label-ip" : "--muted");
         ctx.textAlign = "left";
-        ctx.fillText(text, lx, ly);
-        const w = ctx.measureText(text).width;
+        ctx.fillText(text2, lx, ly);
+        const w = ctx.measureText(text2).width;
         if (tk.changed) {
           ctx.strokeStyle = cssColor("--label-primary");
           ctx.lineWidth = 1;
@@ -8690,7 +8690,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     }
     return entries[entries.length - 1];
   }
-  var sentence = (text) => text.replace(/[.\s]+$/, "");
+  var sentence = (text2) => text2.replace(/[.\s]+$/, "");
   function explanationSummary(explanation) {
     const hops = explanation.hops;
     const last = hops[hops.length - 1];
@@ -8749,8 +8749,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   function explainFailedRun(result, limit = 4) {
     if (result.success) return [];
     const out = [];
-    const add = (text) => {
-      if (text && !out.some((have) => have === text || have.includes(text) || text.includes(have))) out.push(text);
+    const add = (text2) => {
+      if (text2 && !out.some((have) => have === text2 || have.includes(text2) || text2.includes(have))) out.push(text2);
     };
     for (const entry of result.log) if (entry.kind === "sim-drop") add(`${entry.deviceName}: ${entry.action}`);
     for (const line of result.diagnosis) add(line);
@@ -8793,9 +8793,9 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     });
   }
   function snortRuleIssue(line) {
-    const text = (line || "").trim();
-    if (!text || text.startsWith("#")) return null;
-    const m = text.match(HEADER_RE);
+    const text2 = (line || "").trim();
+    if (!text2 || text2.startsWith("#")) return null;
+    const m = text2.match(HEADER_RE);
     if (!m) return `not a valid Snort rule \u2014 expected "action proto src sport -> dst dport (options)"`;
     const [, action, proto, srcIp, srcPort, , dstIp, dstPort, optsRaw] = m;
     if (!SNORT_ACTIONS.includes(action.toLowerCase())) return `unknown action "${action}" (use alert, log, pass, drop or reject)`;
@@ -8814,14 +8814,14 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     return null;
   }
   function parseSnortRule(line) {
-    const text = (line || "").trim();
-    if (!text || text.startsWith("#")) return null;
-    if (snortRuleIssue(text)) return null;
-    const m = text.match(HEADER_RE);
+    const text2 = (line || "").trim();
+    if (!text2 || text2.startsWith("#")) return null;
+    if (snortRuleIssue(text2)) return null;
+    const m = text2.match(HEADER_RE);
     if (!m) return null;
     const [, action, proto, srcIp, srcPort, dir, dstIp, dstPort, optsRaw] = m;
     const rule = {
-      raw: text,
+      raw: text2,
       action: action.toLowerCase(),
       proto: proto.toLowerCase(),
       srcIp,
@@ -9847,29 +9847,29 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const targetOwner = ownerOf(targetIp);
     for (const entry of flow.log || []) {
       if (entry.kind !== "sim-drop") continue;
-      const text = entry.action;
+      const text2 = entry.action;
       let m;
-      if (m = text.match(/^No route to (\S+) on the internet/)) {
+      if (m = text2.match(/^No route to (\S+) on the internet/)) {
         return isPrivate(m[1]) ? `${m[1]} is a private address: the internet cannot route to it.` : `No router on the internet owns ${m[1]}.`;
       }
-      if (m = text.match(/^No route to (\S+)/)) {
+      if (m = text2.match(/^No route to (\S+)/)) {
         const network = targetOwner && !isHostOnLinkOnly(targetOwner) ? ` (${describeNetwork(m[1])})` : "";
         return `${entry.deviceName} has no route to ${m[1]}${network}.`;
       }
-      if (m = text.match(/^Firewall (DROP|REJECT) .*\(([A-Z]+)/)) {
+      if (m = text2.match(/^Firewall (DROP|REJECT) .*\(([A-Z]+)/)) {
         return `${entry.deviceName}'s ${m[2]} rules ${m[1] === "DROP" ? "drop" : "reject"} this flow.`;
       }
-      if (m = text.match(/^Cannot (?:reply to|answer) (\S+) — no route \(no default gateway\)/)) {
+      if (m = text2.match(/^Cannot (?:reply to|answer) (\S+) — no route \(no default gateway\)/)) {
         return isPrivate(m[1]) && !isPrivate(targetIp) ? `${entry.deviceName} was sent the private address ${m[1]} and has no route back to it \u2014 no router on the way is translating (NAT) that address.` : `${entry.deviceName} has no default gateway, so its reply to ${ownerOf(m[1])?.device.name ?? m[1]} cannot leave its subnet.`;
       }
-      if (/no service listens on this port of the router/.test(text)) {
+      if (/no service listens on this port of the router/.test(text2)) {
         return `${entry.deviceName} itself has nothing on that port, and no port-forward sends it on to an inside server.`;
       }
-      if (/no web service/.test(text)) return `${entry.deviceName}'s web service is off.`;
-      if (/ is powered off — /.test(text)) return `${entry.deviceName} is powered off.`;
-      if (/dnsmasq is not running/.test(text)) return `dnsmasq is stopped on ${entry.deviceName}.`;
-      if (/runs no DNS service/.test(text)) return `${flow.from.name}'s nameserver is ${entry.deviceName}, which runs no DNS service.`;
-      if (/TTL expired/.test(text) && entry.deviceName) {
+      if (/no web service/.test(text2)) return `${entry.deviceName}'s web service is off.`;
+      if (/ is powered off — /.test(text2)) return `${entry.deviceName} is powered off.`;
+      if (/dnsmasq is not running/.test(text2)) return `dnsmasq is stopped on ${entry.deviceName}.`;
+      if (/runs no DNS service/.test(text2)) return `${flow.from.name}'s nameserver is ${entry.deviceName}, which runs no DNS service.`;
+      if (/TTL expired/.test(text2) && entry.deviceName) {
         return `The packet circled until its TTL ran out at ${entry.deviceName} \u2014 two routers each send it back toward the other (a routing loop).`;
       }
     }
@@ -13217,7 +13217,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   function finishSimulation() {
     const sim = state.simulation;
     const originSession = sessionFor(sim.originDeviceId);
-    const out = (kind, text) => appendSessionLine(originSession ?? state.terminal, { kind, text });
+    const out = (kind, text2) => appendSessionLine(originSession ?? state.terminal, { kind, text: text2 });
     const originArpUnanswered = Object.keys(sim.pendingArp).some((k) => sim.pendingArp[k].length > 0 && k.startsWith(`${sim.originDeviceId}:`));
     const succeeded = runSucceeded(sim.mode);
     sim.diagnosis = runPostMortem(succeeded);
@@ -15618,12 +15618,12 @@ No RIP routes.`;
     }
     return false;
   }
-  function canonicalRouteNetwork(text) {
-    const parsed = parseIpv4Token(text);
+  function canonicalRouteNetwork(text2) {
+    const parsed = parseIpv4Token(text2);
     if (!parsed || parsed.prefixLength == null) return null;
     return networkOf(parsed.address, parsed.prefixLength);
   }
-  var BAD_ROUTE_NETWORK = (text) => `Invalid network: ${text || "(none)"}. Use CIDR notation (e.g. 10.0.0.0/24).`;
+  var BAD_ROUTE_NETWORK = (text2) => `Invalid network: ${text2 || "(none)"}. Use CIDR notation (e.g. 10.0.0.0/24).`;
   function addStaticRoute(router, networkText2, nextHopText) {
     if (router.type !== "router") return { ok: false, error: `${router.name} is not a router \u2014 only a router has static routes.`, warnings: [] };
     const networkToken = String(networkText2 ?? "").trim();
@@ -16257,8 +16257,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     if (!gw || !sameSubnet(gw, cfg.ipv4Address, prefixOf(cfg))) return null;
     return { nextHopIp: gw };
   }
-  function attackTargetIp(text) {
-    const t = String(text || "").trim();
+  function attackTargetIp(text2) {
+    const t = String(text2 || "").trim();
     if (isValidIpv4(t)) return t;
     const dev = findPingTarget(t);
     return dev?.config?.ipv4Address || null;
@@ -16348,10 +16348,10 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     if (!isValidIpv4(spoofIp)) return `arpspoof: no valid IP to impersonate (set a gateway, or "arp-spoof <ip>").`;
     const firstHop = findFirstHop(attacker);
     if ("blocked" in firstHop) return `arpspoof: network is unreachable (${firstHop.blocked})`;
-    const resolveTarget2 = (text) => {
-      const dev = findPingTarget(text);
-      const ip = dev?.config?.ipv4Address || (isValidIpv4(text) ? text : "");
-      if (!isValidIpv4(ip)) return `arpspoof: "${text}" is not a host or IP on this network`;
+    const resolveTarget2 = (text2) => {
+      const dev = findPingTarget(text2);
+      const ip = dev?.config?.ipv4Address || (isValidIpv4(text2) ? text2 : "");
+      if (!isValidIpv4(ip)) return `arpspoof: "${text2}" is not a host or IP on this network`;
       const cached = (cfg.arpTable || []).find((e) => e.ipv4Address === ip)?.macAddress;
       return { ip, mac: cached || macForIp(ip) || BROADCAST_MAC };
     };
@@ -16573,11 +16573,11 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
 
   // src/terminal/core.ts
   var injectedMode = false;
-  function terminalLineFor(session, kind, text) {
-    appendSessionLine(session, injectedMode ? { kind, text, injected: true } : { kind, text });
+  function terminalLineFor(session, kind, text2) {
+    appendSessionLine(session, injectedMode ? { kind, text: text2, injected: true } : { kind, text: text2 });
   }
-  function terminalLine(kind, text) {
-    terminalLineFor(state.terminal, kind, text);
+  function terminalLine(kind, text2) {
+    terminalLineFor(state.terminal, kind, text2);
   }
   function runDeviceCommand(device, command) {
     const run2 = CLI_DISPATCH[device.type];
@@ -16790,9 +16790,9 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     syncTerminal();
     if (!dom.terminalInput.disabled) dom.terminalInput.focus();
   }
-  function withErrorLine(text) {
+  function withErrorLine(text2) {
     const session = freshTerminalSession();
-    session.lines.push({ kind: "error", text });
+    session.lines.push({ kind: "error", text: text2 });
     return session;
   }
   function syncTerminal() {
@@ -18076,9 +18076,9 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     const portsInput = document.getElementById("listenPorts");
     if (portsInput) {
       portsInput.addEventListener("change", () => {
-        const text = portsInput.value.trim();
-        const parts = text.split(/[\s,]+/).filter(Boolean);
-        const ports = !parts.length || /^(none|any|off|clear)$/i.test(text) ? null : /^closed$/i.test(text) ? [] : parts.map(Number);
+        const text2 = portsInput.value.trim();
+        const parts = text2.split(/[\s,]+/).filter(Boolean);
+        const ports = !parts.length || /^(none|any|off|clear)$/i.test(text2) ? null : /^closed$/i.test(text2) ? [] : parts.map(Number);
         const result = setListeningPorts(selected, ports);
         portsInput.setCustomValidity(result.ok ? "" : "Enter comma-separated ports (1\u201365535), closed, or leave it empty for any port.");
         if (!result.ok) portsInput.reportValidity?.();
@@ -20461,13 +20461,13 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     { id: "troubleshooting", label: "Troubleshooting" }
   ];
   var UNTAGGED_LABEL = "Other";
-  var keyOf = (text) => text.trim().toLowerCase();
-  var known = (text) => {
-    const key = keyOf(text);
+  var keyOf = (text2) => text2.trim().toLowerCase();
+  var known = (text2) => {
+    const key = keyOf(text2);
     return SCENARIO_TAGS.find((t) => t.id === key || t.label.toLowerCase() === key);
   };
-  function canonicalTag(text) {
-    return known(text)?.id ?? text.trim();
+  function canonicalTag(text2) {
+    return known(text2)?.id ?? text2.trim();
   }
   function tagLabel(tag) {
     return known(tag)?.label ?? tag.trim();
@@ -20632,87 +20632,110 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   var str = (v) => typeof v === "string" && v.length > 0;
   var optStr = (v) => v === void 0 || str(v);
   var optInt = (v, lo, hi) => v === void 0 || Number.isInteger(v) && v >= lo && v <= hi;
-  var CONFIG_CHECK_FIELDS = {
-    ipv4Address: "text",
-    prefixLength: "number",
-    ipSource: "text",
-    gatewayIpv4Address: "text",
-    macAddress: "text",
-    dnsServerIp: "text",
-    openPorts: "numbers",
-    ipForward: "flag",
-    dnsmasqRunning: "flag",
-    dhcpRangeStart: "text",
-    dhcpRangeEnd: "text",
-    dhcpRouterIp: "text",
-    httpEnabled: "flag",
-    httpTitle: "text",
-    managed: "flag",
-    role: "text",
-    ruleLang: "text",
-    ssid: "text",
-    wifiPassword: "text"
+  var notSet = (v) => v === void 0 || v === null || v === "" || Array.isArray(v) && v.length === 0;
+  var showPlain = (v) => notSet(v) ? "not set" : JSON.stringify(v);
+  var needPlain = (v) => notSet(v) ? "it not set" : JSON.stringify(v);
+  var sameSet = (a, b) => {
+    const x = new Set(a), y = new Set(b);
+    return x.size === y.size && [...x].every((n) => y.has(n));
+  };
+  var isPortList = (v) => Array.isArray(v) && v.every((n) => Number.isInteger(n));
+  var listeningOf = (stored) => !Array.isArray(stored) ? "unrestricted" : stored.length ? stored : "closed";
+  var expectedListening = (equals) => Array.isArray(equals) ? equals.length ? equals : "closed" : equals;
+  var showListening = (policy) => policy === "unrestricted" ? "unrestricted (a connection to any port is accepted)" : policy === "closed" ? "closed (every connection is refused)" : `ports ${[...new Set(policy)].sort((a, b) => a - b).join(", ")} only`;
+  var CONFIG_KINDS = {
+    text: {
+      words: 'text, or null for "not set"',
+      fits: (v) => v === null || typeof v === "string",
+      matches: (stored, equals) => notSet(equals) ? notSet(stored) : stored === equals,
+      show: showPlain,
+      need: needPlain
+    },
+    number: {
+      words: 'a number, or null for "not set"',
+      fits: (v) => v === null || typeof v === "number" && Number.isFinite(v),
+      matches: (stored, equals) => notSet(equals) ? notSet(stored) : stored === equals,
+      show: showPlain,
+      need: needPlain
+    },
+    flag: {
+      words: "true or false",
+      fits: (v) => typeof v === "boolean",
+      matches: (stored, equals) => stored === equals,
+      show: showPlain,
+      need: needPlain
+    },
+    // The older way to state a host's ports, kept as it was for the exercises
+    // that use it: null and [] both mean "none", and so do a host with no list
+    // (unrestricted) and one with an empty list (closed) — it cannot tell the two
+    // apart, though they are opposite (consolidation review 2). `listening` can.
+    numbers: {
+      words: 'a list of whole numbers, or null for "none"',
+      fits: (v) => v === null || isPortList(v),
+      matches: (stored, equals) => notSet(equals) ? notSet(stored) : Array.isArray(stored) && sameSet(stored, equals),
+      show: showPlain,
+      need: needPlain
+    },
+    listening: {
+      words: '"unrestricted", "closed", or the list of ports it must listen on',
+      fits: (v) => v === "unrestricted" || v === "closed" || isPortList(v) && v.every((n) => n >= 1 && n <= 65535),
+      matches: (stored, equals) => {
+        const have = listeningOf(stored), want = expectedListening(equals);
+        return Array.isArray(have) && Array.isArray(want) ? sameSet(have, want) : have === want;
+      },
+      show: (v) => showListening(typeof v === "string" ? v : listeningOf(v)),
+      need: (v) => showListening(expectedListening(v))
+    }
   };
   var HOSTS = { has: (d) => isHost(d.type), who: "a computer, laptop or server" };
   var SERVERS = { has: (d) => d.type === "server", who: "a server" };
   var WIFI = { has: (d) => d.type === "laptop" || d.type === "access-point", who: "a laptop or an access point" };
-  var CONFIG_FIELD_HOLDERS = {
-    ipv4Address: HOSTS,
-    prefixLength: HOSTS,
-    ipSource: HOSTS,
-    gatewayIpv4Address: HOSTS,
-    dnsServerIp: HOSTS,
-    openPorts: HOSTS,
-    ipForward: HOSTS,
-    macAddress: { has: (d) => isHost(d.type) || d.type === "switch" && !!d.config?.managed, who: "a computer, laptop, server or managed switch" },
-    dnsmasqRunning: SERVERS,
-    dhcpRangeStart: SERVERS,
-    dhcpRangeEnd: SERVERS,
-    dhcpRouterIp: SERVERS,
-    httpEnabled: SERVERS,
-    httpTitle: SERVERS,
-    managed: { has: (d) => d.type === "switch", who: "a switch" },
-    role: { has: (d) => d.type === "router", who: "a router" },
-    ruleLang: { has: (d) => d.type === "router" || d.type === "firewall", who: "a router or firewall" },
-    ssid: WIFI,
-    wifiPassword: WIFI
+  var text = (holder) => ({ kind: "text", holder });
+  var flag = (holder, unset = false) => ({ kind: "flag", holder, unset });
+  var CONFIG_FIELDS = {
+    ipv4Address: text(HOSTS),
+    prefixLength: { kind: "number", holder: HOSTS },
+    ipSource: text(HOSTS),
+    gatewayIpv4Address: text(HOSTS),
+    macAddress: text({ has: (d) => isHost(d.type) || d.type === "switch" && !!d.config?.managed, who: "a computer, laptop, server or managed switch" }),
+    dnsServerIp: text(HOSTS),
+    openPorts: { kind: "numbers", holder: HOSTS },
+    listening: { kind: "listening", holder: HOSTS, reads: "openPorts", label: "listening policy" },
+    ipForward: flag(HOSTS),
+    dnsmasqRunning: flag(SERVERS, true),
+    dhcpRangeStart: text(SERVERS),
+    dhcpRangeEnd: text(SERVERS),
+    dhcpRouterIp: text(SERVERS),
+    httpEnabled: flag(SERVERS),
+    httpTitle: text(SERVERS),
+    managed: flag({ has: (d) => d.type === "switch", who: "a switch" }),
+    role: text({ has: (d) => d.type === "router", who: "a router" }),
+    ruleLang: text({ has: (d) => d.type === "router" || d.type === "firewall", who: "a router or firewall" }),
+    ssid: text(WIFI),
+    wifiPassword: text(WIFI)
   };
+  var CONFIG_CHECK_FIELDS = Object.fromEntries(Object.entries(CONFIG_FIELDS).map(([name, field]) => [name, field.kind]));
   function fieldMissing(device, field) {
-    const holder = CONFIG_FIELD_HOLDERS[field];
+    const holder = CONFIG_FIELDS[field].holder;
     if (holder.has(device)) return null;
     const kind = device.type === "switch" && !device.config?.managed ? "an unmanaged switch" : DEVICE_SPECS[device.type]?.label ?? device.type;
     return `${device.name} (${kind}) has no ${field} setting \u2014 that belongs to ${holder.who}, so this goal cannot be met on ${device.name}.`;
   }
-  var CONFIG_KIND_WORDS = {
-    text: 'text, or null for "not set"',
-    number: 'a number, or null for "not set"',
-    flag: "true or false",
-    numbers: 'a list of whole numbers, or null for "none"'
-  };
   var hasOwn = (o, key) => Object.prototype.hasOwnProperty.call(o, key);
   function configCheckIssue(k) {
     if (!str(k.device) || !str(k.field)) return "needs a device and a field";
     const field = k.field;
-    const kind = hasOwn(CONFIG_CHECK_FIELDS, field) ? CONFIG_CHECK_FIELDS[field] : null;
-    if (!kind) return `names the field "${field}", which a config check cannot read (it can read: ${Object.keys(CONFIG_CHECK_FIELDS).join(", ")})`;
-    if (!hasOwn(k, "equals")) return `has no "equals" \u2014 say what ${field} must be${kind === "flag" ? "" : ' (null for "not set")'}`;
-    const v = k.equals;
-    const fits = kind === "text" ? v === null || typeof v === "string" : kind === "number" ? v === null || typeof v === "number" && Number.isFinite(v) : kind === "flag" ? typeof v === "boolean" : v === null || Array.isArray(v) && v.every((n) => Number.isInteger(n));
-    return fits ? null : `expects ${field} to equal ${JSON.stringify(v)}, but ${field} holds ${CONFIG_KIND_WORDS[kind]}`;
+    const kind = hasOwn(CONFIG_FIELDS, field) ? CONFIG_FIELDS[field].kind : null;
+    if (!kind) return `names the field "${field}", which a config check cannot read (it can read: ${Object.keys(CONFIG_FIELDS).join(", ")})`;
+    if (!hasOwn(k, "equals")) return `has no "equals" \u2014 say what ${field} must be${kind === "flag" || kind === "listening" ? "" : ' (null for "not set")'}`;
+    return CONFIG_KINDS[kind].fits(k.equals) ? null : `expects ${field} to equal ${JSON.stringify(k.equals)}, but ${field} holds ${CONFIG_KINDS[kind].words}`;
   }
-  var flagDefault = (field) => field === "dnsmasqRunning";
-  var notSet = (v) => v === void 0 || v === null || v === "" || Array.isArray(v) && v.length === 0;
-  function configMatches(device, field, expected) {
-    const kind = CONFIG_CHECK_FIELDS[field];
-    const stored = device.config?.[field];
-    if (kind === "flag") return (typeof stored === "boolean" ? stored : flagDefault(field)) === expected;
-    if (notSet(expected)) return notSet(stored);
-    if (kind === "numbers") {
-      if (!Array.isArray(stored)) return false;
-      const want = new Set(expected), have = new Set(stored);
-      return want.size === have.size && [...want].every((n) => have.has(n));
-    }
-    return stored === expected;
+  function configVerdict(device, name, equals) {
+    const field = CONFIG_FIELDS[name], kind = CONFIG_KINDS[field.kind];
+    const held = device.config?.[field.reads ?? name];
+    const stored = held === void 0 && field.unset !== void 0 ? field.unset : held;
+    if (kind.matches(stored, equals)) return { met: true };
+    return { met: false, reason: `${device.name}'s ${field.label ?? name} is ${kind.show(stored)}; the goal needs ${(kind.need ?? kind.show)(equals)}.` };
   }
   function isValidScenarioCheck(c) {
     if (!c || typeof c !== "object") return false;
@@ -20837,11 +20860,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       if (!d) return because(missing(check.device));
       const none = fieldMissing(d, check.field);
       if (none) return because(none);
-      const fields = d.config;
-      const stored = fields?.[check.field];
-      const actual = CONFIG_CHECK_FIELDS[check.field] === "flag" && typeof stored !== "boolean" ? flagDefault(check.field) : stored;
-      const show = (v) => notSet(v) ? "not set" : JSON.stringify(v);
-      return configMatches(d, check.field, check.equals) || because(`${d.name}'s ${check.field} is ${show(actual)}; the goal needs ${notSet(check.equals) ? "it not set" : JSON.stringify(check.equals)}.`);
+      const verdict = configVerdict(d, check.field, check.equals);
+      return verdict.met || because(verdict.reason);
     }
     if (check.kind === "ping") return pingSucceeds(check.from, check.to);
     if (check.kind === "tcp") return tcpSucceeds(check.from, check.to, check.port);
@@ -21137,11 +21157,11 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i, i + 32768));
     return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   }
-  function fromBase64Url(text) {
-    if (!/^[A-Za-z0-9_-]*$/.test(text)) throw new Error("the link is damaged (it holds characters a link cannot)");
+  function fromBase64Url(text2) {
+    if (!/^[A-Za-z0-9_-]*$/.test(text2)) throw new Error("the link is damaged (it holds characters a link cannot)");
     let binary;
     try {
-      binary = atob(text.replace(/-/g, "+").replace(/_/g, "/"));
+      binary = atob(text2.replace(/-/g, "+").replace(/_/g, "/"));
     } catch {
       throw new Error("the link is damaged (it was cut short or altered)");
     }
@@ -21184,8 +21204,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     }
     bytes;
   };
-  async function encodeShare(text, compress = canCompress()) {
-    const bytes = new TextEncoder().encode(text);
+  async function encodeShare(text2, compress = canCompress()) {
+    const bytes = new TextEncoder().encode(text2);
     if (bytes.length > SHARE_MAX_BYTES) throw new ShareTooLargeError(bytes.length);
     if (!compress) return `j.${toBase64Url(bytes)}`;
     return `z.${toBase64Url(await through(bytes, new CompressionStream("deflate-raw"), Infinity))}`;
@@ -21339,8 +21359,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   function downloadJson(data, filename) {
     downloadBlob(JSON.stringify(data, null, 2), filename, "application/json");
   }
-  function downloadText(text, filename) {
-    downloadBlob(text, filename, "text/plain");
+  function downloadText(text2, filename) {
+    downloadBlob(text2, filename, "text/plain");
   }
   function pickFile(accept = "application/json,.json,.txt") {
     return new Promise((resolve2) => {
@@ -21367,10 +21387,10 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     dom.modeLabel.textContent = "Exported topology.json.";
   }
   async function importConfig() {
-    const text = await pickFile();
-    if (text == null) return;
+    const text2 = await pickFile();
+    if (text2 == null) return;
     try {
-      applyConfig(parseConfig(text));
+      applyConfig(parseConfig(text2));
       dom.modeLabel.textContent = "Imported topology.";
     } catch (error) {
       dom.modeLabel.textContent = error instanceof Error && error.message || "Import failed.";
@@ -21381,10 +21401,10 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     dom.modeLabel.textContent = "Exported scenarios.json.";
   }
   async function importScenario() {
-    const text = await pickFile();
-    if (text == null) return;
+    const text2 = await pickFile();
+    if (text2 == null) return;
     try {
-      const parsed = JSON.parse(text);
+      const parsed = JSON.parse(text2);
       const list = Array.isArray(parsed) ? parsed : [parsed];
       let lastId = "";
       const skipped = [];
@@ -21425,14 +21445,14 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     downloadText(exportTopologyScript(), "topology.routesim.txt");
     dom.modeLabel.textContent = "Exported topology script.";
   }
-  function runImportedScript(text) {
+  function runImportedScript(text2) {
     const mark = undoMark();
     pushUndo();
     const wasComposite = state.isApplyingCompositeChange;
     state.isApplyingCompositeChange = true;
     let results;
     try {
-      results = runConsoleScript(text);
+      results = runConsoleScript(text2);
     } finally {
       state.isApplyingCompositeChange = wasComposite;
     }
@@ -21443,19 +21463,19 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     return `Imported script: ${rejected.length} of ${results.length} lines rejected \u2014 first: ${rejected[0].output.join(" ")}${unchanged}`;
   }
   async function importScript() {
-    const text = await pickFile("text/plain,.txt,.routesim,.json");
-    if (text == null) return;
-    dom.modeLabel.textContent = runImportedScript(text);
+    const text2 = await pickFile("text/plain,.txt,.routesim,.json");
+    if (text2 == null) return;
+    dom.modeLabel.textContent = runImportedScript(text2);
   }
   function exportLog() {
     downloadJson(state.simulation.log, "simlog.json");
     dom.modeLabel.textContent = "Exported simlog.json.";
   }
   async function importLog() {
-    const text = await pickFile();
-    if (text == null) return;
+    const text2 = await pickFile();
+    if (text2 == null) return;
     try {
-      const log = JSON.parse(text);
+      const log = JSON.parse(text2);
       if (!Array.isArray(log)) {
         dom.modeLabel.textContent = "Invalid log JSON.";
         return;
@@ -21478,17 +21498,17 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     const token = await encodeShare(JSON.stringify({ ...buildConfigPayload(), session: sessionContext() }));
     return shareUrl(base, buildSettingsQuery(), token);
   }
-  async function copyText(text) {
+  async function copyText(text2) {
     try {
       if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text);
+        await navigator.clipboard.writeText(text2);
         return true;
       }
     } catch {
     }
     try {
       const area = document.createElement("textarea");
-      area.value = text;
+      area.value = text2;
       area.setAttribute("readonly", "");
       area.style.position = "fixed";
       area.style.opacity = "0";
@@ -21536,9 +21556,9 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       return false;
     }
     try {
-      const text = await decodeShare(token);
-      const config = parseConfig(text);
-      const session = JSON.parse(text).session;
+      const text2 = await decodeShare(token);
+      const config = parseConfig(text2);
+      const session = JSON.parse(text2).session;
       if (options.undo) applyConfig(config);
       else applyConfigWithoutUndo(config);
       const scenario = resumeSession(session);
@@ -22537,10 +22557,10 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     const connectedPeerIds = new Set(physicalPeerIds(device.id));
     return normaliseRouterInterfaces(device.config?.interfaces || [], device.id).filter((entry) => !entry.peerId || connectedPeerIds.has(entry.peerId));
   }
-  function parseConfig(text) {
+  function parseConfig(text2) {
     let parsed;
     try {
-      parsed = JSON.parse(text);
+      parsed = JSON.parse(text2);
     } catch {
       throw new Error("Config file must be valid JSON text.");
     }
@@ -22896,7 +22916,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     if (typeof a === "string") return err(a);
     const b = resolveDevice(args[1]);
     if (typeof b === "string") return err(b);
-    const portArg = (text) => !text || /^(auto|-)$/i.test(text) ? void 0 : Number(text);
+    const portArg = (text2) => !text2 || /^(auto|-)$/i.test(text2) ? void 0 : Number(text2);
     const fromPort = portArg(args[2]);
     const toPort = portArg(args[3]);
     const badPort = (p) => p !== void 0 && !(Number.isInteger(p) && p >= 1);
@@ -24143,8 +24163,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       return err(`Error: ${e instanceof Error && e.message || String(e)}`);
     }
   }
-  function runConsoleScript(text) {
-    return (text || "").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#")).map(runConsoleCommand);
+  function runConsoleScript(text2) {
+    return (text2 || "").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#")).map(runConsoleCommand);
   }
   function exportedPort(payloadLink, deviceId) {
     const pinned = payloadLink.from === deviceId ? payloadLink.fromPort : payloadLink.toPort;
@@ -24377,14 +24397,14 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     ).join("");
     dom.consoleOutput.scrollTop = dom.consoleOutput.scrollHeight;
   }
-  function pushConsole(kind, text) {
-    for (const part of text.split("\n")) state.console.lines.push({ kind, text: part });
+  function pushConsole(kind, text2) {
+    for (const part of text2.split("\n")) state.console.lines.push({ kind, text: part });
     if (state.console.lines.length > 200) {
       state.console.lines.splice(0, state.console.lines.length - 200);
     }
   }
-  function consoleLine(kind, text) {
-    pushConsole(kind, text);
+  function consoleLine(kind, text2) {
+    pushConsole(kind, text2);
     syncConsole();
   }
   function submitConsoleCommand(event) {
@@ -24544,9 +24564,9 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     if (!paused) return Promise.resolve();
     return new Promise((res) => resumeWaiters.push(res));
   }
-  function setCaption(text) {
+  function setCaption(text2) {
     const el = captionEl();
-    if (el) el.textContent = text;
+    if (el) el.textContent = text2;
   }
   function moveCursor(p) {
     const c = cursorEl();
@@ -24781,9 +24801,9 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   var refusedFor = null;
   var REFUSED_WRITE = "Autosave could not store this network (the browser's storage is full or blocked) \u2014 File \u2192 Export \u2192 Config keeps it as a file.";
   var REFUSED_REMOVE = "Autosave could not update what this browser has stored (its storage is blocked), so an older copy of your network may come back on the next visit.";
-  function refused2(text, message) {
-    if (refusedFor !== text) dom.modeLabel.textContent = message;
-    refusedFor = text;
+  function refused2(text2, message) {
+    if (refusedFor !== text2) dom.modeLabel.textContent = message;
+    refusedFor = text2;
     return "failed";
   }
   function accepted() {
@@ -24793,22 +24813,22 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   function saveNow(now = /* @__PURE__ */ new Date()) {
     if (!store || !state.options.autosave) return "off";
     if (state.tutorialActive) return "skipped";
-    let text;
+    let text2;
     try {
-      text = sessionText();
+      text2 = sessionText();
     } catch {
       return "skipped";
     }
-    if (text === lastWritten) return "unchanged";
-    if (text === baseline) {
+    if (text2 === lastWritten) return "unchanged";
+    if (text2 === baseline) {
       if (lastWritten === null) return "unchanged";
-      if (!remove(AUTOSAVE_KEY)) return refused2(text, REFUSED_REMOVE);
+      if (!remove(AUTOSAVE_KEY)) return refused2(text2, REFUSED_REMOVE);
       lastWritten = null;
       accepted();
       return "cleared";
     }
-    if (!write(AUTOSAVE_KEY, `{"v":1,"savedAt":${JSON.stringify(now.toISOString())},${text.slice(1)}`)) return refused2(text, REFUSED_WRITE);
-    lastWritten = text;
+    if (!write(AUTOSAVE_KEY, `{"v":1,"savedAt":${JSON.stringify(now.toISOString())},${text2.slice(1)}`)) return refused2(text2, REFUSED_WRITE);
+    lastWritten = text2;
     accepted();
     return "saved";
   }

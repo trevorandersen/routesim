@@ -119,86 +119,155 @@ const optInt = (v: unknown, lo: number, hi: number) => v === undefined || (Numbe
 // values are identical), and `openPorts` equal to [80,443] could never pass
 // (two arrays are never the same object) — review D13.
 //
-//   text     a string, or null for "not set" (an empty string is not set too)
-//   number   a number, or null for "not set" — 0 is a value, not "not set"
-//   flag     true or false; a flag that was never touched reads as its default
-//   numbers  a list of whole numbers compared as a SET (order and repeats do
-//            not matter); null or [] for "none"
-type ConfigFieldKind = "text" | "number" | "flag" | "numbers";
-export const CONFIG_CHECK_FIELDS: Readonly<Record<string, ConfigFieldKind>> = {
-  ipv4Address: "text", prefixLength: "number", ipSource: "text", gatewayIpv4Address: "text", macAddress: "text",
-  dnsServerIp: "text", openPorts: "numbers", ipForward: "flag",
-  dnsmasqRunning: "flag", dhcpRangeStart: "text", dhcpRangeEnd: "text", dhcpRouterIp: "text",
-  httpEnabled: "flag", httpTitle: "text",
-  managed: "flag", role: "text", ruleLang: "text", ssid: "text", wifiPassword: "text",
+// And a field a device cannot have is not "not set" on it: `managed == false`
+// used to pass on a computer, and "no address" on a switch, so a goal naming the
+// wrong device was met by the mistake itself (review R8).
+//
+// So a field has four rules, and they are stated TOGETHER — a kind's are in
+// CONFIG_KINDS, a field's in CONFIG_FIELDS — so that a new field or kind cannot
+// be given three of them and inherit a fourth by accident:
+//
+//   applies   which devices have the field at all        (the field's `holder`)
+//   default   what a field nobody has touched reads as   (the field's `unset`)
+//   compare   whether a stored value meets `equals`      (the kind's `matches`)
+//   display   how a value reads in a failed goal         (the kind's `show`)
+//
+//   text       a string, or null for "not set" (an empty string is not set too)
+//   number     a number, or null for "not set" — 0 is a value, not "not set"
+//   flag       true or false; a flag that was never touched reads as its default
+//   numbers    a list of whole numbers compared as a SET (order and repeats do
+//              not matter); null or [] for "none"
+//   listening  a host's listening policy: "unrestricted" (it accepts a
+//              connection on any port), "closed" (it refuses every one), or the
+//              exact set of ports it listens on
+type ConfigFieldKind = "text" | "number" | "flag" | "numbers" | "listening";
+interface ConfigKind {
+  words: string;                                             // what `equals` may be, for an author whose value does not fit
+  fits: (equals: unknown) => boolean;                        // is `equals` a value of this kind? (asked at import)
+  matches: (stored: unknown, equals: unknown) => boolean;    // compare — `stored` already has the field's default applied
+  show: (value: unknown) => string;                          // display, of the stored value and of what the goal needs
+  need?: (equals: unknown) => string;                        // …when the two read differently ("it not set")
+}
+
+const notSet = (v: unknown) => v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0);
+const showPlain = (v: unknown) => notSet(v) ? "not set" : JSON.stringify(v);
+const needPlain = (v: unknown) => notSet(v) ? "it not set" : JSON.stringify(v);
+const sameSet = (a: unknown[], b: unknown[]) => { const x = new Set(a), y = new Set(b); return x.size === y.size && [...x].every(n => y.has(n)); };
+const isPortList = (v: unknown): v is number[] => Array.isArray(v) && v.every(n => Number.isInteger(n));
+// A host's listening policy, from what it stores: no list at all is
+// unrestricted, an empty list is closed, otherwise the ports named
+// (`ports <host> none` / `closed` / a list — docs/scripting.md).
+type Listening = "unrestricted" | "closed" | number[];
+const listeningOf = (stored: unknown): Listening => !Array.isArray(stored) ? "unrestricted" : stored.length ? stored as number[] : "closed";
+const expectedListening = (equals: unknown): Listening => Array.isArray(equals) ? (equals.length ? equals as number[] : "closed") : equals as Listening;
+const showListening = (policy: Listening) => policy === "unrestricted" ? "unrestricted (a connection to any port is accepted)"
+  : policy === "closed" ? "closed (every connection is refused)"
+  : `ports ${[...new Set(policy)].sort((a, b) => a - b).join(", ")} only`;
+
+const CONFIG_KINDS: Readonly<Record<ConfigFieldKind, ConfigKind>> = {
+  text: {
+    words: "text, or null for \"not set\"",
+    fits: v => v === null || typeof v === "string",
+    matches: (stored, equals) => notSet(equals) ? notSet(stored) : stored === equals,
+    show: showPlain, need: needPlain,
+  },
+  number: {
+    words: "a number, or null for \"not set\"",
+    fits: v => v === null || (typeof v === "number" && Number.isFinite(v)),
+    matches: (stored, equals) => notSet(equals) ? notSet(stored) : stored === equals,
+    show: showPlain, need: needPlain,
+  },
+  flag: {
+    words: "true or false",
+    fits: v => typeof v === "boolean",
+    matches: (stored, equals) => stored === equals,
+    show: showPlain, need: needPlain,
+  },
+  // The older way to state a host's ports, kept as it was for the exercises
+  // that use it: null and [] both mean "none", and so do a host with no list
+  // (unrestricted) and one with an empty list (closed) — it cannot tell the two
+  // apart, though they are opposite (consolidation review 2). `listening` can.
+  numbers: {
+    words: "a list of whole numbers, or null for \"none\"",
+    fits: v => v === null || isPortList(v),
+    matches: (stored, equals) => notSet(equals) ? notSet(stored) : Array.isArray(stored) && sameSet(stored, equals as number[]),
+    show: showPlain, need: needPlain,
+  },
+  listening: {
+    words: "\"unrestricted\", \"closed\", or the list of ports it must listen on",
+    fits: v => v === "unrestricted" || v === "closed" || (isPortList(v) && v.every(n => n >= 1 && n <= 65535)),
+    matches: (stored, equals) => {
+      const have = listeningOf(stored), want = expectedListening(equals);
+      return Array.isArray(have) && Array.isArray(want) ? sameSet(have, want) : have === want;
+    },
+    show: v => showListening(typeof v === "string" ? v as Listening : listeningOf(v)),
+    need: v => showListening(expectedListening(v)),
+  },
 };
-// Which devices have each field at all. A field a device cannot have is not "not
-// set" on it: `managed == false` used to pass on a computer, and "no address"
-// on a switch, so a goal naming the wrong device was met by the mistake itself
-// (review R8). Asked when the check is graded, not at import: the device may be
-// replaced, or its management turned on, while the learner works.
+
+// Which devices have a field. Asked when the check is graded, not at import: the
+// device may be replaced, or its management turned on, while the learner works.
 type FieldHolder = { has: (d: Device) => boolean; who: string };
 const HOSTS: FieldHolder = { has: d => isHost(d.type), who: "a computer, laptop or server" };
 const SERVERS: FieldHolder = { has: d => d.type === "server", who: "a server" };
 const WIFI: FieldHolder = { has: d => d.type === "laptop" || d.type === "access-point", who: "a laptop or an access point" };
-const CONFIG_FIELD_HOLDERS: Readonly<Record<string, FieldHolder>> = {
-  ipv4Address: HOSTS, prefixLength: HOSTS, ipSource: HOSTS, gatewayIpv4Address: HOSTS,
-  dnsServerIp: HOSTS, openPorts: HOSTS, ipForward: HOSTS,
-  macAddress: { has: d => isHost(d.type) || (d.type === "switch" && !!d.config?.managed), who: "a computer, laptop, server or managed switch" },
-  dnsmasqRunning: SERVERS, dhcpRangeStart: SERVERS, dhcpRangeEnd: SERVERS, dhcpRouterIp: SERVERS,
-  httpEnabled: SERVERS, httpTitle: SERVERS,
-  managed: { has: d => d.type === "switch", who: "a switch" },
-  role: { has: d => d.type === "router", who: "a router" },
-  ruleLang: { has: d => d.type === "router" || d.type === "firewall", who: "a router or firewall" },
-  ssid: WIFI, wifiPassword: WIFI,
+
+interface ConfigField {
+  kind: ConfigFieldKind;
+  holder: FieldHolder;      // applies
+  unset?: unknown;          // default: what the field reads as when nothing is stored (a flag nobody has touched)
+  reads?: string;           // the stored property, when it is not the field's own name
+  label?: string;           // what a failed goal calls it, when not its own name
+}
+const text = (holder: FieldHolder): ConfigField => ({ kind: "text", holder });
+const flag = (holder: FieldHolder, unset = false): ConfigField => ({ kind: "flag", holder, unset });
+const CONFIG_FIELDS: Readonly<Record<string, ConfigField>> = {
+  ipv4Address: text(HOSTS), prefixLength: { kind: "number", holder: HOSTS }, ipSource: text(HOSTS), gatewayIpv4Address: text(HOSTS),
+  macAddress: text({ has: d => isHost(d.type) || (d.type === "switch" && !!d.config?.managed), who: "a computer, laptop, server or managed switch" }),
+  dnsServerIp: text(HOSTS),
+  openPorts: { kind: "numbers", holder: HOSTS },
+  listening: { kind: "listening", holder: HOSTS, reads: "openPorts", label: "listening policy" },
+  ipForward: flag(HOSTS),
+  dnsmasqRunning: flag(SERVERS, true), dhcpRangeStart: text(SERVERS), dhcpRangeEnd: text(SERVERS), dhcpRouterIp: text(SERVERS),
+  httpEnabled: flag(SERVERS), httpTitle: text(SERVERS),
+  managed: flag({ has: d => d.type === "switch", who: "a switch" }),
+  role: text({ has: d => d.type === "router", who: "a router" }),
+  ruleLang: text({ has: d => d.type === "router" || d.type === "firewall", who: "a router or firewall" }),
+  ssid: text(WIFI), wifiPassword: text(WIFI),
 };
+// The fields by name, with the kind of value each holds (for an author, and the tests).
+export const CONFIG_CHECK_FIELDS: Readonly<Record<string, ConfigFieldKind>> =
+  Object.fromEntries(Object.entries(CONFIG_FIELDS).map(([name, field]) => [name, field.kind]));
+
 // Why this device cannot meet a check on this field, whatever it expects — or null.
 function fieldMissing(device: Device, field: string): string | null {
-  const holder = CONFIG_FIELD_HOLDERS[field];
+  const holder = CONFIG_FIELDS[field].holder;
   if (holder.has(device)) return null;
   const kind = device.type === "switch" && !device.config?.managed ? "an unmanaged switch" : DEVICE_SPECS[device.type]?.label ?? device.type;
   return `${device.name} (${kind}) has no ${field} setting — that belongs to ${holder.who}, so this goal cannot be met on ${device.name}.`;
 }
 
-const CONFIG_KIND_WORDS: Record<ConfigFieldKind, string> = {
-  text: "text, or null for \"not set\"", number: "a number, or null for \"not set\"",
-  flag: "true or false", numbers: "a list of whole numbers, or null for \"none\"",
-};
 const hasOwn = (o: object, key: string) => Object.prototype.hasOwnProperty.call(o, key);
 
 // Why a `config` check cannot be used, in the author's terms, or null.
 function configCheckIssue(k: Record<string, unknown>): string | null {
   if (!str(k.device) || !str(k.field)) return "needs a device and a field";
   const field = k.field as string;
-  const kind = hasOwn(CONFIG_CHECK_FIELDS, field) ? CONFIG_CHECK_FIELDS[field] : null;
-  if (!kind) return `names the field "${field}", which a config check cannot read (it can read: ${Object.keys(CONFIG_CHECK_FIELDS).join(", ")})`;
-  if (!hasOwn(k, "equals")) return `has no "equals" — say what ${field} must be${kind === "flag" ? "" : " (null for \"not set\")"}`;
-  const v = k.equals;
-  const fits = kind === "text" ? v === null || typeof v === "string"
-    : kind === "number" ? v === null || (typeof v === "number" && Number.isFinite(v))
-    : kind === "flag" ? typeof v === "boolean"
-    : v === null || (Array.isArray(v) && v.every(n => Number.isInteger(n)));
-  return fits ? null : `expects ${field} to equal ${JSON.stringify(v)}, but ${field} holds ${CONFIG_KIND_WORDS[kind]}`;
+  const kind = hasOwn(CONFIG_FIELDS, field) ? CONFIG_FIELDS[field].kind : null;
+  if (!kind) return `names the field "${field}", which a config check cannot read (it can read: ${Object.keys(CONFIG_FIELDS).join(", ")})`;
+  if (!hasOwn(k, "equals")) return `has no "equals" — say what ${field} must be${kind === "flag" || kind === "listening" ? "" : " (null for \"not set\")"}`;
+  return CONFIG_KINDS[kind].fits(k.equals) ? null : `expects ${field} to equal ${JSON.stringify(k.equals)}, but ${field} holds ${CONFIG_KINDS[kind].words}`;
 }
 
-// A flag nobody has touched is stored as nothing at all; it reads as its default.
-// (Only devices that have the flag get here — fieldMissing.)
-const flagDefault = (field: string): boolean => field === "dnsmasqRunning";
-const notSet = (v: unknown) => v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0);
-
-// Does the device's stored value meet the expectation? (The check passed
-// validation, so `expected` has the field's kind.)
-function configMatches(device: Device, field: string, expected: unknown): boolean {
-  const kind = CONFIG_CHECK_FIELDS[field];
-  const stored = (device.config as Record<string, unknown> | undefined)?.[field];
-  if (kind === "flag") return (typeof stored === "boolean" ? stored : flagDefault(field)) === expected;
-  if (notSet(expected)) return notSet(stored);
-  if (kind === "numbers") {
-    if (!Array.isArray(stored)) return false;
-    const want = new Set(expected as number[]), have = new Set(stored as unknown[]);
-    return want.size === have.size && [...want].every(n => have.has(n));
-  }
-  return stored === expected;
+// A `config` goal against a device that has the field (fieldMissing): met, or
+// what the device has and what the goal needs. The check passed validation, so
+// `equals` has the field's kind.
+function configVerdict(device: Device, name: string, equals: unknown): { met: true } | { met: false; reason: string } {
+  const field = CONFIG_FIELDS[name], kind = CONFIG_KINDS[field.kind];
+  const held = (device.config as Record<string, unknown> | undefined)?.[field.reads ?? name];
+  const stored = held === undefined && field.unset !== undefined ? field.unset : held;   // an untouched field is what it is in effect
+  if (kind.matches(stored, equals)) return { met: true };
+  return { met: false, reason: `${device.name}'s ${field.label ?? name} is ${kind.show(stored)}; the goal needs ${(kind.need ?? kind.show)(equals)}.` };
 }
 
 /**
@@ -368,15 +437,8 @@ function evaluate(check: ScenarioCheck): boolean {
     if (!d) return because(missing(check.device));
     const none = fieldMissing(d, check.field);
     if (none) return because(none);
-    // The field is one of CONFIG_CHECK_FIELDS and `equals` has its kind (import
-    // validated both); configMatches defines the comparison.
-    const fields: Record<string, unknown> | undefined = d.config;
-    const stored = fields?.[check.field];
-    // An untouched flag is shown as what it is in effect (its default).
-    const actual = CONFIG_CHECK_FIELDS[check.field] === "flag" && typeof stored !== "boolean" ? flagDefault(check.field) : stored;
-    const show = (v: unknown) => notSet(v) ? "not set" : JSON.stringify(v);
-    return configMatches(d, check.field, check.equals)
-      || because(`${d.name}'s ${check.field} is ${show(actual)}; the goal needs ${notSet(check.equals) ? "it not set" : JSON.stringify(check.equals)}.`);
+    const verdict = configVerdict(d, check.field, check.equals);
+    return verdict.met || because(verdict.reason);
   }
   if (check.kind === "ping") return pingSucceeds(check.from, check.to);
   if (check.kind === "tcp") return tcpSucceeds(check.from, check.to, check.port);

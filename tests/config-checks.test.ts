@@ -7,7 +7,7 @@
 import { describe, it, expect, beforeAll, beforeEach } from "bun:test";
 import { state } from "../src/state";
 import { checkScenario, isValidScenarioCheck, scenarioIssue, CONFIG_CHECK_FIELDS, SCENARIOS, type Scenario } from "../src/scenarios";
-import { runConsoleScript } from "../src/commands";
+import { runConsoleScript, runConsoleCommand as exec } from "../src/commands";
 import { registerNoopCallbacks, resetState } from "./helpers";
 
 beforeAll(() => registerNoopCallbacks());
@@ -137,7 +137,7 @@ describe("a field the device cannot have: no expectation is met, and the reason 
 
   // Who has what, device by device: everything not listed fails for every value.
   const has: Record<string, string[]> = {
-    A: ["ipv4Address", "prefixLength", "ipSource", "gatewayIpv4Address", "macAddress", "dnsServerIp", "openPorts", "ipForward"],
+    A: ["ipv4Address", "prefixLength", "ipSource", "gatewayIpv4Address", "macAddress", "dnsServerIp", "openPorts", "listening", "ipForward"],
     S: ["managed"], R: ["role", "ruleLang"], F: ["ruleLang"], AP: ["ssid", "wifiPassword"], H: [],
   };
   has.K = has.A;
@@ -146,7 +146,7 @@ describe("a field the device cannot have: no expectation is met, and the reason 
   for (const [name, fields] of Object.entries(has)) {
     it(`${name}: ${fields.join(", ") || "nothing"}`, () => {
       for (const [field, kind] of Object.entries(CONFIG_CHECK_FIELDS)) {
-        const values: unknown[] = kind === "flag" ? [true, false] : kind === "numbers" ? [null, [], [80]] : kind === "number" ? [null, 0, 24] : [null, "", "x"];
+        const values: unknown[] = kind === "flag" ? [true, false] : kind === "numbers" ? [null, [], [80]] : kind === "listening" ? ["unrestricted", "closed", [80]] : kind === "number" ? [null, 0, 24] : [null, "", "x"];
         const results = values.map(v => grade(name, field, v));
         const refused = results.filter(r => r.why?.[0].includes(`has no ${field} setting`));
         expect([field, refused.length]).toEqual([field, fields.includes(field) ? 0 : values.length]);
@@ -172,3 +172,74 @@ describe("a field the device cannot have: no expectation is met, and the reason 
     }
   });
 });
+
+// `ports B none` accepts a connection on any port and `ports B closed` refuses
+// every one — opposite behaviour — and both met `openPorts == null` and
+// `openPorts == []` alike, so an author could not ask for either (consolidation
+// review 2). `openPorts` keeps that meaning for the exercises written with it;
+// `listening` states the policy.
+describe("a host's listening policy: unrestricted, closed, or an exact set", () => {
+  beforeEach(() => {
+    expect(runConsoleScript("add computer B\nlink A B\nip B 10.0.0.2/24").filter(r => !r.ok)).toEqual([]);
+  });
+  const connects = (port = 80) => exec(`run connect A B ${port}`).ok;
+  const policy = () => ["unrestricted", "closed", [80], [80, 443]].map(equals => passes("B", "listening", equals));
+
+  it("the three states behave differently, and each meets only its own expectation", () => {
+    expect(dev("B").config.openPorts).toBeUndefined();            // a new host: no list
+    expect([connects(), connects(8080), policy()]).toEqual([true, true, [true, false, false, false]]);
+    exec("ports B closed");
+    expect([connects(), connects(8080), policy()]).toEqual([false, false, [false, true, false, false]]);
+    exec("ports B 80");
+    expect([connects(), connects(8080), policy()]).toEqual([true, false, [false, false, true, false]]);
+    exec("ports B 443,80");
+    expect(policy()).toEqual([false, false, false, true]);
+    exec("ports B none");
+    expect([connects(8080), policy()]).toEqual([true, [true, false, false, false]]);
+  });
+
+  it("the set is compared as a set, and an empty list is closed", () => {
+    exec("ports B 80,443");
+    expect([passes("B", "listening", [443, 80, 80]), passes("B", "listening", [80, 443, 22])]).toEqual([true, false]);
+    exec("ports B closed");
+    expect(passes("B", "listening", [])).toBe(true);
+  });
+
+  it("a failed goal says what the host does and what is needed, in words", () => {
+    expect(grade("B", "listening", "closed").why![0]).toBe("B's listening policy is unrestricted (a connection to any port is accepted); the goal needs closed (every connection is refused).");
+    exec("ports B closed");
+    expect(grade("B", "listening", "unrestricted").why![0]).toBe("B's listening policy is closed (every connection is refused); the goal needs unrestricted (a connection to any port is accepted).");
+    expect(grade("B", "listening", [443, 80]).why![0]).toBe("B's listening policy is closed (every connection is refused); the goal needs ports 80, 443 only.");
+    exec("ports B 22");
+    expect(grade("B", "listening", "closed").why![0]).toBe("B's listening policy is ports 22 only; the goal needs closed (every connection is refused).");
+  });
+
+  it("the expectation must be one of the three: null, another word or a bad port is refused at import", () => {
+    const issue = (equals?: unknown) => scenarioIssue(scenario(check("B", "listening", equals)));
+    for (const good of ["unrestricted", "closed", [], [80], [1, 65535]]) expect(issue(good)).toBeNull();
+    for (const bad of [null, "", "none", "open", true, 80, [0], [70000], [80.5], ["80"]]) {
+      expect(issue(bad)).toBe(`"x" check 1 expects listening to equal ${JSON.stringify(bad)}, but listening holds "unrestricted", "closed", or the list of ports it must listen on`);
+    }
+    expect(issue()).toBe(`"x" check 1 has no "equals" — say what listening must be`);
+  });
+
+  it("it belongs to hosts: a switch has no listening policy", () => {
+    expect(grade("S", "listening", "closed")).toMatchObject({ passed: false, why: ["S (an unmanaged switch) has no listening setting — that belongs to a computer, laptop or server, so this goal cannot be met on S."] });
+  });
+
+  it("openPorts keeps its older meaning: none is none, whichever kind of none", () => {
+    for (const set of ["ports B none", "ports B closed"]) {
+      exec(set);
+      expect([set, passes("B", "openPorts", null), passes("B", "openPorts", []), passes("B", "openPorts", [80])]).toEqual([set, true, true, false]);
+    }
+    exec("ports B 80,443");
+    expect([passes("B", "openPorts", [443, 80]), passes("B", "openPorts", null)]).toEqual([true, false]);
+  });
+
+  it("no built-in exercise depends on the ambiguous form", () => {
+    for (const s of SCENARIOS) for (const c of s.checks) {
+      if (c.kind === "config" && c.field === "openPorts") expect([s.id, Array.isArray(c.equals) && c.equals.length > 0]).toEqual([s.id, true]);
+    }
+  });
+});
+

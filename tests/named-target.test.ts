@@ -98,12 +98,17 @@ describe("a goal that names a device is met only by that device", () => {
 describe("an isolation goal about a named device", () => {
   beforeEach(() => script("add switch S", "managed S on", "add computer A", "add computer B", "link A S", "link B S", "ip A 10.0.0.1/24", "ip B 10.0.0.2/24"));
 
-  it("the source answering itself is not the flow getting through — and not the switch blocking it", () => {
+  it("the source answering itself is not the flow getting through — and no evidence that anything blocks it", () => {
     script("ip A 10.0.0.2/24");
-    const guarded = one({ kind: "ping-fail", from: "A", to: "B", blockedBy: "S" });
-    expect(guarded.passed).toBe(false);
-    expect(guarded.note).toContain("It is blocked, but not by S");
-    expect(one({ kind: "ping-fail", from: "A", to: "B" }).passed).toBe(true);        // a bare one passes on any failure, as documented
+    const NOTE = "A answered itself: it holds B's address (10.0.0.2), so nothing was sent to B. The goal is about B. Nothing was sent to it, so this does not show that the flow is blocked.";
+    for (const goal of [{ kind: "ping-fail", from: "A", to: "B", blockedBy: "S" }, { kind: "ping-fail", from: "A", to: "B" }, { kind: "tcp-fail", from: "A", to: "B", port: 80 }]) {
+      expect(one(goal)).toMatchObject({ passed: false, note: NOTE });      // with or without a guard named: an invalid target, not a block
+    }
+  });
+
+  it("a flow that simply fails still meets a bare isolation goal", () => {
+    script("power B off");
+    expect(one({ kind: "ping-fail", from: "A", to: "B" }).passed).toBe(true);
   });
 
   it("a real block by the named device still passes", () => {

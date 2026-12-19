@@ -21202,11 +21202,13 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     const ip = device?.config?.ipv4Address;
     return device && ip ? { text: ip, device } : { text: ref2, device: null };
   }
+  var misdirected = false;
   function answeredByNamed(from, to, r) {
     const named = to.device;
     if (!named || r.responderId === named.id) return true;
     const who = r.responderId ? getDevice(r.responderId) : void 0;
     checkHint = null;
+    misdirected = true;
     return because(who?.id === from.id ? `${from.name} answered itself: it holds ${named.name}'s address (${to.text}), so nothing was sent to ${named.name}. The goal is about ${named.name}.` : `${who?.name ?? "Another device"} answered for ${to.text}, not ${named.name}: the goal is about ${named.name}.`);
   }
   function pingSucceeds(fromRef, toRef) {
@@ -21260,7 +21262,10 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     }
   }
   function evaluateIsolation(blockedBy, flow) {
-    if (flow()) {
+    misdirected = false;
+    const through2 = flow();
+    if (!through2 && misdirected) return { passed: false, note: `${checkWhy[0]} Nothing was sent to it, so this does not show that the flow is blocked.` };
+    if (through2) {
       const guard2 = blockedBy ? resolve(blockedBy) : void 0;
       return { passed: false, why: ["The flow got through: nothing on its path drops it yet."], ...guard2 ? { hint: `Nothing on ${guard2.name} stops this flow yet.` } : {} };
     }

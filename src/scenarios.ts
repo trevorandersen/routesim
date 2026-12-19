@@ -710,11 +710,13 @@ function flowTarget(ref: string): FlowTarget {
 // engine says who answered (SimResult.responderId — the origin, for an address
 // of its own); the simulator's verdict on the ADDRESS is right either way, and
 // is what a goal that names an address still gets.
+let misdirected = false;   // the last flow was answered, by a device other than the one its goal names
 function answeredByNamed(from: Device, to: FlowTarget, r: SimResult): boolean {
   const named = to.device;
   if (!named || r.responderId === named.id) return true;
   const who = r.responderId ? getDevice(r.responderId) : undefined;
   checkHint = null;
+  misdirected = true;
   return because(who?.id === from.id
     ? `${from.name} answered itself: it holds ${named.name}'s address (${to.text}), so nothing was sent to ${named.name}. The goal is about ${named.name}.`
     : `${who?.name ?? "Another device"} answered for ${to.text}, not ${named.name}: the goal is about ${named.name}.`);
@@ -784,7 +786,13 @@ function wouldSucceedWithout(guard: Device, flow: () => boolean): { succeeds: bo
 // what-if, so it does not pass — and the note says so, since the label alone
 // ("Telnet is blocked") would read as satisfied.
 function evaluateIsolation(blockedBy: string | undefined, flow: () => boolean): { passed: boolean; note?: string; why?: string[]; hint?: string } {
-  if (flow()) {
+  misdirected = false;
+  const through = flow();
+  // Answered, but by someone else (the source holds the target's address):
+  // nothing was sent to the device the goal names, so the run is no evidence
+  // that anything blocks the way to it (release review V1).
+  if (!through && misdirected) return { passed: false, note: `${checkWhy[0]} Nothing was sent to it, so this does not show that the flow is blocked.` };
+  if (through) {
     const guard = blockedBy ? resolve(blockedBy) : undefined;
     return { passed: false, why: ["The flow got through: nothing on its path drops it yet."], ...(guard ? { hint: `Nothing on ${guard.name} stops this flow yet.` } : {}) };
   }

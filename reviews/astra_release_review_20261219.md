@@ -145,6 +145,6 @@ The record of what has been done about the findings; the review above is left as
 | V4 | Undo merges a DHCP lease with the last of two real edits | Fixed | `7be5e44` |
 | V5 | `spanning-tree` credits a powered-off bridge, and a triangle with no blocked port | Fixed | `dd4b55b` |
 | V6 | `troubleshoot-vlan` accepts the two VLAN IDs reversed | Fixed | `19b2ac5` |
-| V7 | `ospf-single-area` passes with R2 outside OSPF | Open | |
+| V7 | `ospf-single-area` passes with R2 outside OSPF | Fixed | `e7af59f` |
 | V8 | `secure-access` accepts a static MACsec key beside the login | Open | |
 | W1 | Delivery labels say "through the authenticated port" when it is not | Open | |

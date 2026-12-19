@@ -1,0 +1,16 @@
+# NAT gateway  ·  scenario id: nat-gateway
+# Counterexample: cable PC-A straight to the server, without R1
+#
+# PC-A is unplugged from R1, cabled to the ISP server and given an address on
+# the server's own network. It reaches the server, and the server still has no
+# route to the private LAN — but nothing was translated: there is no router in
+# the path at all.
+#
+# must fail: R1 translates PC-A's connection to the web server onto its public address
+
+scenario load nat-gateway
+unlink PC-A R1
+unlink R1 ISP-SRV
+link PC-A ISP-SRV
+ip PC-A 203.0.113.9/24
+scenario check

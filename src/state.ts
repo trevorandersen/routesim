@@ -142,6 +142,7 @@ export function freshSimulationState(): AppState["simulation"] {
     sweepLive: [],
     arpPoisoned: [],
     conntrack: {},
+    natEvents: [],
     dnatSessions: {},
     loopTrace: new Set(),
     wireSteps: 0

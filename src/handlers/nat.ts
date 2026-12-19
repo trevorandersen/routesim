@@ -5,7 +5,7 @@
  * loop, link admission and the `PROCESSORS` map. Handlers never import
  * engine.ts, so the engine stays out of every import cycle. See docs/src/engine.md.
  */
-import type { Ipv4Payload, NatEntry, RouterInterface, Device } from "../types";
+import type { Ipv4Payload, NatEntry, NatEvent, RouterInterface, Device } from "../types";
 import { state, sync } from "../state";
 import { ensureConfig } from "../normalise";
 
@@ -27,7 +27,10 @@ function allocNatId(translations: NatEntry[]): number {
 // Mark the sim step a frame created or used this translation, so the inspector
 // can flash it (issue #2). When the router's config panel is open, refresh it
 // live so the entry pulses as the frame crosses — the NAT half of the callouts.
-function touchNat(device: Device, entry: NatEntry): void {
+// And record the fact for the run (sim.natEvents): the table keeps entries from
+// earlier runs, so it cannot say what THIS run's traffic went through.
+function touchNat(device: Device, entry: NatEntry, kind: NatEvent["kind"]): void {
+  state.simulation.natEvents.push({ routerId: device.id, kind, protocol: entry.protocol, insideIp: entry.insideIp, outsideIp: entry.outsideIp, destIp: entry.destIp });
   entry.lastStep = state.simulation.stepIndex;
   if (state.configuringId === device.id) sync().syncPanel();
 }
@@ -45,7 +48,7 @@ export function natTranslateOutbound(device: Device, ipv4: Ipv4Payload, egressIf
       entry = { protocol: "icmp", insideIp: ipv4.srcIp, insidePort: icmp.sequence, outsideIp, outsidePort: allocNatId(translations), destIp: ipv4.dstIp };
       translations.push(entry);
     }
-    touchNat(device, entry);
+    touchNat(device, entry, "translated");
     return { ...ipv4, srcIp: outsideIp, payload: { ...icmp, sequence: entry.outsidePort } };
   }
   if (ipv4.payload.type === "tcp") {
@@ -55,7 +58,7 @@ export function natTranslateOutbound(device: Device, ipv4: Ipv4Payload, egressIf
       entry = { protocol: "tcp", insideIp: ipv4.srcIp, insidePort: tcp.srcPort, outsideIp, outsidePort: allocNatId(translations), destIp: ipv4.dstIp, destPort: tcp.dstPort };
       translations.push(entry);
     }
-    touchNat(device, entry);
+    touchNat(device, entry, "translated");
     return { ...ipv4, srcIp: outsideIp, payload: { ...tcp, srcPort: entry.outsidePort } };
   }
   if (ipv4.payload.type === "dns" && ipv4.payload.op === "query") {
@@ -66,7 +69,7 @@ export function natTranslateOutbound(device: Device, ipv4: Ipv4Payload, egressIf
       entry = { protocol: "udp", insideIp: ipv4.srcIp, insidePort: dns.id, outsideIp, outsidePort: allocNatId(translations), destIp: ipv4.dstIp };
       translations.push(entry);
     }
-    touchNat(device, entry);
+    touchNat(device, entry, "translated");
     return { ...ipv4, srcIp: outsideIp, payload: { ...dns, id: entry.outsidePort } };
   }
   return null;
@@ -82,7 +85,7 @@ export function natRestoreInbound(device: Device, ipv4: Ipv4Payload, ifaces: Rou
   if (ipv4.payload.type === "icmp" && ipv4.payload.icmpType === 0) {
     const icmp = ipv4.payload;
     const entry = translations.find(t => t.protocol === "icmp" && t.outsidePort === icmp.sequence && t.destIp === ipv4.srcIp);
-    if (entry) { touchNat(device, entry); return { ...ipv4, dstIp: entry.insideIp, payload: { ...icmp, sequence: entry.insidePort } }; }
+    if (entry) { touchNat(device, entry, "restored"); return { ...ipv4, dstIp: entry.insideIp, payload: { ...icmp, sequence: entry.insidePort } }; }
   }
   if (ipv4.payload.type === "icmp" && (ipv4.payload.icmpType === 11 || ipv4.payload.icmpType === 3) && ipv4.payload.original) {
     // An ICMP error from beyond the NAT (Time-Exceeded / Dest-Unreachable): the
@@ -94,7 +97,7 @@ export function natRestoreInbound(device: Device, ipv4: Ipv4Payload, ifaces: Rou
     const o = icmp.original!;
     const entry = translations.find(t => t.protocol === o.proto && t.outsidePort === o.flowId && t.destIp === o.dstIp);
     if (entry) {
-      touchNat(device, entry);
+      touchNat(device, entry, "restored");
       // Rewrite the embedded original too (real NAT does), so the inside host
       // sees its own address/flow id quoted back.
       return { ...ipv4, dstIp: entry.insideIp, payload: { ...icmp, original: { ...o, srcIp: entry.insideIp, flowId: entry.insidePort } } };
@@ -107,12 +110,12 @@ export function natRestoreInbound(device: Device, ipv4: Ipv4Payload, ifaces: Rou
     // (destPort === the inbound packet's source port). So an unsolicited SYN to
     // the PAT port from the same host but a different port is NOT restored (R72).
     const entry = translations.find(t => t.protocol === "tcp" && t.outsidePort === tcp.dstPort && t.destIp === ipv4.srcIp && (t.destPort == null || t.destPort === tcp.srcPort));
-    if (entry) { touchNat(device, entry); return { ...ipv4, dstIp: entry.insideIp, payload: { ...tcp, dstPort: entry.insidePort } }; }
+    if (entry) { touchNat(device, entry, "restored"); return { ...ipv4, dstIp: entry.insideIp, payload: { ...tcp, dstPort: entry.insidePort } }; }
   }
   if (ipv4.payload.type === "dns" && ipv4.payload.op === "response") {
     const dns = ipv4.payload;
     const entry = translations.find(t => t.protocol === "udp" && t.outsidePort === dns.id && t.destIp === ipv4.srcIp);
-    if (entry) { touchNat(device, entry); return { ...ipv4, dstIp: entry.insideIp, payload: { ...dns, id: entry.insidePort } }; }
+    if (entry) { touchNat(device, entry, "restored"); return { ...ipv4, dstIp: entry.insideIp, payload: { ...dns, id: entry.insidePort } }; }
   }
   return null;
 }

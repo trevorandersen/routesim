@@ -12,7 +12,7 @@ import { routingLookup, runRipConvergence, buildRoutingTable } from "./routing";
 import { runOspfConvergence } from "./ospf";
 import { runStpConvergence } from "./stp";
 import { isBootable, isHost } from "./device-registry";
-import type { CaptureEntry, ExplainLine, RunRecord } from "./types";
+import type { CaptureEntry, ExplainLine, RunRecord, NatEvent } from "./types";
 import { originReason } from "./explain";
 import { runHint, hintLine } from "./hints";
 import type { FailedFlow } from "./hints";
@@ -291,6 +291,7 @@ function resetRunState(setup: PingSetup, originDeviceId: string, targetIp: strin
   sim.arpDrops = {};
   sim.scanOpen = []; sim.scanClosed = []; sim.sweepLive = []; sim.arpPoisoned = [];
   sim.conntrack = {};   // connection tracking starts empty each run
+  sim.natEvents = [];   // and so does the record of what was translated
   sim.dnatSessions = {};
   sim.lossNoted = new Set();
   sim.loopTrace = new Set();
@@ -488,6 +489,7 @@ export interface SimResult {
   httpStatus?: number | null;    // HTTP response status (mode "http")
   assignedIp?: string | null;
   assignedGateway?: string | null;
+  nat?: NatEvent[];              // the PAT translations and restores THIS run made, in order: which router, which inside address onto which outside one
   storm: boolean;                // the run hit the broadcast-storm cap (an L2 loop with no spanning tree)
   diagnosis: string[];           // the post-mortem: why the flow failed, when no single step says so (empty on success, bar a storm)
   trace?: CaptureEntry[];        // the run's frames with their "Why?" data — only when the caller asked (options.trace)
@@ -567,6 +569,7 @@ function drainHeadless(mode: SimMode): SimResult {
     ttl: sim.pingTtl,
     responderIp: sim.pingResponderIp,
     responderId: sim.responderId,
+    nat: sim.natEvents,
     timeExceeded: sim.pingTimeExceeded,
     unreachableFrom: sim.pingUnreachableFrom,
     resolvedIp: sim.dnsResolvedIp,

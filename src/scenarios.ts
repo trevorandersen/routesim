@@ -62,6 +62,13 @@ export type ScenarioCheck =
   // one untagged interface, with both PCs moved into its subnet, was credited
   // as two VLAN sub-interfaces (release review V2).
   | { kind: "interface"; router: string; peer: string; ip: string; vlan?: number; label: string }
+  // The connection from `from` to `to` (a TCP connect to `port`, or a ping) gets
+  // through AND `router` translated it: its PAT rewrote `from`'s source address
+  // on the way out and restored it on the replies, in this run (SimResult.nat).
+  // Reaching the server says nothing of the kind — cable the client straight to
+  // the server's network and it is reached with no router at all (release
+  // review V3) — and the router's table says nothing about this connection.
+  | { kind: "nat"; from: string; to: string; port?: number; router: string; label: string }
   // `host` is cabled to `switch` on an access port in VLAN `vlan`, now
   // (switchAccessVlan, devices.ts). A state check. Isolation does not say which
   // VLAN: two teams are as isolated with their ids swapped (release review V6).
@@ -135,7 +142,7 @@ export function getScenario(id: string | null): Scenario | undefined {
   return SCENARIOS.find(s => s.id === id);
 }
 
-const CHECK_KINDS = new Set(["link", "config", "ping", "ping-fail", "tcp", "tcp-fail", "http", "dns", "dhcp", "dot1x", "macsec", "route", "interface", "vlan", "alert"]);
+const CHECK_KINDS = new Set(["link", "config", "ping", "ping-fail", "tcp", "tcp-fail", "http", "dns", "dhcp", "dot1x", "macsec", "route", "interface", "vlan", "nat", "alert"]);
 const str = (v: unknown) => typeof v === "string" && v.length > 0;
 const optStr = (v: unknown) => v === undefined || str(v);
 const optInt = (v: unknown, lo: number, hi: number) => v === undefined || (Number.isInteger(v) && (v as number) >= lo && (v as number) <= hi);
@@ -336,6 +343,7 @@ export function isValidScenarioCheck(c: unknown): c is ScenarioCheck {
     case "macsec":   return str(k.a) && str(k.b);
     case "route":    return str(k.router) && str(k.to) && typeof k.via === "string" && hasOwn(ROUTE_VIA, k.via);
     case "interface": return str(k.router) && str(k.peer) && typeof k.ip === "string" && parseIpv4(k.ip) !== null && optInt(k.vlan, 1, 4094);
+    case "nat":      return str(k.from) && str(k.to) && str(k.router) && optInt(k.port, 1, 65535);
     case "vlan":     return str(k.switch) && str(k.host) && Number.isInteger(k.vlan) && optInt(k.vlan, 1, 4094);
     case "alert":    return str(k.from) && str(k.to) && str(k.contains) && optInt(k.port, 1, 65535);
   }
@@ -555,6 +563,25 @@ function evaluate(check: ScenarioCheck): boolean {
     if (!route) return because(`${router.name} has no route to ${whom}; the goal needs ${ROUTE_WORDS[want]}.`);
     return route.type === want
       || because(`${router.name} reaches ${whom} by ${ROUTE_WORDS[route.type]} (${route.network}${route.nextHop ? ` via ${route.nextHop}` : ""}); the goal needs ${ROUTE_WORDS[want]}.`);
+  }
+  if (check.kind === "nat") {
+    const from = resolve(check.from); const router = resolve(check.router);
+    if (!from) return because(missing(check.from));
+    if (!router) return because(missing(check.router));
+    if (router.type !== "router") return because(`${router.name} is not a router, so it translates nothing.`);
+    const to = flowTarget(check.to);
+    const port = check.port ?? null;
+    const mode = port == null ? "ping" : "tcp";
+    const setup = port == null ? buildPingEvents(from, to.text) : buildConnectEvents(from, to.text, port);
+    if (typeof setup === "string") return refusedFlow(from, to.text, mode, port, setup);
+    const r = run(setup, from.id, to.text, mode, port, CHECK_PURPOSE);
+    if (!r.success || !answeredByNamed(from, to, r)) return false;
+    // Both halves, by this router, for this source, in this run.
+    const own = from.config?.ipv4Address;
+    const did = (kind: "translated" | "restored") => (r.nat ?? []).some(e => e.routerId === router.id && e.kind === kind && e.insideIp === own);
+    const there = to.device?.name ?? to.text;
+    if (!did("translated")) return because(`${from.name} reached ${there}, but not through ${router.name}'s NAT: ${router.name} translated nothing in this connection. The goal needs ${router.name} to rewrite ${from.name}'s source address to its own outside address.`);
+    return did("restored") || because(`${router.name} translated ${from.name}'s packets on the way out, but the replies did not come back through it to be restored.`);
   }
   if (check.kind === "interface") {
     const router = resolve(check.router); const peer = resolve(check.peer);

@@ -654,7 +654,7 @@ describe("bench: routing", () => {
     state.links = topo.links as any;
     state.simulation = {
       status: "running", mode: "ping", events: [], log: [], transits: [],
-      pendingArp: {}, speed: 1000, autoPlay: false, stepIndex: 0,
+      pendingArp: {}, speed: 1000, autoPlay: false, stepIndex: 0, natEvents: [],
     } as any;
     const router = state.devices.find(d => d.id === "rtr-0")!;
     const ifaces = router.config.interfaces!;
@@ -669,6 +669,7 @@ describe("bench: routing", () => {
     expect(processAtRouter(router, frame, ingress.peerId)).toHaveLength(1);   // the frame is addressed to the ingress MAC, so it really routes
     results.push(bench("processAtRouter — NAT translate", () => {
       state.simulation.log.length = 0;
+      state.simulation.natEvents.length = 0;
       router.config.natTranslations = []; // fresh table each run
       processAtRouter(router, frame, ingress.peerId);
     }, { budget: 100 }));

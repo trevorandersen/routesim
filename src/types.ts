@@ -400,6 +400,20 @@ export interface NatEntry {
   lastStep?: number;   // runtime: the sim step a frame last created/used this entry (inspector flash, issue #2); not serialised
 }
 
+// One thing a router's PAT did to a packet DURING A RUN: it source-translated
+// an inside address onto its outside one on the way out, or restored the inside
+// address on a reply. A fact about that run's traffic (sim.natEvents,
+// SimResult.nat) — unlike `natTranslations`, the router's table, which keeps
+// entries from earlier runs. A scenario's `nat` goal reads these.
+export interface NatEvent {
+  routerId: string;
+  kind: "translated" | "restored";
+  protocol: NatEntry["protocol"];
+  insideIp: string;
+  outsideIp: string;
+  destIp: string;
+}
+
 // A static destination-NAT (port-forward): an outside-facing IP:port is
 // published to an inside server. `ip nat inside source static tcp …`.
 export interface PortForward {
@@ -1029,6 +1043,7 @@ export interface SimulationState {
   // Active DNAT (port-forward) sessions, per router, reset each run — records the
   // outside client of each forwarded connection so the *return* leg is matched
   // precisely (not just any traffic from the inside server's port). deviceId → sessions.
+  natEvents: NatEvent[];             // the PAT translations and restores this run made, in order (handlers/nat.ts)
   dnatSessions: Record<string, { clientIp: string; clientPort: number; insideIp: string; insidePort: number; outsideIp: string; outsidePort: number }[]>;
   // Link ids already noted as "loss ignored" this headless run — loss is
   // animated-only (checks stay deterministic), and the divergence is surfaced

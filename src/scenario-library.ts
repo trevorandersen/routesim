@@ -438,6 +438,9 @@ const natGateway: Scenario = {
     { kind: "ping", from: "PC-A", to: "ISP-SRV", label: "PC-A can ping the ISP server" },
     { kind: "tcp", from: "PC-A", to: "ISP-SRV", port: 80, label: "PC-A can reach the web server (80)" },
     { kind: "config", device: "ISP-SRV", field: "gatewayIpv4Address", equals: null, label: "The ISP server still has no route to the private LAN" },
+    // Reaching the server is not the lesson: cabled straight onto its network,
+    // PC-A reaches it with no router at all (release review V3).
+    { kind: "nat", from: "PC-A", to: "ISP-SRV", port: 80, router: "R1", label: "R1 translates PC-A's connection to the web server onto its public address" },
   ],
 };
 

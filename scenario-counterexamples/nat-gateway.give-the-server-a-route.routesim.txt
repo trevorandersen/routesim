@@ -6,6 +6,7 @@
 # what NAT is there to avoid (and not something you could do to a real ISP).
 #
 # must fail: The ISP server still has no route to the private LAN
+# must fail: R1 translates PC-A's connection to the web server onto its public address
 
 scenario load nat-gateway
 gateway ISP-SRV 203.0.113.2

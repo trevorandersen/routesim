@@ -178,6 +178,7 @@ describe("scenario import validates every check before registering (F12)", () =>
       { kind: "route", router: "R", to: "A", via: "rip", label: "l" },
       { kind: "interface", router: "R", peer: "S", ip: "10.0.0.1", vlan: 10, label: "l" },
       { kind: "vlan", switch: "S", host: "A", vlan: 10, label: "l" },
+      { kind: "nat", from: "A", to: "B", port: 80, router: "R", label: "l" },
       { kind: "ping-fail", from: "A", to: "B", label: "l" },
       { kind: "tcp", from: "A", to: "B", port: 80, label: "l" },
       { kind: "tcp-fail", from: "A", to: "B", port: 22, label: "l" },

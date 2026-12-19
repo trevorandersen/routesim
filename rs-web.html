@@ -4420,6 +4420,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       sweepLive: [],
       arpPoisoned: [],
       conntrack: {},
+      natEvents: [],
       dnatSessions: {},
       loopTrace: /* @__PURE__ */ new Set(),
       wireSteps: 0
@@ -11128,7 +11129,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     while (translations.some((t) => t.outsidePort === p)) p++;
     return p;
   }
-  function touchNat(device, entry) {
+  function touchNat(device, entry, kind) {
+    state.simulation.natEvents.push({ routerId: device.id, kind, protocol: entry.protocol, insideIp: entry.insideIp, outsideIp: entry.outsideIp, destIp: entry.destIp });
     entry.lastStep = state.simulation.stepIndex;
     if (state.configuringId === device.id) sync().syncPanel();
   }
@@ -11142,7 +11144,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         entry = { protocol: "icmp", insideIp: ipv4.srcIp, insidePort: icmp.sequence, outsideIp, outsidePort: allocNatId(translations), destIp: ipv4.dstIp };
         translations.push(entry);
       }
-      touchNat(device, entry);
+      touchNat(device, entry, "translated");
       return { ...ipv4, srcIp: outsideIp, payload: { ...icmp, sequence: entry.outsidePort } };
     }
     if (ipv4.payload.type === "tcp") {
@@ -11152,7 +11154,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         entry = { protocol: "tcp", insideIp: ipv4.srcIp, insidePort: tcp.srcPort, outsideIp, outsidePort: allocNatId(translations), destIp: ipv4.dstIp, destPort: tcp.dstPort };
         translations.push(entry);
       }
-      touchNat(device, entry);
+      touchNat(device, entry, "translated");
       return { ...ipv4, srcIp: outsideIp, payload: { ...tcp, srcPort: entry.outsidePort } };
     }
     if (ipv4.payload.type === "dns" && ipv4.payload.op === "query") {
@@ -11162,7 +11164,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         entry = { protocol: "udp", insideIp: ipv4.srcIp, insidePort: dns.id, outsideIp, outsidePort: allocNatId(translations), destIp: ipv4.dstIp };
         translations.push(entry);
       }
-      touchNat(device, entry);
+      touchNat(device, entry, "translated");
       return { ...ipv4, srcIp: outsideIp, payload: { ...dns, id: entry.outsidePort } };
     }
     return null;
@@ -11175,7 +11177,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       const icmp = ipv4.payload;
       const entry = translations.find((t) => t.protocol === "icmp" && t.outsidePort === icmp.sequence && t.destIp === ipv4.srcIp);
       if (entry) {
-        touchNat(device, entry);
+        touchNat(device, entry, "restored");
         return { ...ipv4, dstIp: entry.insideIp, payload: { ...icmp, sequence: entry.insidePort } };
       }
     }
@@ -11184,7 +11186,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       const o = icmp.original;
       const entry = translations.find((t) => t.protocol === o.proto && t.outsidePort === o.flowId && t.destIp === o.dstIp);
       if (entry) {
-        touchNat(device, entry);
+        touchNat(device, entry, "restored");
         return { ...ipv4, dstIp: entry.insideIp, payload: { ...icmp, original: { ...o, srcIp: entry.insideIp, flowId: entry.insidePort } } };
       }
     }
@@ -11192,7 +11194,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       const tcp = ipv4.payload;
       const entry = translations.find((t) => t.protocol === "tcp" && t.outsidePort === tcp.dstPort && t.destIp === ipv4.srcIp && (t.destPort == null || t.destPort === tcp.srcPort));
       if (entry) {
-        touchNat(device, entry);
+        touchNat(device, entry, "restored");
         return { ...ipv4, dstIp: entry.insideIp, payload: { ...tcp, dstPort: entry.insidePort } };
       }
     }
@@ -11200,7 +11202,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       const dns = ipv4.payload;
       const entry = translations.find((t) => t.protocol === "udp" && t.outsidePort === dns.id && t.destIp === ipv4.srcIp);
       if (entry) {
-        touchNat(device, entry);
+        touchNat(device, entry, "restored");
         return { ...ipv4, dstIp: entry.insideIp, payload: { ...dns, id: entry.insidePort } };
       }
     }
@@ -12469,6 +12471,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     sim.sweepLive = [];
     sim.arpPoisoned = [];
     sim.conntrack = {};
+    sim.natEvents = [];
     sim.dnatSessions = {};
     sim.lossNoted = /* @__PURE__ */ new Set();
     sim.loopTrace = /* @__PURE__ */ new Set();
@@ -12676,6 +12679,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       ttl: sim.pingTtl,
       responderIp: sim.pingResponderIp,
       responderId: sim.responderId,
+      nat: sim.natEvents,
       timeExceeded: sim.pingTimeExceeded,
       unreachableFrom: sim.pingUnreachableFrom,
       resolvedIp: sim.dnsResolvedIp,
@@ -20040,7 +20044,10 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     checks: [
       { kind: "ping", from: "PC-A", to: "ISP-SRV", label: "PC-A can ping the ISP server" },
       { kind: "tcp", from: "PC-A", to: "ISP-SRV", port: 80, label: "PC-A can reach the web server (80)" },
-      { kind: "config", device: "ISP-SRV", field: "gatewayIpv4Address", equals: null, label: "The ISP server still has no route to the private LAN" }
+      { kind: "config", device: "ISP-SRV", field: "gatewayIpv4Address", equals: null, label: "The ISP server still has no route to the private LAN" },
+      // Reaching the server is not the lesson: cabled straight onto its network,
+      // PC-A reaches it with no router at all (release review V3).
+      { kind: "nat", from: "PC-A", to: "ISP-SRV", port: 80, router: "R1", label: "R1 translates PC-A's connection to the web server onto its public address" }
     ]
   };
   var acrossTheInternet = {
@@ -20714,7 +20721,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   function getScenario(id) {
     return SCENARIOS.find((s) => s.id === id);
   }
-  var CHECK_KINDS = /* @__PURE__ */ new Set(["link", "config", "ping", "ping-fail", "tcp", "tcp-fail", "http", "dns", "dhcp", "dot1x", "macsec", "route", "interface", "vlan", "alert"]);
+  var CHECK_KINDS = /* @__PURE__ */ new Set(["link", "config", "ping", "ping-fail", "tcp", "tcp-fail", "http", "dns", "dhcp", "dot1x", "macsec", "route", "interface", "vlan", "nat", "alert"]);
   var str = (v) => typeof v === "string" && v.length > 0;
   var optStr = (v) => v === void 0 || str(v);
   var optInt = (v, lo, hi) => v === void 0 || Number.isInteger(v) && v >= lo && v <= hi;
@@ -20860,6 +20867,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
         return str(k.router) && str(k.to) && typeof k.via === "string" && hasOwn(ROUTE_VIA, k.via);
       case "interface":
         return str(k.router) && str(k.peer) && typeof k.ip === "string" && parseIpv4(k.ip) !== null && optInt(k.vlan, 1, 4094);
+      case "nat":
+        return str(k.from) && str(k.to) && str(k.router) && optInt(k.port, 1, 65535);
       case "vlan":
         return str(k.switch) && str(k.host) && Number.isInteger(k.vlan) && optInt(k.vlan, 1, 4094);
       case "alert":
@@ -21031,6 +21040,25 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       const route = routeTowards(router, ip);
       if (!route) return because(`${router.name} has no route to ${whom}; the goal needs ${ROUTE_WORDS[want]}.`);
       return route.type === want || because(`${router.name} reaches ${whom} by ${ROUTE_WORDS[route.type]} (${route.network}${route.nextHop ? ` via ${route.nextHop}` : ""}); the goal needs ${ROUTE_WORDS[want]}.`);
+    }
+    if (check.kind === "nat") {
+      const from = resolve(check.from);
+      const router = resolve(check.router);
+      if (!from) return because(missing(check.from));
+      if (!router) return because(missing(check.router));
+      if (router.type !== "router") return because(`${router.name} is not a router, so it translates nothing.`);
+      const to = flowTarget(check.to);
+      const port = check.port ?? null;
+      const mode = port == null ? "ping" : "tcp";
+      const setup = port == null ? buildPingEvents(from, to.text) : buildConnectEvents(from, to.text, port);
+      if (typeof setup === "string") return refusedFlow(from, to.text, mode, port, setup);
+      const r = run(setup, from.id, to.text, mode, port, CHECK_PURPOSE);
+      if (!r.success || !answeredByNamed(from, to, r)) return false;
+      const own = from.config?.ipv4Address;
+      const did = (kind) => (r.nat ?? []).some((e) => e.routerId === router.id && e.kind === kind && e.insideIp === own);
+      const there = to.device?.name ?? to.text;
+      if (!did("translated")) return because(`${from.name} reached ${there}, but not through ${router.name}'s NAT: ${router.name} translated nothing in this connection. The goal needs ${router.name} to rewrite ${from.name}'s source address to its own outside address.`);
+      return did("restored") || because(`${router.name} translated ${from.name}'s packets on the way out, but the replies did not come back through it to be restored.`);
     }
     if (check.kind === "interface") {
       const router = resolve(check.router);

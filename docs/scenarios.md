@@ -43,6 +43,7 @@ type ScenarioCheck =
   | { kind: "macsec";    a: string; b: string; label: string }              // the cable between a and b is encrypted with MACsec now
   | { kind: "route";     router: string; to: string; via: "connected" | "static" | "rip" | "ospf"; label: string }  // the route router uses towards to (a device or an address) is of this kind
   | { kind: "interface"; router: string; peer: string; ip: string; vlan?: number; label: string }  // router has a live interface on its cable to peer holding ip — the sub-interface tagged vlan, or the untagged parent
+  | { kind: "nat";       from: string; to: string; port?: number; router: string; label: string }  // the connection gets through AND router's PAT translated it out and restored it back, in this run
   | { kind: "vlan";      switch: string; host: string; vlan: number; label: string }  // host is cabled to switch on an access port in that VLAN, now
   | { kind: "alert";     from: string; to: string; port?: number; contains: string; label: string };  // a flow makes an IDS raise an alert containing the substring — an attacker `from` launches its port scan, otherwise a tcp connect (if port) or ping
 ```
@@ -94,6 +95,7 @@ A flow that is dead for another reason stays dead in the what-if, so the check f
 - A `route` check asks **how** `router` reaches `to` — the longest match in its table (`routeTowards`, routing.ts) — after RIP and OSPF have converged the way they do before every run. It sends nothing. `to` is a device (its address is used) or an address. Unmet, it says what the router does instead: `R1 reaches PC-C (192.168.3.10) by a static route (192.168.3.0/24 via 10.0.12.2); the goal needs a route learnt by RIP.`
 - An `interface` check reads the router's interface on one cable (`routerInterfaceOn`, devices.ts): the sub-interface with that `vlan` tag, or the untagged parent when none is given, must hold exactly `ip` and its cable must be up. It is the answer to "which interface", which a `route … via connected` goal does not give: that one asks only whether *some* interface covers the destination's current address (release review V2). Unmet, it says what is there: `RTR-1 has no VLAN 20 sub-interface on its cable to MSW-1.`
 - A `vlan` check reads the access VLAN of the port `host` is cabled to on `switch` **now** (`switchAccessVlan`, devices.ts; an unassigned port is VLAN 1). A trunk port, an unmanaged switch and a host that is not cabled there each fail with that reason. Isolation alone does not say which VLAN a host is in — two teams are as isolated with their ids swapped (release review V6).
+- A `nat` check runs the connection (a TCP connect to `port`, or a ping without one) and needs three things of **that run**: it got through to the device named, `router` source-translated `from`'s address on the way out, and `router` restored it on the replies. The engine reports both events as facts of the run (`SimResult.nat`, recorded where the translation happens in `handlers/nat.ts`); the goal reads those, never the display log and never the router's translation table, which belongs to whichever run last crossed it. So a router with PAT configured that the traffic goes round earns nothing: `PC-A reached ISP-SRV, but not through R1's NAT: R1 translated nothing in this connection.` (release review V3).
 - An `alert` check branches on its source. When `from` is an **attacker** (a Red Team host) it launches that host's **port scan** against `to` (`buildScanEvents(from, check.to)`, sim mode `"attack"`) — the burst of SYN probes is what an IDS rule matches; for any other source it falls back to a TCP connect when a `port` is given, else a ping. Either way the check first clears every sensor's runtime `alerts`, runs the flow headless, and passes when some IDS raised an alert containing `contains`.
 
 ## Level and tags
@@ -194,6 +196,7 @@ A `ping` goal is met by **anything** that delivers the ping. When the exercise i
 | A routing protocol, or static routing | `route` with `via` — how the router reaches the far network | `ping` between the LANs (four static routes "solve" a RIP exercise) |
 | Router sub-interfaces (router on a stick) | `interface` with `vlan` and `ip`, one per VLAN — and `vlan` for each host, so the VLANs are still two | `route … via connected` towards each host (one untagged interface covers both once they share a subnet) |
 | Which VLAN a host belongs to | `vlan` — the access VLAN of its port | isolation alone (the ids swapped isolate just as well) |
+| Address translation (PAT) | `nat` naming the router — evidence from the graded connection itself | reaching the server (cabled onto its network, the client reaches it with no router), or the router's `natRole` settings (configured is not used) |
 | A policy that isolates | `ping-fail` / `tcp-fail` with `blockedBy` | a bare `ping-fail` (any failure passes) |
 | A setting | `config` on the field | the traffic it enables |
 | Keeping what was there | `config` on what must not be given up (the access point's password), or a `…-fail` with `blockedBy` (the guest VLAN stays apart) | the repaired flow alone |
@@ -208,7 +211,7 @@ The built-in exercises were gone through for this (consolidation review 2): each
 | `static-routes` | running RIP | `route … via static` on each router |
 | `rip-convergence`, `ospf-single-area` | static routes | `route … via rip` / `via ospf` on the two end routers |
 | `router-on-a-stick` | putting both PCs in one VLAN and one subnet — and, after the first fix, adding one untagged router interface to that (release review V2) | `interface` RTR-1 → MSW-1 for VLAN 10 with 192.168.10.1 and for VLAN 20 with 192.168.20.1; `vlan` PC-A on 10 and PC-B on 20 |
-| `nat-gateway` | giving the ISP server a gateway | `config` ISP-SRV `gatewayIpv4Address == null` |
+| `nat-gateway` | giving the ISP server a gateway; cabling PC-A straight onto the server's network, with or without PAT configured on a router the traffic then goes round (release review V3) | `config` ISP-SRV `gatewayIpv4Address == null`, and `nat` PC-A → ISP-SRV:80 by R1 |
 | `wifi-join`, `troubleshoot-wifi` | taking the password off the access point | `config` AP-1 `wifiPassword` unchanged |
 | `troubleshoot-vlan` | unmanaging the switch, moving Sales to the guest VLAN, or swapping the two VLAN ids over (release review V6) | a guest PC-G on VLAN 20, `ping-fail` PC-G → PC-A `blockedBy` MSW-1, and `vlan` for each host: Sales on 10, the guest on 20 |
 

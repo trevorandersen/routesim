@@ -5527,6 +5527,21 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const [strict, bare] = aCfg ? [a, b] : [b, a];
     return `${strict?.name ?? "one end"} requires MACsec but ${bare?.name ?? "its peer"} has none configured`;
   }
+  function switchAccessVlan(sw, peer) {
+    const link = linksFor(sw.id).find((l) => !l.wireless && isPhysicalLink(l) && (l.from === peer.id || l.to === peer.id));
+    if (!link) return { state: "not-cabled" };
+    const port = sw.type === "switch" ? switchPortOfLink(sw.id, link.id) : null;
+    if (!port) return { state: "not-a-switch" };
+    const view = switchVlanView(sw);
+    if (!view.managed) return { state: "unmanaged" };
+    if ((view.portModes[port] || "access") === "trunk") return { state: "trunk", port };
+    return { state: "access", port, vlan: view.portVlans[port] || 1 };
+  }
+  function routerInterfaceOn(router, peer, vlanTag) {
+    const onCable = routerInterfacesWithNames(router, true).filter((i) => i.peerId === peer.id);
+    if (!onCable.length) return "not-cabled";
+    return onCable.find((i) => (i.config.vlanTag ?? null) === vlanTag) ?? null;
+  }
   function macsecSession(a, b) {
     const link = state.links.find((l) => l.from === a.id && l.to === b.id || l.from === b.id && l.to === a.id);
     if (!link) return { secured: false, reason: `No cable joins ${a.name} and ${b.name}.` };
@@ -19679,8 +19694,10 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       ]
     },
     checks: [
-      { kind: "route", router: "RTR-1", to: "PC-A", via: "connected", label: "RTR-1 has a sub-interface on PC-A's network (VLAN 10)" },
-      { kind: "route", router: "RTR-1", to: "PC-B", via: "connected", label: "RTR-1 has a sub-interface on PC-B's network (VLAN 20)" },
+      { kind: "interface", router: "RTR-1", peer: "MSW-1", vlan: 10, ip: "192.168.10.1", label: "RTR-1 has a VLAN 10 sub-interface with the gateway address 192.168.10.1" },
+      { kind: "interface", router: "RTR-1", peer: "MSW-1", vlan: 20, ip: "192.168.20.1", label: "RTR-1 has a VLAN 20 sub-interface with the gateway address 192.168.20.1" },
+      { kind: "vlan", switch: "MSW-1", host: "PC-A", vlan: 10, label: "PC-A is on VLAN 10" },
+      { kind: "vlan", switch: "MSW-1", host: "PC-B", vlan: 20, label: "PC-B is on VLAN 20" },
       { kind: "ping", from: "PC-A", to: "PC-B", label: "VLAN 10 can reach VLAN 20" },
       { kind: "ping", from: "PC-B", to: "PC-A", label: "VLAN 20 can reach VLAN 10" }
     ]
@@ -20691,7 +20708,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   function getScenario(id) {
     return SCENARIOS.find((s) => s.id === id);
   }
-  var CHECK_KINDS = /* @__PURE__ */ new Set(["link", "config", "ping", "ping-fail", "tcp", "tcp-fail", "http", "dns", "dhcp", "dot1x", "macsec", "route", "alert"]);
+  var CHECK_KINDS = /* @__PURE__ */ new Set(["link", "config", "ping", "ping-fail", "tcp", "tcp-fail", "http", "dns", "dhcp", "dot1x", "macsec", "route", "interface", "vlan", "alert"]);
   var str = (v) => typeof v === "string" && v.length > 0;
   var optStr = (v) => v === void 0 || str(v);
   var optInt = (v, lo, hi) => v === void 0 || Number.isInteger(v) && v >= lo && v <= hi;
@@ -20835,6 +20852,10 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
         return str(k.a) && str(k.b);
       case "route":
         return str(k.router) && str(k.to) && typeof k.via === "string" && hasOwn(ROUTE_VIA, k.via);
+      case "interface":
+        return str(k.router) && str(k.peer) && typeof k.ip === "string" && parseIpv4(k.ip) !== null && optInt(k.vlan, 1, 4094);
+      case "vlan":
+        return str(k.switch) && str(k.host) && Number.isInteger(k.vlan) && optInt(k.vlan, 1, 4094);
       case "alert":
         return str(k.from) && str(k.to) && str(k.contains) && optInt(k.port, 1, 65535);
     }
@@ -21004,6 +21025,41 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       const route = routeTowards(router, ip);
       if (!route) return because(`${router.name} has no route to ${whom}; the goal needs ${ROUTE_WORDS[want]}.`);
       return route.type === want || because(`${router.name} reaches ${whom} by ${ROUTE_WORDS[route.type]} (${route.network}${route.nextHop ? ` via ${route.nextHop}` : ""}); the goal needs ${ROUTE_WORDS[want]}.`);
+    }
+    if (check.kind === "interface") {
+      const router = resolve(check.router);
+      const peer = resolve(check.peer);
+      if (!router) return because(missing(check.router));
+      if (!peer) return because(missing(check.peer));
+      if (router.type !== "router") return because(`${router.name} is not a router, so it has no interfaces to ask about.`);
+      const tag = check.vlan ?? null;
+      const iface = routerInterfaceOn(router, peer, tag);
+      if (iface === "not-cabled") return because(`No cable joins ${router.name} and ${peer.name}.`);
+      if (!iface) return because(`${router.name} has no VLAN ${tag} sub-interface on its cable to ${peer.name}.`);
+      const which = `${router.name}'s ${tag == null ? "interface" : `VLAN ${tag} sub-interface`} to ${peer.name}`;
+      const has = iface.config.ipv4Address;
+      if (has !== check.ip) return because(`${which} has ${has ? `the address ${has}` : "no address"}; the goal needs ${check.ip}.`);
+      if (!isLiveInterface(iface)) return because(`${router.name}'s cable to ${peer.name} is shut down, so the interface on it is not up.`);
+      return true;
+    }
+    if (check.kind === "vlan") {
+      const sw = resolve(check.switch);
+      const host = resolve(check.host);
+      if (!sw) return because(missing(check.switch));
+      if (!host) return because(missing(check.host));
+      const at = switchAccessVlan(sw, host);
+      switch (at.state) {
+        case "not-cabled":
+          return because(`${host.name} is not cabled to ${sw.name}.`);
+        case "not-a-switch":
+          return because(`${sw.name} is not a switch, so it has no VLANs to put ${host.name} in.`);
+        case "unmanaged":
+          return because(`${sw.name} is unmanaged, so its ports are in no VLAN; the goal needs ${host.name} on an access port in VLAN ${check.vlan}.`);
+        case "trunk":
+          return because(`${host.name} is on ${sw.name} ${at.port}, which is a trunk port; the goal needs an access port in VLAN ${check.vlan}.`);
+        case "access":
+          return at.vlan === check.vlan || because(`${host.name} is on ${sw.name} ${at.port}, an access port in VLAN ${at.vlan}; the goal needs VLAN ${check.vlan}.`);
+      }
     }
     if (check.kind === "alert") {
       const from = resolve(check.from);

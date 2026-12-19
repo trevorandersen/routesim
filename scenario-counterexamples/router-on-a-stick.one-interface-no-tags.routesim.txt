@@ -1,0 +1,17 @@
+# Router on a stick  ·  scenario id: router-on-a-stick
+# Counterexample: one untagged interface, both PCs in its subnet
+#
+# The router is given a single untagged address, and PC-B is re-addressed and
+# moved into VLAN 10 beside PC-A. A connected route now covers both PCs, and
+# they reach each other through the switch alone — there is no sub-interface,
+# no VLAN 20 host, and nothing is routed.
+#
+# must fail: RTR-1 has a VLAN 10 sub-interface with the gateway address 192.168.10.1
+# must fail: RTR-1 has a VLAN 20 sub-interface with the gateway address 192.168.20.1
+# must fail: PC-B is on VLAN 20
+
+scenario load router-on-a-stick
+interface RTR-1 MSW-1 ip 192.168.10.1
+ip PC-B 192.168.10.20/24
+port MSW-1 Ethernet3 vlan 10
+scenario check

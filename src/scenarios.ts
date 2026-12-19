@@ -6,8 +6,8 @@
  */
 import type { Device, DeviceConfig, Link, FrameHistoryEntry, NetworkLevel, RouteEntry } from "./types";
 import { state, sync } from "./state";
-import { getDevice, isPhysicalLink, dot1xSession, macsecSession } from "./devices";
-import { routeTowards, runRipConvergence } from "./routing";
+import { getDevice, isPhysicalLink, dot1xSession, macsecSession, switchAccessVlan, routerInterfaceOn } from "./devices";
+import { routeTowards, runRipConvergence, isLiveInterface } from "./routing";
 import { runOspfConvergence } from "./ospf";
 import { parseIpv4 } from "./utils";
 import { applyConfig } from "./config";
@@ -55,6 +55,17 @@ export type ScenarioCheck =
   // before any run). It sends nothing. Reachability does not say which
   // — four static routes "solve" a RIP exercise.
   | { kind: "route"; router: string; to: string; via: RouteVia; label: string }
+  // `router` has a live interface on its cable to `peer` holding the address
+  // `ip` — the sub-interface tagged `vlan` when one is given, the untagged
+  // parent otherwise (routerInterfaceOn, devices.ts). A state check. A `route`
+  // goal towards a host says SOME interface covers the host's current address:
+  // one untagged interface, with both PCs moved into its subnet, was credited
+  // as two VLAN sub-interfaces (release review V2).
+  | { kind: "interface"; router: string; peer: string; ip: string; vlan?: number; label: string }
+  // `host` is cabled to `switch` on an access port in VLAN `vlan`, now
+  // (switchAccessVlan, devices.ts). A state check. Isolation does not say which
+  // VLAN: two teams are as isolated with their ids swapped (release review V6).
+  | { kind: "vlan"; switch: string; host: string; vlan: number; label: string }
   // An IDS sensor raises an alert containing `contains` for a flow from→to (TCP
   // when `port` is given, otherwise a ping). Used for the IDS/SPAN scenario.
   | { kind: "alert"; from: string; to: string; port?: number; contains: string; label: string };
@@ -124,7 +135,7 @@ export function getScenario(id: string | null): Scenario | undefined {
   return SCENARIOS.find(s => s.id === id);
 }
 
-const CHECK_KINDS = new Set(["link", "config", "ping", "ping-fail", "tcp", "tcp-fail", "http", "dns", "dhcp", "dot1x", "macsec", "route", "alert"]);
+const CHECK_KINDS = new Set(["link", "config", "ping", "ping-fail", "tcp", "tcp-fail", "http", "dns", "dhcp", "dot1x", "macsec", "route", "interface", "vlan", "alert"]);
 const str = (v: unknown) => typeof v === "string" && v.length > 0;
 const optStr = (v: unknown) => v === undefined || str(v);
 const optInt = (v: unknown, lo: number, hi: number) => v === undefined || (Number.isInteger(v) && (v as number) >= lo && (v as number) <= hi);
@@ -324,6 +335,8 @@ export function isValidScenarioCheck(c: unknown): c is ScenarioCheck {
     case "dot1x":    return str(k.host) && str(k.switch);
     case "macsec":   return str(k.a) && str(k.b);
     case "route":    return str(k.router) && str(k.to) && typeof k.via === "string" && hasOwn(ROUTE_VIA, k.via);
+    case "interface": return str(k.router) && str(k.peer) && typeof k.ip === "string" && parseIpv4(k.ip) !== null && optInt(k.vlan, 1, 4094);
+    case "vlan":     return str(k.switch) && str(k.host) && Number.isInteger(k.vlan) && optInt(k.vlan, 1, 4094);
     case "alert":    return str(k.from) && str(k.to) && str(k.contains) && optInt(k.port, 1, 65535);
   }
   return false;
@@ -542,6 +555,34 @@ function evaluate(check: ScenarioCheck): boolean {
     if (!route) return because(`${router.name} has no route to ${whom}; the goal needs ${ROUTE_WORDS[want]}.`);
     return route.type === want
       || because(`${router.name} reaches ${whom} by ${ROUTE_WORDS[route.type]} (${route.network}${route.nextHop ? ` via ${route.nextHop}` : ""}); the goal needs ${ROUTE_WORDS[want]}.`);
+  }
+  if (check.kind === "interface") {
+    const router = resolve(check.router); const peer = resolve(check.peer);
+    if (!router) return because(missing(check.router));
+    if (!peer) return because(missing(check.peer));
+    if (router.type !== "router") return because(`${router.name} is not a router, so it has no interfaces to ask about.`);
+    const tag = check.vlan ?? null;
+    const iface = routerInterfaceOn(router, peer, tag);
+    if (iface === "not-cabled") return because(`No cable joins ${router.name} and ${peer.name}.`);
+    if (!iface) return because(`${router.name} has no VLAN ${tag} sub-interface on its cable to ${peer.name}.`);
+    const which = `${router.name}'s ${tag == null ? "interface" : `VLAN ${tag} sub-interface`} to ${peer.name}`;
+    const has = iface.config.ipv4Address;
+    if (has !== check.ip) return because(`${which} has ${has ? `the address ${has}` : "no address"}; the goal needs ${check.ip}.`);
+    if (!isLiveInterface(iface)) return because(`${router.name}'s cable to ${peer.name} is shut down, so the interface on it is not up.`);
+    return true;
+  }
+  if (check.kind === "vlan") {
+    const sw = resolve(check.switch); const host = resolve(check.host);
+    if (!sw) return because(missing(check.switch));
+    if (!host) return because(missing(check.host));
+    const at = switchAccessVlan(sw, host);
+    switch (at.state) {
+      case "not-cabled": return because(`${host.name} is not cabled to ${sw.name}.`);
+      case "not-a-switch": return because(`${sw.name} is not a switch, so it has no VLANs to put ${host.name} in.`);
+      case "unmanaged": return because(`${sw.name} is unmanaged, so its ports are in no VLAN; the goal needs ${host.name} on an access port in VLAN ${check.vlan}.`);
+      case "trunk": return because(`${host.name} is on ${sw.name} ${at.port}, which is a trunk port; the goal needs an access port in VLAN ${check.vlan}.`);
+      case "access": return at.vlan === check.vlan || because(`${host.name} is on ${sw.name} ${at.port}, an access port in VLAN ${at.vlan}; the goal needs VLAN ${check.vlan}.`);
+    }
   }
   if (check.kind === "alert") {
     const from = resolve(check.from);

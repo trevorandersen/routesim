@@ -171,3 +171,121 @@ describe("the `spanningTree` field: a managed switch runs it unless it was turne
     expect(running("S", false).passed).toBe(false);          // suspended with the rest of management, not "off"
   });
 });
+
+// Release review V2 and V6. A `route` goal asked whether a connected route
+// existed towards each PC's CURRENT address — so one untagged interface, with
+// both PCs moved into its subnet, was credited as two VLAN sub-interfaces; and
+// an isolation goal is met by the two VLAN ids swapped over. Two goals read the
+// bindings themselves: `interface` (the router's live interface on a cable, by
+// tag and address) and `vlan` (the access VLAN of the port a host is on now).
+describe("an `interface` goal: the router's live interface on a cable, by tag and address", () => {
+  const ROAS = "router-on-a-stick";
+  const sub = (vlan: number | undefined, ip: string) => grade({ kind: "interface", router: "RTR-1", peer: "MSW-1", ip, ...(vlan == null ? {} : { vlan }) });
+  beforeEach(() => { exec(`scenario load ${ROAS}`); });
+
+  it("no interface yet: says there is none on that cable for that VLAN", () => {
+    expect(sub(10, "192.168.10.1").why).toEqual(["RTR-1 has no VLAN 10 sub-interface on its cable to MSW-1."]);
+    expect(sub(undefined, "192.168.10.1").why).toEqual(["RTR-1's interface to MSW-1 has no address; the goal needs 192.168.10.1."]);
+  });
+
+  it("the tag is part of the question: an untagged interface is not the VLAN 10 one, and the other way round", () => {
+    script("interface RTR-1 MSW-1 ip 192.168.10.1");
+    expect([sub(undefined, "192.168.10.1").passed, sub(10, "192.168.10.1").passed]).toEqual([true, false]);
+    script("interface RTR-1 MSW-1 ip 192.168.20.1 vlan 20");
+    expect([sub(20, "192.168.20.1").passed, sub(10, "192.168.20.1").passed]).toEqual([true, false]);
+  });
+
+  it("the address is part of the question: the tags swapped over meet neither", () => {
+    script("interface RTR-1 MSW-1 ip 192.168.20.1 vlan 10", "interface RTR-1 MSW-1 ip 192.168.10.1 vlan 20");
+    expect(sub(10, "192.168.10.1").why).toEqual(["RTR-1's VLAN 10 sub-interface to MSW-1 has the address 192.168.20.1; the goal needs 192.168.10.1."]);
+    expect(sub(20, "192.168.20.1").passed).toBe(false);
+  });
+
+  it("it must be live: a shut cable carries no interface", () => {
+    script("interface RTR-1 MSW-1 ip 192.168.10.1 vlan 10");
+    expect(sub(10, "192.168.10.1").passed).toBe(true);
+    script("shut RTR-1 MSW-1");
+    expect(sub(10, "192.168.10.1").why).toEqual(["RTR-1's cable to MSW-1 is shut down, so the interface on it is not up."]);
+  });
+
+  it("asked of a router, about a cable that exists", () => {
+    expect(grade({ kind: "interface", router: "PC-A", peer: "MSW-1", ip: "192.168.10.10" }).why).toEqual(["PC-A is not a router, so it has no interfaces to ask about."]);
+    expect(grade({ kind: "interface", router: "RTR-1", peer: "PC-A", ip: "192.168.10.1" }).why).toEqual(["No cable joins RTR-1 and PC-A."]);
+    expect(grade({ kind: "interface", router: "RTR-9", peer: "MSW-1", ip: "192.168.10.1" }).why).toEqual(["There is no device called RTR-9."]);
+  });
+
+  it("import: a router, a peer, an address, and a tag in range when given", () => {
+    const valid = (c: object) => isValidScenarioCheck({ kind: "interface", label: "l", ...c });
+    expect([valid({ router: "R", peer: "S", ip: "10.0.0.1" }), valid({ router: "R", peer: "S", ip: "10.0.0.1", vlan: 10 })]).toEqual([true, true]);
+    for (const bad of [{ router: "R", peer: "S" }, { router: "R", ip: "10.0.0.1" }, { peer: "S", ip: "10.0.0.1" }, { router: "R", peer: "S", ip: "10.0.0" }, { router: "R", peer: "S", ip: "10.0.0.1", vlan: 0 }, { router: "R", peer: "S", ip: "10.0.0.1", vlan: 4095 }, { router: "R", peer: "S", ip: "10.0.0.1", vlan: "10" }]) {
+      expect([JSON.stringify(bad), valid(bad)]).toEqual([JSON.stringify(bad), false]);
+    }
+  });
+});
+
+describe("a `vlan` goal: the access VLAN of the port a host is cabled to now", () => {
+  const on = (host: string, vlan: number, sw = "MSW-1") => grade({ kind: "vlan", switch: sw, host, vlan });
+  beforeEach(() => { exec("scenario load troubleshoot-vlan"); });
+
+  it("reads the port the host is on: PC-A is on 10, PC-W on 20 until its port is fixed", () => {
+    expect([on("PC-A", 10).passed, on("PC-W", 20).passed, on("PC-W", 10).passed]).toEqual([true, true, false]);
+    expect(on("PC-W", 10).why).toEqual(["PC-W is on MSW-1 Ethernet2, an access port in VLAN 20; the goal needs VLAN 10."]);
+    script("port MSW-1 Ethernet2 vlan 10");
+    expect(on("PC-W", 10).passed).toBe(true);
+  });
+
+  it("follows the cable: a host moved to another port is asked about that port", () => {
+    script("unlink PC-W MSW-1", "link MSW-1 PC-W 5 auto");
+    expect(on("PC-W", 1).passed).toBe(true);                      // an unassigned port is VLAN 1
+    expect(on("PC-W", 10).why).toEqual(["PC-W is on MSW-1 Ethernet5, an access port in VLAN 1; the goal needs VLAN 10."]);
+  });
+
+  it("a trunk port is in no one VLAN, and an unmanaged switch has none", () => {
+    script("port MSW-1 Ethernet1 mode trunk");
+    expect(on("PC-A", 10).why).toEqual(["PC-A is on MSW-1 Ethernet1, which is a trunk port; the goal needs an access port in VLAN 10."]);
+    script("managed MSW-1 off");
+    expect(on("PC-C", 10).why).toEqual(["MSW-1 is unmanaged, so its ports are in no VLAN; the goal needs PC-C on an access port in VLAN 10."]);
+  });
+
+  it("asked about a host cabled to that switch", () => {
+    script("unlink PC-C MSW-1");
+    expect(on("PC-C", 10).why).toEqual(["PC-C is not cabled to MSW-1."]);
+    expect(on("PC-A", 10, "PC-C").why).toEqual(["PC-A is not cabled to PC-C."]);
+    expect(on("PC-Z", 10).why).toEqual(["There is no device called PC-Z."]);
+  });
+
+  it("import: a switch, a host and a VLAN id in range", () => {
+    const valid = (c: object) => isValidScenarioCheck({ kind: "vlan", label: "l", ...c });
+    expect(valid({ switch: "S", host: "A", vlan: 10 })).toBe(true);
+    for (const bad of [{ switch: "S", host: "A" }, { switch: "S", vlan: 10 }, { host: "A", vlan: 10 }, { switch: "S", host: "A", vlan: 0 }, { switch: "S", host: "A", vlan: 4095 }, { switch: "S", host: "A", vlan: "10" }]) {
+      expect([JSON.stringify(bad), valid(bad)]).toEqual([JSON.stringify(bad), false]);
+    }
+  });
+});
+
+describe("router-on-a-stick grades the two sub-interfaces and the two VLANs (V2)", () => {
+  const unmet = (...lines: string[]) => {
+    exec("scenario load router-on-a-stick");
+    script(...lines);
+    const said = exec("scenario check");
+    return said.output!.filter(l => l.startsWith("✗")).map(l => l.slice(2));
+  };
+  const SUB10 = "RTR-1 has a VLAN 10 sub-interface with the gateway address 192.168.10.1", SUB20 = "RTR-1 has a VLAN 20 sub-interface with the gateway address 192.168.20.1";
+  const ONE_VLAN = ["ip PC-B 192.168.10.20/24", "port MSW-1 Ethernet3 vlan 10"];
+
+  it("the reviewer's case — one untagged interface, both PCs on VLAN 10 — credits neither sub-interface", () => {
+    expect(unmet("interface RTR-1 MSW-1 ip 192.168.10.1", ...ONE_VLAN)).toEqual([SUB10, SUB20, "PC-B is on VLAN 20"]);
+  });
+  it("one tag", () => {
+    expect(unmet("interface RTR-1 MSW-1 ip 192.168.10.1 vlan 10", ...ONE_VLAN)).toEqual([SUB20, "PC-B is on VLAN 20"]);
+  });
+  it("swapped tags", () => {
+    expect(unmet("interface RTR-1 MSW-1 ip 192.168.20.1 vlan 10", "interface RTR-1 MSW-1 ip 192.168.10.1 vlan 20")).toEqual([SUB10, SUB20, "VLAN 10 can reach VLAN 20", "VLAN 20 can reach VLAN 10"]);
+  });
+  it("both correct tags, with the PCs still on one VLAN", () => {
+    expect(unmet("interface RTR-1 MSW-1 ip 192.168.10.1 vlan 10", "interface RTR-1 MSW-1 ip 192.168.20.1 vlan 20", ...ONE_VLAN)).toEqual(["PC-B is on VLAN 20"]);
+  });
+  it("the reference solution", () => {
+    expect(unmet("interface RTR-1 MSW-1 ip 192.168.10.1 vlan 10", "interface RTR-1 MSW-1 ip 192.168.20.1 vlan 20")).toEqual([]);
+  });
+});

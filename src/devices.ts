@@ -414,6 +414,37 @@ function macsecFailureDetail(link: Link): string {
   return `${strict?.name ?? "one end"} requires MACsec but ${bare?.name ?? "its peer"} has none configured`;
 }
 
+// Which VLAN a host is in, as the switch it is cabled to has it NOW: the access
+// VLAN of the port its cable is on (an unassigned port is VLAN 1). What a
+// scenario's `vlan` goal asks (scenarios.ts). Isolation does not say this —
+// two teams are just as isolated with their VLAN ids swapped over.
+export type AccessVlan =
+  | { state: "access"; port: string; vlan: number }
+  | { state: "trunk"; port: string }
+  | { state: "unmanaged" }
+  | { state: "not-a-switch" }
+  | { state: "not-cabled" };
+export function switchAccessVlan(sw: Device, peer: Device): AccessVlan {
+  const link = linksFor(sw.id).find(l => !l.wireless && isPhysicalLink(l) && (l.from === peer.id || l.to === peer.id));
+  if (!link) return { state: "not-cabled" };
+  const port = sw.type === "switch" ? switchPortOfLink(sw.id, link.id) : null;
+  if (!port) return { state: "not-a-switch" };
+  const view = switchVlanView(sw);
+  if (!view.managed) return { state: "unmanaged" };
+  if ((view.portModes[port] || "access") === "trunk") return { state: "trunk", port };
+  return { state: "access", port, vlan: view.portVlans[port] || 1 };
+}
+
+// A router's interface on its cable to `peer` with this VLAN tag (null: the
+// untagged parent) — as the router has it now, with the cable — or why there is
+// none to speak of. What a scenario's `interface` goal asks: a connected route
+// towards a host says some interface covers its address, not which.
+export function routerInterfaceOn(router: Device, peer: Device, vlanTag: number | null): NamedRouterIface | "not-cabled" | null {
+  const onCable = routerInterfacesWithNames(router, true).filter(i => i.peerId === peer.id);
+  if (!onCable.length) return "not-cabled";
+  return onCable.find(i => (i.config.vlanTag ?? null) === vlanTag) ?? null;
+}
+
 // Is the cable between two devices encrypted right now — and if not, why, in
 // the learner's words. What a scenario's `macsec` goal asks (scenarios.ts): a
 // ping across the link says it carries data, which a link with its key removed

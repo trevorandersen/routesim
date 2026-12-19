@@ -204,7 +204,15 @@ A `ping` goal is met by **anything** that delivers the ping. When the exercise i
 | A setting | `config` on the field | the traffic it enables |
 | Keeping what was there | `config` on what must not be given up (the access point's password), or a `…-fail` with `blockedBy` (the guest VLAN stays apart) | the repaired flow alone |
 
-The built-in exercises were gone through for this (consolidation review 2): each row is an exercise a shortcut used to complete, the shortcut, and the goal that now refuses it. `vlan-segmentation` and `firewall-guard` already refused theirs (`blockedBy`) and gained only the counterexample.
+**What this does and does not establish.** A mechanism goal checks the one fact it names, at the moment of grading: that this router's interface on this cable has this tag and address, that this run was translated by this router, that this ring has a port blocked. It refuses the shortcuts listed below, each of which is held by a counterexample script; it is not a proof that no other shortcut exists, and it does not look at how the learner got there. The first pass over the exercises (consolidation review 2, released as v0.9.0-alpha) left eight shortcuts open that a release review then found — a goal read a setting where it needed the live state (V5), a route's kind where it needed its path (V2, V7), an address where it needed a device (V1), a delivery where it needed evidence from the run (V3), an encrypted link where it needed how it was keyed (V8), and isolation where it needed the VLAN (V6). The rows marked with a review id are those.
+
+Three rules came out of that:
+
+- **Ask the live question, of whoever owns the fact.** A setting says what a device would do. Whether it is doing it — powered, cabled, converged, keyed — is a query in the network model (`stpRingFault`, `routerInterfaceOn`, `switchAccessVlan`, `macsecSession`, `dot1xSession`); what a particular flow went through is a fact the engine reports about that run (`SimResult.responderId`, `SimResult.nat`). The grader compares those facts with the objective and owns none of them.
+- **A delivery goal's label says only what a delivery goal checks** (release review W1): "PC-1 can reach PC-2", never "… through the authenticated port" — that label showed green beside a port forced open. The mechanism has a goal of its own, with its own label, and `tests/mechanism-goals.test.ts` holds the built-in labels to this.
+- **The generic goals stay generic.** `ping`, `route` and `config` mean what they always did, so an imported exercise is graded as before; the stricter questions are opt-in (`nextHop`, `keying`) or goals of their own (`interface`, `vlan`, `nat`, `stp`), added where a lesson calls for them. The one change every exercise gets is V1: a goal that names a device is about that device.
+
+The built-in exercises were gone through for this: each row is an exercise a shortcut used to complete, the shortcut, and the goal that now refuses it. `vlan-segmentation` and `firewall-guard` already refused theirs (`blockedBy`) and gained only the counterexample.
 
 | Exercise | Used to be completed by | Goal added |
 |---|---|---|
@@ -216,6 +224,7 @@ The built-in exercises were gone through for this (consolidation review 2): each
 | `ospf-single-area` | leaving R2 out of OSPF, so the only path is the slow direct link (release review V7) | `route … via ospf` with `nextHop` R2 on the two end routers: the low-cost path is the one chosen |
 | `router-on-a-stick` | putting both PCs in one VLAN and one subnet — and, after the first fix, adding one untagged router interface to that (release review V2) | `interface` RTR-1 → MSW-1 for VLAN 10 with 192.168.10.1 and for VLAN 20 with 192.168.20.1; `vlan` PC-A on 10 and PC-B on 20 |
 | `nat-gateway` | giving the ISP server a gateway; cabling PC-A straight onto the server's network, with or without PAT configured on a router the traffic then goes round (release review V3) | `config` ISP-SRV `gatewayIpv4Address == null`, and `nat` PC-A → ISP-SRV:80 by R1 |
+| any exercise whose delivery goal names a device (`connect-lan`, `nat-gateway`, …) | giving the source the destination's address, so it answers itself — with the destination powered off (release review V1) | none added: `ping` / `tcp` / `http` to a named device now need that device to be the one that answered |
 | `wifi-join`, `troubleshoot-wifi` | taking the password off the access point | `config` AP-1 `wifiPassword` unchanged |
 | `troubleshoot-vlan` | unmanaging the switch, moving Sales to the guest VLAN, or swapping the two VLAN ids over (release review V6) | a guest PC-G on VLAN 20, `ping-fail` PC-G → PC-A `blockedBy` MSW-1, and `vlan` for each host: Sales on 10, the guest on 20 |
 
@@ -224,6 +233,8 @@ Graded on the outcome alone, deliberately: the cabling, DHCP, DNS and web exerci
 ### Counterexamples
 
 A reference solution proves one correct route to a pass; it cannot rule out the incorrect ones. [`scenario-counterexamples/`](../scenario-counterexamples/) holds the other half: `<id>.<what it tries>.routesim.txt`, a console script that loads the scenario, takes a shortcut round the mechanism, and ends with `scenario check`. Each names the goals it must leave unmet in `# must fail: <label>` lines. `tests/scenarios.test.ts` runs every one and requires that each step is accepted, that the exercise is **not** complete, that exactly the named goals fail (so the shortcut really does deliver what a weaker goal would have accepted) and that each failed goal says why. When an exercise's goal is a mechanism, add a counterexample for the obvious way round it.
+
+Write three kinds for an exercise that grades a mechanism: the **reference solution** (it must pass), the **simple shortcut** (the mechanism skipped), and the **partial solution plus the shortcut** — the mechanism configured correctly and then gone round, or half of it configured and the other half faked (`nat-gateway.configure-nat-then-go-round-it`, `spanning-tree.enable-then-shut-a-link`, `secure-access.pre-shared-key`). The third kind is what the first pass lacked: a goal that reads configuration passes it, and only a goal that reads the live state or the run does not.
 
 ## Solution scripts (answer key)
 

@@ -9,9 +9,20 @@ committed scope — it's a menu for "what next".
 > (2026-12) — **Groups, and exercises that grade the mechanism**: a
 > workstation group puts a set of client PCs on the canvas as one element,
 > cabled one wire each; an exercise that names a mechanism (802.1X, MACsec,
-> spanning tree, a routing protocol, NAT) now asks for it and is no longer
-> completed by a shortcut that merely delivers the ping; and a long round of
-> review fixes makes the simulator, its grader, Undo and saved files agree.
+> spanning tree, a routing protocol, NAT) now has a goal about that mechanism
+> beside the delivery, with a counterexample script for each shortcut it is
+> known to refuse; and a long round of review fixes to the simulator, its
+> grader, Undo and saved files.
+>
+> **Since the release, on `main`** (not yet released): a review of v0.9.0-alpha
+> found that those goals still accepted eight shortcuts — a named destination
+> answered by another device, router-on-a-stick with no sub-interfaces, NAT
+> with the router bypassed, spanning tree enabled on a broken ring, the VLAN
+> ids swapped, OSPF over the slow path, a pre-shared MACsec key in the
+> capstone — and that Undo merged a run's result with an edit that had been
+> put back. All are fixed, each with its regression test; what each exercise
+> checks, and what a goal does not establish, is in
+> [`docs/scenarios.md`](docs/scenarios.md#goals-that-ask-for-a-mechanism).
 >
 > **Earlier:** [`v0.8.1-alpha`](https://github.com/trevorandersen/routesim/releases/tag/v0.8.1-alpha)
 > (2026-12) — each scenario states its own level and topic tags: the chooser

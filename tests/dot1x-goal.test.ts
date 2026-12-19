@@ -15,7 +15,7 @@ import { registerNoopCallbacks, resetState } from "./helpers";
 beforeAll(() => registerNoopCallbacks());
 const ID = "port-auth-8021x";
 const SESSION = "PC-1 has authenticated on SW-1's 802.1X port";
-const PING = "PC-1 can reach PC-2 through the authenticated port";
+const PING = "PC-1 can reach PC-2";
 const SOLVE = "supplicant PC-1 emp01 Net$2024\nrun dot1x PC-1";
 const dev = (name: string) => state.devices.find(d => d.name === name)!;
 const script = (text: string) => expect(runConsoleScript(text).filter(r => !r.ok).map(r => r.output.join(" "))).toEqual([]);

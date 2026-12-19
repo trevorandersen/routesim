@@ -477,7 +477,7 @@ const acrossTheInternet: Scenario = {
     ],
   },
   checks: [
-    { kind: "http", from: "PC-A", to: "198.51.100.1", status: 200, label: "PC-A loads WEB across the internet (HTTP 200)" },
+    { kind: "http", from: "PC-A", to: "198.51.100.1", status: 200, label: "PC-A loads the page at WEB's public address (HTTP 200)" },
   ],
 };
 
@@ -530,7 +530,7 @@ const hardenGateway: Scenario = {
   },
   checks: [
     { kind: "ping-fail", from: "PC-A", to: "192.168.1.1", blockedBy: "R1", label: "R1 itself no longer answers pings" },
-    { kind: "ping", from: "PC-A", to: "PC-B", label: "Traffic through R1 still flows" },
+    { kind: "ping", from: "PC-A", to: "PC-B", label: "PC-A can still reach PC-B" },
   ],
 };
 
@@ -665,7 +665,7 @@ const troubleshootWifi: Scenario = {
   checks: [
     { kind: "config", device: "AP-1", field: "wifiPassword", equals: "tulip-2024", label: "AP-1 is still secured with its password" },
     { kind: "config", device: "LT-1", field: "wifiPassword", equals: "tulip-2024", label: "LT-1 has the correct WiFi password" },
-    { kind: "ping", from: "LT-1", to: "SRV-1", label: "LT-1 can reach SRV-1 over the WiFi" },
+    { kind: "ping", from: "LT-1", to: "SRV-1", label: "LT-1 can reach SRV-1" },
     { kind: "tcp", from: "LT-1", to: "SRV-1", port: 80, label: "LT-1 can reach the web server (80)" },
   ],
 };
@@ -692,7 +692,7 @@ const wifiDhcp: Scenario = {
   checks: [
     { kind: "config", device: "LT-1", field: "ssid", equals: "Cafe-Guest", label: "LT-1 is set to the Cafe-Guest SSID" },
     { kind: "link", a: "LT-1", b: "AP-1", label: "LT-1 is associated to AP-1" },
-    { kind: "dhcp", host: "LT-1", label: "LT-1 obtains a DHCP lease over the air" },
+    { kind: "dhcp", host: "LT-1", label: "LT-1 obtains a DHCP lease" },
   ],
 };
 
@@ -721,7 +721,7 @@ const portAuth8021x: Scenario = {
   // nobody having authenticated. The exercise is the login.
   checks: [
     { kind: "dot1x", host: "PC-1", switch: "SW-1", label: "PC-1 has authenticated on SW-1's 802.1X port" },
-    { kind: "ping", from: "PC-1", to: "PC-2", label: "PC-1 can reach PC-2 through the authenticated port" },
+    { kind: "ping", from: "PC-1", to: "PC-2", label: "PC-1 can reach PC-2" },
   ],
 };
 
@@ -747,8 +747,8 @@ const macsecLink: Scenario = {
   },
   checks: [
     { kind: "macsec", a: "SW-1", b: "SW-2", label: "The SW-1 ↔ SW-2 trunk is encrypted with MACsec" },
-    { kind: "ping", from: "PC-A", to: "PC-B", label: "PC-A can reach PC-B across the encrypted trunk" },
-    { kind: "ping", from: "PC-B", to: "PC-A", label: "PC-B can reach PC-A across the encrypted trunk" },
+    { kind: "ping", from: "PC-A", to: "PC-B", label: "PC-A can reach PC-B" },
+    { kind: "ping", from: "PC-B", to: "PC-A", label: "PC-B can reach PC-A" },
   ],
 };
 
@@ -777,7 +777,7 @@ const secureAccess: Scenario = {
     // The capstone is that ONE exchange does both: a pre-shared key typed into
     // both ends encrypts the link without the login (release review V8).
     { kind: "macsec", a: "PC-1", b: "SW-1", keying: "derived", label: "The PC-1 ↔ SW-1 link is encrypted with a MACsec key derived from the 802.1X login" },
-    { kind: "ping", from: "PC-1", to: "PC-2", label: "PC-1 reaches PC-2 over the authenticated, encrypted link" },
+    { kind: "ping", from: "PC-1", to: "PC-2", label: "PC-1 can reach PC-2" },
   ],
 };
 
@@ -892,7 +892,7 @@ const statefulFirewall: Scenario = {
     ],
   },
   checks: [
-    { kind: "tcp", from: "PC-A", to: "SRV", port: 80, label: "PC-A can still reach the web server (its replies are ESTABLISHED)" },
+    { kind: "tcp", from: "PC-A", to: "SRV", port: 80, label: "PC-A can still reach the web server (80)" },
     { kind: "tcp-fail", from: "RT", to: "PC-A", port: 22, blockedBy: "FW-1", label: "The Red Team cannot open a new connection in to PC-A" },
   ],
 };

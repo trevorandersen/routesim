@@ -161,7 +161,7 @@ describe("scenarios — no counterexample completes its exercise", () => {
     const covered = new Set(counterexamples.map(name => name.split(".")[0]));
     const mechanism = [
       "port-auth-8021x", "secure-access", "macsec-link", "spanning-tree", "nat-gateway", "wifi-join", "troubleshoot-wifi", "troubleshoot-vlan",
-      "static-routes", "rip-convergence", "ospf-single-area", "router-on-a-stick", "vlan-segmentation", "firewall-guard",
+      "static-routes", "rip-convergence", "ospf-single-area", "router-on-a-stick", "vlan-segmentation", "firewall-guard", "connect-lan",
     ];
     for (const id of mechanism) expect([...covered], `a counterexample for ${id}`).toContain(id);
   });
@@ -339,7 +339,7 @@ describe("isolation checks pass only for the taught reason (blockedBy)", () => {
       gateway PC-A 192.168.1.254
     `)).toEqual([]);
     const r = check("harden-gateway");
-    expect(r.checks.find(c => c.label.includes("still flows"))!.passed).toBe(true);   // the shortcut keeps traffic flowing
+    expect(r.checks.find(c => c.label === "PC-A can still reach PC-B")!.passed).toBe(true);   // the shortcut keeps traffic flowing
     const ping = r.checks.find(c => c.label.includes("no longer answers"))!;
     expect(ping.passed).toBe(false);
     expect(ping.note).toContain("not by R1");

@@ -8,6 +8,7 @@
 import { describe, it, expect, beforeAll, beforeEach } from "bun:test";
 import { state, networkSnapshot } from "../src/state";
 import { checkScenario, isValidScenarioCheck, scenarioIssue, type Scenario } from "../src/scenarios";
+import { CURRICULUM } from "../src/scenario-library";
 import { runConsoleCommand as exec, runConsoleScript } from "../src/commands";
 import { registerNoopCallbacks, resetState } from "./helpers";
 
@@ -487,5 +488,35 @@ describe("a `macsec` goal with `keying`: how the link came to be encrypted", () 
     exec("scenario load secure-access");
     script(...LOGIN);
     expect(exec("scenario check").ok).toBe(true);
+  });
+});
+
+// Release review W1. A delivery goal checks that a flow got through — not how.
+// "PC-1 can reach PC-2 through the authenticated port" showed green beside a
+// port forced open: the label claimed what its goal never looked at. The
+// mechanism has a goal of its own, and that one is red.
+describe("a delivery goal's label says only what a delivery goal checks (W1)", () => {
+  const DELIVERY = new Set(["ping", "tcp", "http", "dhcp", "dns"]);
+  const CLAIMS = /authenticat|encrypt|over the (air|wifi)|established|through (the|r\d)|across the|by ospf|by rip|translat|vlan \d+ (sub-)?interface|spanning tree/i;
+
+  it("no built-in delivery goal names a mechanism in its label", () => {
+    const claims = CURRICULUM.flatMap(s => s.checks.filter(c => DELIVERY.has(c.kind) && CLAIMS.test(c.label)).map(c => `${s.id}: ${c.label}`));
+    expect(claims).toEqual([]);
+  });
+
+  it("port-auth-8021x forced open: the delivery goal is met and says only that; the authentication goal is not", () => {
+    exec("scenario load port-auth-8021x");
+    script("portauth SW-1 Ethernet1 force-authorized");
+    const lines = exec("scenario check").output!;
+    expect(lines).toContain("✓ PC-1 can reach PC-2");
+    expect(lines).toContain("✗ PC-1 has authenticated on SW-1's 802.1X port");
+  });
+
+  it("secure-access with a pre-shared key: reachable is green, the derived key is red", () => {
+    exec("scenario load secure-access");
+    script("macsec PC-1 SW-1 0123456789abcdef must", "macsec SW-1 PC-1 0123456789abcdef must", "supplicant PC-1 emp01 Net$2024", "run dot1x PC-1");
+    const lines = exec("scenario check").output!;
+    expect(lines).toContain("✓ PC-1 can reach PC-2");
+    expect(lines).toContain("✗ The PC-1 ↔ SW-1 link is encrypted with a MACsec key derived from the 802.1X login");
   });
 });

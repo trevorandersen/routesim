@@ -7014,6 +7014,24 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     }
     return { participants: participants.length, roots, blocked };
   }
+  function stpRingFault(ring) {
+    for (const device of ring) {
+      if (device.type !== "switch") return { fault: "not-a-switch", device };
+      if (device.poweredOff) return { fault: "powered-off", device };
+      if (!device.config?.managed) return { fault: "unmanaged", device };
+      if (!isStpParticipant(device)) return { fault: "disabled", device };
+    }
+    const between = (a, b) => state.links.filter((l) => isPhysicalLink(l) && !l.wireless && (l.from === a.id && l.to === b.id || l.from === b.id && l.to === a.id));
+    for (let i = 0; i < ring.length; i++) {
+      const a = ring[i], b = ring[(i + 1) % ring.length];
+      const cables = between(a, b);
+      if (!cables.length) return { fault: "no-cable", a, b };
+      if (cables.every((l) => l.shutdown)) return { fault: "shut", a, b };
+    }
+    runStpConvergence();
+    const onRing = new Set(ring.map((d) => d.id));
+    return state.links.some((l) => l.stpBlocked && onRing.has(l.from) && onRing.has(l.to)) ? null : { fault: "nothing-blocked" };
+  }
   function isRootBridge(device) {
     const stp = device.config?.stp;
     return !!stp && !!stp.bridgeId && stp.bridgeId === stp.rootId;
@@ -20402,10 +20420,14 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       ]
     },
     checks: [
-      { kind: "config", device: "SW-1", field: "spanningTree", equals: true, label: "Spanning tree is running on SW-1" },
-      { kind: "config", device: "SW-2", field: "spanningTree", equals: true, label: "Spanning tree is running on SW-2" },
-      { kind: "config", device: "SW-3", field: "spanningTree", equals: true, label: "Spanning tree is running on SW-3" },
-      { kind: "ping", from: "PC-A", to: "PC-B", label: "PC-A can reach PC-B (the loop is broken)" }
+      // The setting, switch by switch — and then what it is for: with a switch
+      // powered off, or one side of the triangle shut, the setting is still on
+      // and nothing is blocked (release review V5).
+      { kind: "config", device: "SW-1", field: "spanningTree", equals: true, label: "Spanning tree is enabled on SW-1" },
+      { kind: "config", device: "SW-2", field: "spanningTree", equals: true, label: "Spanning tree is enabled on SW-2" },
+      { kind: "config", device: "SW-3", field: "spanningTree", equals: true, label: "Spanning tree is enabled on SW-3" },
+      { kind: "stp", ring: ["SW-1", "SW-2", "SW-3"], label: "The triangle is intact and spanning tree blocks one redundant port" },
+      { kind: "ping", from: "PC-A", to: "PC-B", label: "PC-A can reach PC-B (no broadcast storm)" }
     ]
   };
   var idsMonitor = {
@@ -20730,7 +20752,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   function getScenario(id) {
     return SCENARIOS.find((s) => s.id === id);
   }
-  var CHECK_KINDS = /* @__PURE__ */ new Set(["link", "config", "ping", "ping-fail", "tcp", "tcp-fail", "http", "dns", "dhcp", "dot1x", "macsec", "route", "interface", "vlan", "nat", "alert"]);
+  var CHECK_KINDS = /* @__PURE__ */ new Set(["link", "config", "ping", "ping-fail", "tcp", "tcp-fail", "http", "dns", "dhcp", "dot1x", "macsec", "route", "interface", "vlan", "nat", "stp", "alert"]);
   var str = (v) => typeof v === "string" && v.length > 0;
   var optStr = (v) => v === void 0 || str(v);
   var optInt = (v, lo, hi) => v === void 0 || Number.isInteger(v) && v >= lo && v <= hi;
@@ -20878,6 +20900,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
         return str(k.router) && str(k.peer) && typeof k.ip === "string" && parseIpv4(k.ip) !== null && optInt(k.vlan, 1, 4094);
       case "nat":
         return str(k.from) && str(k.to) && str(k.router) && optInt(k.port, 1, 65535);
+      case "stp":
+        return Array.isArray(k.ring) && k.ring.length >= 3 && k.ring.every(str) && new Set(k.ring).size === k.ring.length;
       case "vlan":
         return str(k.switch) && str(k.host) && Number.isInteger(k.vlan) && optInt(k.vlan, 1, 4094);
       case "alert":
@@ -21068,6 +21092,33 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       const there = to.device?.name ?? to.text;
       if (!did("translated")) return because(`${from.name} reached ${there}, but not through ${router.name}'s NAT: ${router.name} translated nothing in this connection. The goal needs ${router.name} to rewrite ${from.name}'s source address to its own outside address.`);
       return did("restored") || because(`${router.name} translated ${from.name}'s packets on the way out, but the replies did not come back through it to be restored.`);
+    }
+    if (check.kind === "stp") {
+      const ring = [];
+      for (const ref2 of check.ring) {
+        const d = resolve(ref2);
+        if (!d) return because(missing(ref2));
+        ring.push(d);
+      }
+      const wrong = stpRingFault(ring);
+      if (!wrong) return true;
+      const open = "the ring is open, so there is no redundant path for spanning tree to block.";
+      switch (wrong.fault) {
+        case "not-a-switch":
+          return because(`${wrong.device.name} is not a switch, so it runs no spanning tree.`);
+        case "powered-off":
+          return because(`${wrong.device.name} is powered off, so it runs no spanning tree and the ring is open.`);
+        case "unmanaged":
+          return because(`${wrong.device.name} is unmanaged, and an unmanaged switch runs no spanning tree.`);
+        case "disabled":
+          return because(`Spanning tree is switched off on ${wrong.device.name}.`);
+        case "no-cable":
+          return because(`No cable joins ${wrong.a.name} and ${wrong.b.name}: ${open}`);
+        case "shut":
+          return because(`The cable between ${wrong.a.name} and ${wrong.b.name} is shut down: ${open}`);
+        case "nothing-blocked":
+          return because("Spanning tree has not blocked a port on the ring.");
+      }
     }
     if (check.kind === "interface") {
       const router = resolve(check.router);

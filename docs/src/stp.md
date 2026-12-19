@@ -38,6 +38,7 @@ Each port gets `{ role: "root" | "designated" | "alternate", state: "forwarding"
 ## Exports
 
 - **`runStpConvergence()`** — the convergence pass; returns `{ participants, roots, blocked }` for diagnostics/benchmarks.
+- **`stpRingFault(ring)`** — what is wrong with a ring of switches as a place for spanning tree to work, or `null`: a device that is not a switch, is powered off, is unmanaged or has spanning tree off; a pair with no cable or only shut ones; or (after convergence) nothing blocked on the ring. A scenario's `stp` goal turns the fault into its reason.
 - **`isStpParticipant(device)`** — a managed switch running STP (default on).
 - **`isRootBridge(device)`** — `config.stp.bridgeId === config.stp.rootId` (drives the canvas root badge).
 - **`bridgePriority(device)`**, **`DEFAULT_BRIDGE_PRIORITY`** (32768), **`designatedPorts(device)`** (the ports the animated BPDU run advertises out of).

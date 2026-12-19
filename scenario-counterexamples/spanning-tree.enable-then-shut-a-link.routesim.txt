@@ -1,0 +1,15 @@
+# Break the loop (spanning tree)  ·  scenario id: spanning-tree
+# Counterexample: enable spanning tree, then shut one side of the triangle
+#
+# The setting is on for all three switches, but with one trunk shut there is no
+# loop: spanning tree has nothing to block, and the redundancy the triangle was
+# built for is gone.
+#
+# must fail: The triangle is intact and spanning tree blocks one redundant port
+
+scenario load spanning-tree
+stp SW-1 on
+stp SW-2 on
+stp SW-3 on
+shut SW-2 SW-3
+scenario check

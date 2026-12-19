@@ -314,3 +314,86 @@ describe("troubleshoot-vlan grades which VLAN each host is on (V6)", () => {
     expect(unmet("port MSW-1 Ethernet2 vlan 10")).toEqual([]);
   });
 });
+
+// Release review V5. "Spanning tree is running on SW-3" read the SETTING, and
+// stayed green with SW-3 powered off; and with the setting on, shutting one
+// side of the triangle left no loop and nothing blocked. An `stp` goal asks the
+// live question: the ring of switches is intact, each is a live bridge, and
+// convergence has blocked a port on one of the ring's cables. Any root will do.
+describe("an `stp` goal: a ring of live bridges with a port blocked by convergence", () => {
+  const RING = { kind: "stp", ring: ["SW-1", "SW-2", "SW-3"] };
+  const ON = ["stp SW-1 on", "stp SW-2 on", "stp SW-3 on"];
+  beforeEach(() => { exec("scenario load spanning-tree"); });
+
+  it("unmet while spanning tree is off, naming the first switch that runs none", () => {
+    expect(grade(RING).why).toEqual(["Spanning tree is switched off on SW-1."]);
+    script("stp SW-1 on", "stp SW-2 on");
+    expect(grade(RING).why).toEqual(["Spanning tree is switched off on SW-3."]);
+  });
+
+  it("met when all three run it: one cable of the ring is blocked", () => {
+    script(...ON);
+    expect(grade(RING).passed).toBe(true);
+    expect(state.links.filter(l => l.stpBlocked).length).toBe(1);
+  });
+
+  it("any valid root: whichever bridge is given the lowest priority", () => {
+    for (const root of ["SW-1", "SW-2", "SW-3"]) {
+      exec("scenario load spanning-tree");
+      script(...ON, `stp ${root} priority 4096`);
+      expect([root, grade(RING).passed]).toEqual([root, true]);
+    }
+  });
+
+  it("a powered-off switch runs nothing, whatever its setting says", () => {
+    script(...ON, "power SW-3 off");
+    expect(grade({ kind: "config", device: "SW-3", field: "spanningTree", equals: true }).passed).toBe(true);    // the setting
+    expect(grade(RING).why).toEqual(["SW-3 is powered off, so it runs no spanning tree and the ring is open."]);
+  });
+
+  it("an unmanaged switch runs none", () => {
+    script(...ON, "managed SW-2 off");
+    expect(grade(RING).why).toEqual(["SW-2 is unmanaged, and an unmanaged switch runs no spanning tree."]);
+  });
+
+  it("a shut or missing side opens the ring: there is no redundant path left to block", () => {
+    script(...ON, "shut SW-2 SW-3");
+    expect(grade(RING).why).toEqual(["The cable between SW-2 and SW-3 is shut down: the ring is open, so there is no redundant path for spanning tree to block."]);
+    exec("scenario load spanning-tree");
+    script(...ON, "unlink SW-3 SW-1");
+    expect(grade(RING).why).toEqual(["No cable joins SW-3 and SW-1: the ring is open, so there is no redundant path for spanning tree to block."]);
+  });
+
+  it("asked of switches that exist", () => {
+    expect(grade({ kind: "stp", ring: ["SW-1", "SW-2", "SW-9"] }).why).toEqual(["There is no device called SW-9."]);
+    expect(grade({ kind: "stp", ring: ["PC-A", "SW-1", "SW-2"] }).why).toEqual(["PC-A is not a switch, so it runs no spanning tree."]);
+  });
+
+  it("import: a ring of three or more distinct names", () => {
+    const valid = (c: object) => isValidScenarioCheck({ kind: "stp", label: "l", ...c });
+    expect([valid({ ring: ["A", "B", "C"] }), valid({ ring: ["A", "B", "C", "D"] })]).toEqual([true, true]);
+    for (const bad of [{}, { ring: "A" }, { ring: ["A", "B"] }, { ring: ["A", "B", "A"] }, { ring: ["A", "B", 3] }, { ring: ["A", "B", ""] }]) {
+      expect([JSON.stringify(bad), valid(bad)]).toEqual([JSON.stringify(bad), false]);
+    }
+  });
+});
+
+describe("spanning-tree grades a live, converged triangle (V5)", () => {
+  const unmet = (...lines: string[]) => {
+    exec("scenario load spanning-tree");
+    script(...lines);
+    return exec("scenario check").output!.filter(l => l.startsWith("✗")).map(l => l.slice(2));
+  };
+  const ON = ["stp SW-1 on", "stp SW-2 on", "stp SW-3 on"];
+  const BLOCKS = "The triangle is intact and spanning tree blocks one redundant port";
+  it("the reviewer's cases: enabled on all three, then SW-3 powered off, or one side shut", () => {
+    expect(unmet(...ON, "power SW-3 off")).toEqual([BLOCKS]);
+    expect(unmet(...ON, "shut SW-2 SW-3")).toEqual([BLOCKS]);
+  });
+  it("a partial solution plus the shortcut: two enabled, one side shut", () => {
+    expect(unmet("stp SW-1 on", "stp SW-2 on", "shut SW-2 SW-3")).toEqual(["Spanning tree is enabled on SW-3", BLOCKS]);
+  });
+  it("the reference solution", () => {
+    expect(unmet(...ON)).toEqual([]);
+  });
+});

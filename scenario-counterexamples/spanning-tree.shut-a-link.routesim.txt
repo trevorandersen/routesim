@@ -5,9 +5,10 @@
 # succeeds — and no redundancy either: spanning tree is still off, and the
 # next cable plugged in brings the storm back.
 #
-# must fail: Spanning tree is running on SW-1
-# must fail: Spanning tree is running on SW-2
-# must fail: Spanning tree is running on SW-3
+# must fail: Spanning tree is enabled on SW-1
+# must fail: Spanning tree is enabled on SW-2
+# must fail: Spanning tree is enabled on SW-3
+# must fail: The triangle is intact and spanning tree blocks one redundant port
 
 scenario load spanning-tree
 shut SW-1 SW-3

@@ -4,9 +4,10 @@
 # Removing a trunk breaks the loop by hand. The ping succeeds; spanning tree
 # is still off on all three bridges.
 #
-# must fail: Spanning tree is running on SW-1
-# must fail: Spanning tree is running on SW-2
-# must fail: Spanning tree is running on SW-3
+# must fail: Spanning tree is enabled on SW-1
+# must fail: Spanning tree is enabled on SW-2
+# must fail: Spanning tree is enabled on SW-3
+# must fail: The triangle is intact and spanning tree blocks one redundant port
 
 scenario load spanning-tree
 unlink SW-1 SW-3

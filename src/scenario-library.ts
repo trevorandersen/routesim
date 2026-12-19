@@ -799,10 +799,14 @@ const spanningTree: Scenario = {
     ],
   },
   checks: [
-    { kind: "config", device: "SW-1", field: "spanningTree", equals: true, label: "Spanning tree is running on SW-1" },
-    { kind: "config", device: "SW-2", field: "spanningTree", equals: true, label: "Spanning tree is running on SW-2" },
-    { kind: "config", device: "SW-3", field: "spanningTree", equals: true, label: "Spanning tree is running on SW-3" },
-    { kind: "ping", from: "PC-A", to: "PC-B", label: "PC-A can reach PC-B (the loop is broken)" },
+    // The setting, switch by switch — and then what it is for: with a switch
+    // powered off, or one side of the triangle shut, the setting is still on
+    // and nothing is blocked (release review V5).
+    { kind: "config", device: "SW-1", field: "spanningTree", equals: true, label: "Spanning tree is enabled on SW-1" },
+    { kind: "config", device: "SW-2", field: "spanningTree", equals: true, label: "Spanning tree is enabled on SW-2" },
+    { kind: "config", device: "SW-3", field: "spanningTree", equals: true, label: "Spanning tree is enabled on SW-3" },
+    { kind: "stp", ring: ["SW-1", "SW-2", "SW-3"], label: "The triangle is intact and spanning tree blocks one redundant port" },
+    { kind: "ping", from: "PC-A", to: "PC-B", label: "PC-A can reach PC-B (no broadcast storm)" },
   ],
 };
 

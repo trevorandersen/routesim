@@ -246,6 +246,36 @@ export function runStpConvergence(): { participants: number; roots: number; bloc
   return { participants: participants.length, roots, blocked };
 }
 
+// What is wrong with a ring of switches as a place for spanning tree to work —
+// or null when it is intact, every bridge on it is live, and convergence has
+// blocked a port on one of its cables. `ring` is taken in order, each switch
+// cabled to the next and the last to the first. What a scenario's `stp` goal
+// asks (scenarios.ts): the SETTING (`config.stp.enabled`) says a switch would
+// run spanning tree, not that it is powered, nor that there is a loop left for
+// it to break. Which bridge is the root is not asked.
+export type StpRingFault =
+  | { fault: "not-a-switch" | "powered-off" | "unmanaged" | "disabled"; device: Device }
+  | { fault: "no-cable" | "shut"; a: Device; b: Device }
+  | { fault: "nothing-blocked" };
+export function stpRingFault(ring: readonly Device[]): StpRingFault | null {
+  for (const device of ring) {
+    if (device.type !== "switch") return { fault: "not-a-switch", device };
+    if (device.poweredOff) return { fault: "powered-off", device };
+    if (!device.config?.managed) return { fault: "unmanaged", device };
+    if (!isStpParticipant(device)) return { fault: "disabled", device };
+  }
+  const between = (a: Device, b: Device) => state.links.filter(l => isPhysicalLink(l) && !l.wireless && ((l.from === a.id && l.to === b.id) || (l.from === b.id && l.to === a.id)));
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[i], b = ring[(i + 1) % ring.length];
+    const cables = between(a, b);
+    if (!cables.length) return { fault: "no-cable", a, b };
+    if (cables.every(l => l.shutdown)) return { fault: "shut", a, b };
+  }
+  runStpConvergence();
+  const onRing = new Set(ring.map(d => d.id));
+  return state.links.some(l => l.stpBlocked && onRing.has(l.from) && onRing.has(l.to)) ? null : { fault: "nothing-blocked" };
+}
+
 // Is this switch the root of its spanning tree? (Used by the canvas badge.)
 export function isRootBridge(device: Device): boolean {
   const stp = device.config?.stp;

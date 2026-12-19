@@ -1,0 +1,15 @@
+# Break the loop (spanning tree)  ·  scenario id: spanning-tree
+# Counterexample: enable spanning tree, then switch SW-3 off
+#
+# SW-3's setting still says spanning tree is on, but a switch without power
+# runs nothing. The storm is gone because the triangle is: two switches and
+# one cable are left.
+#
+# must fail: The triangle is intact and spanning tree blocks one redundant port
+
+scenario load spanning-tree
+stp SW-1 on
+stp SW-2 on
+stp SW-3 on
+power SW-3 off
+scenario check

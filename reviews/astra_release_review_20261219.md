@@ -140,7 +140,7 @@ The record of what has been done about the findings; the review above is left as
 | ID | Finding | Status | Commit |
 |---|---|---|---|
 | V1 | A different device can satisfy a named destination | Fixed | `53ceb45` |
-| V2 | The router lab credits two absent subinterfaces | Open | |
+| V2 | The router lab credits two absent subinterfaces | Fixed | `f05bbe6` |
 | V3 | The NAT exercise can be completed without R1 | Open | |
 | V4 | Undo merges a DHCP lease with the last of two real edits | Open | |
 | V5 | `spanning-tree` credits a powered-off bridge, and a triangle with no blocked port | Open | |

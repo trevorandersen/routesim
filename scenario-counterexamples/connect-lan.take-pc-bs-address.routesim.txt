@@ -1,0 +1,14 @@
+# Connect a LAN  ·  scenario id: connect-lan
+# Counterexample: give PC-A the address of PC-B
+#
+# Both cables are in, PC-B is switched off, and PC-A is given PC-B's address:
+# PC-A answers its own ping. Nothing reached PC-B.
+#
+# must fail: PC-A can ping PC-B
+
+scenario load connect-lan
+link PC-A Switch-1
+link PC-B Switch-1
+power PC-B off
+ip PC-A 192.168.1.20/24
+scenario check

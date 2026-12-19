@@ -116,6 +116,7 @@ export function processAtComputer(device: Device, frame: EthernetFrame, fromDevi
         }
         // ICMP Echo Request — send reply
         logStep(device, "sim-icmp", `Received ICMP Echo Request from ${ipv4.srcIp} — sending Reply`);
+        sim.answeredBy = device.id;
         const seq = ipv4.payload.sequence;
         emitHostReply(device, config, hostReplyPath(config, ipv4.srcIp, frame.srcMac),
           dstMac => createIcmpEchoReply(config.macAddress || "", dstMac, config.ipv4Address || "", ipv4.srcIp, 64, frame.vlanTag, seq),
@@ -126,6 +127,7 @@ export function processAtComputer(device: Device, frame: EthernetFrame, fromDevi
           sim.pingSuccess = true;
           sim.pingTtl = ipv4.ttl;
           sim.pingResponderIp = ipv4.srcIp;
+          sim.responderId = sim.answeredBy;
           logStep(device, "sim-icmp", `Received ICMP Echo Reply from ${ipv4.srcIp} (TTL=${ipv4.ttl})`);
           // Don't generate outgoing — simulation will end after this step
         }
@@ -158,6 +160,7 @@ export function processAtComputer(device: Device, frame: EthernetFrame, fromDevi
         learnOnLinkArp(config, ipv4.srcIp, frame.srcMac);
         if (listening) {
           logStep(device, "sim-tcp", `TCP SYN on port ${tcp.dstPort} — sending SYN-ACK`);
+          sim.answeredBy = device.id;
           emitHostReply(device, config, hostReplyPath(config, ipv4.srcIp, frame.srcMac),
             dstMac => createTcpSegment(config.macAddress || "", dstMac, config.ipv4Address || "", ipv4.srcIp, tcp.dstPort, tcp.srcPort, "syn-ack", 64, frame.vlanTag),
             fromDeviceId, outgoing, frame.vlanTag);
@@ -172,6 +175,7 @@ export function processAtComputer(device: Device, frame: EthernetFrame, fromDevi
         if (device.id === sim.originDeviceId) {
           sim.tcpSuccess = true;
           sim.pingResponderIp = ipv4.srcIp;
+          sim.responderId = sim.answeredBy;
         }
         outgoing.push({ frame: createTcpSegment(config.macAddress || "", frame.srcMac, config.ipv4Address || "", ipv4.srcIp, tcp.dstPort, tcp.srcPort, "ack", 64, frame.vlanTag), toDeviceId: fromDeviceId! });
         // HTTP: once the connection is up, the client immediately sends its GET.
@@ -192,6 +196,7 @@ export function processAtComputer(device: Device, frame: EthernetFrame, fromDevi
         if (config.httpEnabled && tcp.dstPort === 80) {
           const title = config.httpTitle || `${device.name} — RouteSim web server`;
           logStep(device, "sim-tcp", `HTTP ${tcp.http.method} ${tcp.http.path} → 200 OK`);
+          sim.answeredBy = device.id;
           emitHostReply(device, config, hostReplyPath(config, ipv4.srcIp, frame.srcMac), dstMac => createHttpResponse(config.macAddress || "", dstMac, config.ipv4Address || "", ipv4.srcIp, tcp.dstPort, tcp.srcPort, 200, "OK", title, 64, frame.vlanTag), fromDeviceId, outgoing, frame.vlanTag);
         } else {
           logStep(device, "sim-drop", `HTTP ${tcp.http.method} ${tcp.http.path} on port ${tcp.dstPort} — no web service (no response)`);
@@ -199,6 +204,7 @@ export function processAtComputer(device: Device, frame: EthernetFrame, fromDevi
       } else if (tcp.flags === "ack" && tcp.http?.kind === "response") {
         // Client side: the HTTP response came back.
         if (device.id === sim.originDeviceId) {
+          sim.responderId = sim.answeredBy;
           sim.httpStatus = tcp.http.status ?? null;
           sim.httpStatusText = tcp.http.statusText ?? null;
           sim.httpServerTitle = tcp.http.title ?? null;
@@ -328,6 +334,7 @@ export function answerOwnAddress(device: Device, flow: "ping" | "tcp" | "http" |
     sim.pingSuccess = true;
     sim.pingTtl = 64;
     sim.pingResponderIp = ip;
+    sim.responderId = device.id;
     logStep(device, "sim-icmp", `${own} — answered by ${device.name} itself, nothing is sent on the wire`);
     return [];
   }
@@ -339,6 +346,7 @@ export function answerOwnAddress(device: Device, flow: "ping" | "tcp" | "http" |
   }
   sim.tcpSuccess = true;
   sim.pingResponderIp = ip;
+  sim.responderId = device.id;
   logStep(device, "sim-tcp", `${own} — connected to port ${to} on ${device.name} itself, nothing is sent on the wire`);
   if (flow !== "http") return [];
   if (!config.httpEnabled || to !== 80) {

@@ -474,7 +474,8 @@ function evaluate(check: ScenarioCheck): boolean {
   if (check.kind === "http") {
     const from = resolve(check.from);
     if (!from) return because(missing(check.from));
-    const to = resolve(check.to)?.config?.ipv4Address || check.to;
+    const target = flowTarget(check.to);
+    const to = target.text;
     const setup = buildHttpEvents(from, to, 80, check.path || "/");
     if (typeof setup === "string") return refusedFlow(from, to, "http", 80, setup);
     const r = run(setup, from.id, to, "http", 80, CHECK_PURPOSE);
@@ -483,7 +484,7 @@ function evaluate(check: ScenarioCheck): boolean {
       checkWhy = [r.httpStatus != null ? `The server answered ${r.httpStatus}${check.status != null ? `; the goal needs ${check.status}` : ""}.`
         : `${from.name} reached port 80 but no web service answered the GET.`];
     }
-    return good;
+    return good && answeredByNamed(from, target, r);
   }
   if (check.kind === "dns") {
     const from = resolve(check.from);
@@ -572,24 +573,54 @@ function evaluate(check: ScenarioCheck): boolean {
 
 // ── Isolation checks ─────────────────────────────────────────────────────────
 
+// Where a goal's flow is going, as its author wrote it. A DEVICE: the flow is
+// sent to the address it has now, and the goal is about that device — only its
+// own answer meets it. Or text: an address or a DNS name, and the goal is about
+// whoever holds or resolves to it. (A device with no address of its own — a
+// router, an unaddressed host — is looked up by name, like any other name.)
+//
+// The grader used to keep only the address, so a named goal was met by anything
+// that answered for it: the client given the server's address answers itself in
+// zero steps, with the server powered off (release review V1).
+interface FlowTarget { text: string; device: Device | null }
+function flowTarget(ref: string): FlowTarget {
+  const device = resolve(ref);
+  const ip = device?.config?.ipv4Address;
+  return device && ip ? { text: ip, device } : { text: ref, device: null };
+}
+// A flow that succeeded: was it answered by the device the goal names? The
+// engine says who answered (SimResult.responderId — the origin, for an address
+// of its own); the simulator's verdict on the ADDRESS is right either way, and
+// is what a goal that names an address still gets.
+function answeredByNamed(from: Device, to: FlowTarget, r: SimResult): boolean {
+  const named = to.device;
+  if (!named || r.responderId === named.id) return true;
+  const who = r.responderId ? getDevice(r.responderId) : undefined;
+  checkHint = null;
+  return because(who?.id === from.id
+    ? `${from.name} answered itself: it holds ${named.name}'s address (${to.text}), so nothing was sent to ${named.name}. The goal is about ${named.name}.`
+    : `${who?.name ?? "Another device"} answered for ${to.text}, not ${named.name}: the goal is about ${named.name}.`);
+}
+
 function pingSucceeds(fromRef: string, toRef: string): boolean {
   const from = resolve(fromRef);
   if (!from) return because(missing(fromRef));
-  const to = resolve(toRef)?.config?.ipv4Address || toRef;
-  const setup = buildPingEvents(from, to);
-  if (typeof setup === "string") return refusedFlow(from, to, "ping", null, setup);
-  return run(setup, from.id, to, "ping", null, CHECK_PURPOSE).success;
+  const to = flowTarget(toRef);
+  const setup = buildPingEvents(from, to.text);
+  if (typeof setup === "string") return refusedFlow(from, to.text, "ping", null, setup);
+  const r = run(setup, from.id, to.text, "ping", null, CHECK_PURPOSE);
+  return r.success && answeredByNamed(from, to, r);
 }
 
 function tcpSucceeds(fromRef: string, toRef: string, port: number): boolean {
   const from = resolve(fromRef);
   if (!from) return because(missing(fromRef));
-  const to = resolve(toRef)?.config?.ipv4Address || toRef;
-  const setup = buildConnectEvents(from, to, port);
-  if (typeof setup === "string") return refusedFlow(from, to, "tcp", port, setup);
-  const r = run(setup, from.id, to, "tcp", port, CHECK_PURPOSE);
-  if (!r.success && r.refused && !checkWhy.length) checkWhy = [`${to} refused the connection: nothing listens on port ${port} there (it answered RST).`];
-  return r.success;
+  const to = flowTarget(toRef);
+  const setup = buildConnectEvents(from, to.text, port);
+  if (typeof setup === "string") return refusedFlow(from, to.text, "tcp", port, setup);
+  const r = run(setup, from.id, to.text, "tcp", port, CHECK_PURPOSE);
+  if (!r.success && r.refused && !checkWhy.length) checkWhy = [`${to.text} refused the connection: nothing listens on port ${port} there (it answered RST).`];
+  return r.success && answeredByNamed(from, to, r);
 }
 
 // Take a device's traffic policy out of the way, in place, and name what was

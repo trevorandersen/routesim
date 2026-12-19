@@ -1,0 +1,14 @@
+# NAT gateway  ·  scenario id: nat-gateway
+# Counterexample: give the client the server's address
+#
+# A host answers for its own address without sending anything, so PC-A "reaches"
+# 203.0.113.10 in zero steps — with the ISP server switched off. The goals name
+# the server, and it answered nothing.
+#
+# must fail: PC-A can ping the ISP server
+# must fail: PC-A can reach the web server (80)
+
+scenario load nat-gateway
+power ISP-SRV off
+ip PC-A 203.0.113.10/24
+scenario check

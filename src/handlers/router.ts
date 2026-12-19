@@ -106,6 +106,7 @@ export function processAtInternet(device: Device, frame: EthernetFrame, fromDevi
     const inner = ipv4.payload;
     if (inner.type === "icmp" && inner.icmpType === 8) {
       logStep(device, "sim-icmp", `Received ICMP Echo Request for the internet gateway (${ipv4.dstIp}) — sending Reply`);
+      state.simulation.answeredBy = device.id;
       out.push({ frame: createIcmpEchoReply(cloudMac, frame.srcMac, ipv4.dstIp, ipv4.srcIp, 64, null, inner.sequence), toDeviceId: fromDeviceId });
     } else if ((inner.type === "tcp" && inner.flags === "syn") || (inner.type === "dns" && inner.op === "query")) {
       logStep(device, "sim-drop", inner.type === "tcp"
@@ -406,6 +407,7 @@ function routeIpv4Frame(device: Device, frame: EthernetFrame, ifaces: RouterInte
     const inner = ipv4.payload;
     if (inner.type === "icmp" && inner.icmpType === 8) {
       logStep(device, "sim-icmp", `Received ICMP Echo Request for self (${ipv4.dstIp}) — sending Reply`);
+      state.simulation.answeredBy = device.id;
       const reply = createIcmpEchoReply(
         ingressIface.macAddress, frame.srcMac,
         ipv4.dstIp, ipv4.srcIp,

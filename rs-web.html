@@ -4913,7 +4913,10 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   function pushUndoSnapshot(snapshot) {
     let cost = null;
     const earlier = runInFlight && runEditedFrom ? !sameBarSelection(runEditedFrom.snapshot, snapshot) : false;
-    if (earlier) runPoint = null;
+    if (earlier) {
+      runPoint = null;
+      runEditCommitted = true;
+    }
     if (runInFlight && !runEditedFrom) runEditedFrom = { snapshot, selection: currentSelection() };
     if (!(runPoint && topUndo() === runPoint.snapshot)) cost = pushSnapshot(snapshot);
     if (cost) {
@@ -4939,6 +4942,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   var runInsideComposite = false;
   var runInFlight = false;
   var runEditedFrom = null;
+  var runEditCommitted = false;
   var unpushed = null;
   var lastWithdrawn = null;
   function undoMark() {
@@ -4969,6 +4973,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   function pushRunUndo() {
     runInFlight = true;
     runEditedFrom = null;
+    runEditCommitted = false;
     if (state.isApplyingCompositeChange) {
       runInsideComposite = true;
       return;
@@ -4981,8 +4986,11 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   function splitRunUndo() {
     const from = runEditedFrom;
     if (!from) return;
+    const committed = runEditCommitted;
     runEditedFrom = null;
-    if (!runInFlight || sameNetwork(from.snapshot, networkSnapshot(from.selection))) return;
+    runEditCommitted = false;
+    if (!runInFlight) return;
+    if (!committed && sameNetwork(from.snapshot, networkSnapshot(from.selection))) return;
     runPoint = pushSnapshot(networkSnapshot());
     editPoint = null;
     syncUndoButton();
@@ -5017,6 +5025,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     editPoint = runPoint = null;
     runInsideComposite = runInFlight = false;
     runEditedFrom = unpushed = null;
+    runEditCommitted = false;
   }
   function sameBarSelection(a, b) {
     if (a === b) return true;

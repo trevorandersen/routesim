@@ -723,7 +723,9 @@ export function pushUndo(edit = true): void {
 export function pushUndoSnapshot(snapshot: string): UndoPoint | null {
   let cost: UndoPoint | null = null;
   const earlier = runInFlight && runEditedFrom ? !sameBarSelection(runEditedFrom.snapshot, snapshot) : false;
-  if (earlier) runPoint = null;   // an earlier edit under this run was real and has the run's point: this one takes its own
+  // An earlier edit under this run was real and has the run's point: this one
+  // takes its own, and the run will take a new one when it next does anything.
+  if (earlier) { runPoint = null; runEditCommitted = true; }
   if (runInFlight && !runEditedFrom) runEditedFrom = { snapshot, selection: currentSelection() };
   if (!(runPoint && topUndo() === runPoint.snapshot)) cost = pushSnapshot(snapshot);
   if (cost) { editPoint = cost; undoPoints++; }
@@ -780,6 +782,14 @@ let runInFlight = false;                   // between pushRunUndo and the run's 
 // The network before the first edit made under the run in flight — until the
 // run's next step, where it is asked whether that edit changed anything.
 let runEditedFrom: { snapshot: string; selection: Selection } | null = null;
+// A real edit has COMMITTED under the run in flight since its last step: it was
+// seen to have changed the network when the next edit began. That stays true
+// whatever the later edits do — one that puts the value back is a second real
+// edit, and the network being what it was before the first says nothing about
+// what happened in between. Comparing only the two ends lost the run its next
+// point: a server moved away and back while a DHCP request was paused left the
+// lease to be undone together with the second move (release review V4).
+let runEditCommitted = false;
 // An edit that took no point because the top of the stack already held the
 // network: what the edit counter was before it.
 let unpushed: { mark: number; edits: number; snapshot: string; selection: Selection } | null = null;
@@ -815,6 +825,7 @@ export function retractEmptyUndo(mark: number): boolean {
 export function pushRunUndo(): void {
   runInFlight = true;
   runEditedFrom = null;
+  runEditCommitted = false;
   if (state.isApplyingCompositeChange) { runInsideComposite = true; return; }
   // If the network is already the top of the stack (the command that starts
   // this run took a point and has changed nothing), the run takes that one over.
@@ -832,11 +843,19 @@ export function pushRunUndo(): void {
 // what the run did since, and the next takes back the edit. They used to come
 // back together: a server moved while a DHCP request was in flight lost its
 // move and the client's lease to a single Undo (consolidation review 3).
+//
+// "Real" is asked of the edits, not of the two ends: once one has committed
+// (runEditCommitted) the run needs its new point even if a later edit put the
+// network back as it was — and the point is taken at the network as the LATEST
+// edit left it, which is what the rest of the run changes (release review V4).
 export function splitRunUndo(): void {
   const from = runEditedFrom;
   if (!from) return;
+  const committed = runEditCommitted;
   runEditedFrom = null;
-  if (!runInFlight || sameNetwork(from.snapshot, networkSnapshot(from.selection))) return;
+  runEditCommitted = false;
+  if (!runInFlight) return;
+  if (!committed && sameNetwork(from.snapshot, networkSnapshot(from.selection))) return;
   runPoint = pushSnapshot(networkSnapshot());
   editPoint = null;   // the top is the run's: no command may withdraw it
   syncUndoButton();
@@ -883,6 +902,7 @@ function releaseUndoPoints(): void {
   editPoint = runPoint = null;
   runInsideComposite = runInFlight = false;
   runEditedFrom = unpushed = null;
+  runEditCommitted = false;
 }
 
 // Two snapshots of the same network, whatever is selected in each (a snapshot

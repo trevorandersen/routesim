@@ -139,7 +139,7 @@ The record of what has been done about the findings; the review above is left as
 
 | ID | Finding | Status | Commit |
 |---|---|---|---|
-| V1 | A different device can satisfy a named destination | Open | |
+| V1 | A different device can satisfy a named destination | Fixed | `53ceb45` |
 | V2 | The router lab credits two absent subinterfaces | Open | |
 | V3 | The NAT exercise can be completed without R1 | Open | |
 | V4 | Undo merges a DHCP lease with the last of two real edits | Open | |

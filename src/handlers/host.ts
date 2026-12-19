@@ -9,7 +9,7 @@ import type { EthernetFrame, ArpPayload, Ipv4Payload, DhcpPayload, TcpPayload, D
 import { state } from "../state";
 import { assignIpv4 } from "../devices";
 import { normaliseDhcpLeases } from "../normalise";
-import { sameSubnet, prefixOf, hostRoute, normaliseMacAddress } from "../utils";
+import { sameSubnet, prefixOf, setPrefix, hostRoute, normaliseMacAddress } from "../utils";
 import { createArpRequest, createArpReply, createIcmpEchoRequest, createIcmpEchoReply, createIcmpDestUnreachable, icmpOriginalOf, createDhcpOffer, createDhcpRequest, createDhcpAck, createTcpSegment, createHttpRequest, createHttpResponse, createDnsResponse, BROADCAST_MAC, frameLabel } from "../frame";
 import { hostnameToIp } from "../simulation";
 import { forwardIntercepted, recordArpPoison } from "../security/offensive/engine-logic";
@@ -247,7 +247,7 @@ export function processAtComputer(device: Device, frame: EthernetFrame, fromDevi
         logStep(device, "sim-dhcp", `Received DHCP ACK: assigned ${dhcp.assignedIp}, gateway ${dhcp.gatewayIp}`);
         assignIpv4(config, dhcp.assignedIp || "");   // a new lease: neighbours forget the address it had
         config.ipSource = "dhcp";
-        if (dhcp.prefixLength != null) config.prefixLength = dhcp.prefixLength; // subnet-mask option
+        setPrefix(config, dhcp.prefixLength);   // subnet-mask option (one already in effect is left as it is)
         config.gatewayIpv4Address = dhcp.gatewayIp || "";
         if (dhcp.dnsServerIp) config.dnsServerIp = dhcp.dnsServerIp; // DNS option (6)
         // Learn router MAC in ARP table — but only when the box that answered

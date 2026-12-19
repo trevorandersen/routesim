@@ -74,6 +74,18 @@ export function prefixOf(holder: { prefixLength?: number } | null | undefined): 
   return clampPrefixLength(holder?.prefixLength);
 }
 
+// State a host's or an interface's prefix length — every door that takes an
+// "address/prefix" comes through here. A prefix that is already in effect is
+// left as it is, and that includes the /24 an unstated one means: storing that
+// 24 changed nothing but the stored form, yet made the network compare as
+// edited — an undo point whose Undo did nothing to see, and a lost Redo, for
+// retyping an address (every host of a built-in scenario has an unstated mask).
+export function setPrefix(holder: { prefixLength?: number }, prefixLength: number | null | undefined): void {
+  if (prefixLength == null) return;
+  const prefix = clampPrefixLength(prefixLength);
+  if (prefix !== prefixOf(holder)) holder.prefixLength = prefix;
+}
+
 // ── A host's next hop ────────────────────────────────────────────────────────
 // Where a single-NIC host sends a packet for `dstIp`: nowhere (its own
 // address), straight to the destination (on its subnet), to its default gateway

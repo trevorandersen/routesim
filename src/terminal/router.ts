@@ -5,7 +5,7 @@
  */
 import type { Device, TerminalSession, MutationResult, RouterInterface, RouteEntry } from "../types";
 import { state, sync, pushUndo } from "../state";
-import { isValidIpv4, parseIpv4Token, normaliseVlanId, prefixOf, clampPrefixLength, networkOf } from "../utils";
+import { isValidIpv4, parseIpv4Token, normaliseVlanId, prefixOf, setPrefix, networkOf } from "../utils";
 import { normaliseArpTable, normaliseDhcpLeases, normaliseStaticRoutes, normaliseRipConfig, normaliseOspfConfig, isOspfCost } from "../normalise";
 import { buildOspfTopology, ospfNeighbours, ospfAdjacencyNotes, ospfAreaText, parseOspfArea, isOspfAbr, ospfDatabase, ospfLsaKey, OSPF_REFERENCE_MBPS } from "../ospf";
 import { routerInterfacesWithNames, routerInterfaceFor, routerInterfaceForName, routerInterfaceByName, uncabledSubInterfaceFor, applyHostname, linkedPortsFor, assignIpv4 } from "../devices";
@@ -292,7 +292,7 @@ export function setRouterInterfaceIp(router: Device, peerId: string, address: st
   pushUndo();
   const iface = routerInterfaceFor(router, peerId, vlanTag);
   assignIpv4(iface, parsed.address);   // neighbours forget the address it had (devices.ts)
-  if (parsed.prefixLength != null) iface.prefixLength = clampPrefixLength(parsed.prefixLength);
+  setPrefix(iface, parsed.prefixLength);
   sync().syncPanel();
   sync().render();
   return "";
@@ -313,7 +313,7 @@ export function setUncabledRouterInterfaceIp(router: Device, name: string, addre
   // one was checked to exist just above.
   const iface = routerInterfaceForName(router, name, vlanTag)!;
   assignIpv4(iface, parsed ? parsed.address : "");
-  if (parsed?.prefixLength != null) iface.prefixLength = clampPrefixLength(parsed.prefixLength);
+  setPrefix(iface, parsed?.prefixLength);
   sync().syncPanel();
   sync().render();
   return "";

@@ -310,6 +310,34 @@ describe("a command that changes nothing, typed while a run is paused, leaves th
     });
   }
 
+  // The hosts above were given "/24" when they were addressed. One that was not
+  // uses /24 all the same, and being told so is no edit either — it used to
+  // store the 24, and so count as one (every built-in scenario's hosts are such).
+  it("the mask a host already uses, stated for the first time: the same", () => {
+    script(`
+      add computer A at 100 100
+      add computer B at 500 100
+      link A B
+      ip A 10.0.0.1
+      ip B 10.0.0.2
+      run ping A B
+      move B 700 300
+      undo`);
+    const before = bare(), history = depth();
+    expect(history[1]).toBe(1);
+    exec("ping A B");
+    exec("pause");
+    expect(exec("ip A 10.0.0.1/24").output).toEqual(["Assigned 10.0.0.1/24 to eth0."]);
+    expect(state.simulation.status).toBe("paused");
+    exec("play");
+    finish();
+    expect(bare()).toBe(before);
+    expect(depth()).toEqual(history);
+    expect(exec("why 1").output!.join("\n")).not.toContain("has been edited");
+    expect(exec("redo").output).toEqual(["Redone."]);
+    expect(at("B")).toEqual([700, 300]);
+  });
+
   it("the same once the run has changed something: the run keeps its one point", () => {
     script(PAIR);
     const cold = networkSnapshot();

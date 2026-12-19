@@ -235,14 +235,15 @@ const WIFI: FieldHolder = { has: d => d.type === "laptop" || d.type === "access-
 interface ConfigField {
   kind: ConfigFieldKind;
   holder: FieldHolder;      // applies
-  unset?: unknown;          // default: what the field reads as when nothing is stored (a flag nobody has touched)
+  unset?: unknown;          // default: what the field reads as when nothing is stored (a flag nobody has touched, a mask nobody stated)
   read?: (config: Record<string, unknown>) => unknown;   // where the value is kept, when not in a property of the field's own name
   label?: string;           // what a failed goal calls it, when not its own name
 }
 const text = (holder: FieldHolder): ConfigField => ({ kind: "text", holder });
 const flag = (holder: FieldHolder, unset = false): ConfigField => ({ kind: "flag", holder, unset });
 const CONFIG_FIELDS: Readonly<Record<string, ConfigField>> = {
-  ipv4Address: text(HOSTS), prefixLength: { kind: "number", holder: HOSTS }, ipSource: text(HOSTS), gatewayIpv4Address: text(HOSTS),
+  ipv4Address: text(HOSTS), ipSource: text(HOSTS), gatewayIpv4Address: text(HOSTS),
+  prefixLength: { kind: "number", holder: HOSTS, unset: 24 },   // a mask nobody stated is /24 (prefixOf)
   macAddress: text({ has: d => isHost(d.type) || (d.type === "switch" && !!d.config?.managed), who: "a computer, laptop, server or managed switch" }),
   dnsServerIp: text(HOSTS),
   openPorts: { kind: "numbers", holder: HOSTS },
@@ -288,7 +289,10 @@ function configVerdict(device: Device, name: string, equals: unknown): { met: tr
   const field = CONFIG_FIELDS[name], kind = CONFIG_KINDS[field.kind];
   const config = (device.config ?? {}) as Record<string, unknown>;
   const held = field.read ? field.read(config) : config[name];
-  const stored = held === undefined && field.unset !== undefined ? field.unset : held;   // an untouched field is what it is in effect
+  // An untouched field is what it is in effect — when the goal asks for a value.
+  // A goal that asks for "not set" is asking whether anyone set it, and reads
+  // what is stored (so `prefixLength == null` means what it always did).
+  const stored = held === undefined && field.unset !== undefined && !notSet(equals) ? field.unset : held;
   if (kind.matches(stored, equals)) return { met: true };
   return { met: false, reason: `${device.name}'s ${field.label ?? name} is ${kind.show(stored)}; the goal needs ${(kind.need ?? kind.show)(equals)}.` };
 }

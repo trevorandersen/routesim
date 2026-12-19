@@ -5,7 +5,7 @@
 // flood out of every port (review R4). The undo history cannot show this: a
 // snapshot leaves learnt switch entries out on purpose.
 import { describe, it, expect, beforeAll, beforeEach } from "bun:test";
-import { state } from "../src/state";
+import { state, networkSnapshot } from "../src/state";
 import { runConsoleScript, runConsoleCommand as exec } from "../src/commands";
 import { registerNoopCallbacks, resetState } from "./helpers";
 
@@ -161,5 +161,69 @@ describe("a repeated 802.1X port-control mode", () => {
       expect({ learnt: learnt(), stored: JSON.stringify(config("S")), history: depth() }).toEqual({ learnt: before, stored, history });
     });
   }
+});
+
+// A host whose mask nobody stated uses /24 (prefixOf). Typing its own address
+// back with "/24" changed nothing a learner could see, but it stored the 24 —
+// so the network compared as edited: an undo point whose Undo did nothing
+// visible, and a lost Redo. Every host of a built-in scenario is such a host.
+// The same for a router interface. (Found in the browser check that followed
+// consolidation review 2.)
+describe("stating the mask that is already in effect changes nothing", () => {
+  const bare = () => networkSnapshot({ selectedId: null, configuringId: null });
+  const unchanged = (line: string) => {
+    const before = bare(), history = depth(), known = learnt();
+    const said = ok(line);
+    expect({ line, same: bare() === before, history: depth(), learnt: learnt() === known }).toEqual({ line, same: true, history, learnt: true });
+    return said;
+  };
+
+  it("a host given its address without a mask, then told /24", () => {
+    ok("add computer X");
+    ok("ip X 10.0.0.9");
+    expect(config("X").prefixLength).toBeUndefined();
+    expect(unchanged("ip X 10.0.0.9/24")).toBe("Assigned 10.0.0.9/24 to eth0.");
+    unchanged("cli X ip addr add 10.0.0.9/24 dev eth0");
+    expect(config("X").prefixLength).toBeUndefined();
+  });
+
+  it("a built-in scenario's host, whose mask is never stated", () => {
+    ok("scenario load connect-lan");
+    expect(config("PC-A").prefixLength).toBeUndefined();
+    unchanged("ip PC-A 192.168.1.10/24");
+    unchanged("cli PC-A ip addr add 192.168.1.10/24 dev eth0");
+  });
+
+  it("the redo branch survives it", () => {
+    ok("scenario load connect-lan");
+    ok("move PC-A 100 100");
+    ok("undo");
+    unchanged("ip PC-A 192.168.1.10/24");
+    expect(ok("redo")).toBe("Redone.");
+  });
+
+  it("a different mask is a change, one Undo takes it back, and /24 after it is a change too", () => {
+    ok("scenario load connect-lan");
+    const start = bare(), [undos] = depth();
+    ok("ip PC-A 192.168.1.10/16");
+    expect([config("PC-A").prefixLength, depth()]).toEqual([16, [undos + 1, 0]]);
+    ok("ip PC-A 192.168.1.10/24");
+    expect([config("PC-A").prefixLength, depth()]).toEqual([24, [undos + 2, 0]]);
+    unchanged("ip PC-A 192.168.1.10/24");
+    ok("undo"); ok("undo");
+    expect(bare()).toBe(start);
+  });
+
+  it("a router interface: by console, and from the router's own shell", () => {
+    ok("scenario load static-routes");
+    const iface = () => config("R1").interfaces!.find(i => i.peerId === dev("SW-A").id)!;
+    expect([iface().ipv4Address, iface().prefixLength]).toEqual(["192.168.1.1", undefined]);
+    unchanged("interface R1 SW-A ip 192.168.1.1/24");
+    for (const line of ["enable", "configure terminal", "interface Ethernet1"]) ok(`cli R1 ${line}`);
+    unchanged("cli R1 ip address 192.168.1.1/24");
+    expect(iface().prefixLength).toBeUndefined();
+    ok("interface R1 SW-A ip 192.168.1.1/30");
+    expect(iface().prefixLength).toBe(30);
+  });
 });
 

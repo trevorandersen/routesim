@@ -3,6 +3,7 @@
  * how the IDS detects them. Builds small topologies, runs an attack headlessly,
  * and asserts the findings + side effects.
  */
+import { prefixOf } from "../src/utils";
 import { describe, it, expect, beforeAll, beforeEach, afterEach } from "bun:test";
 import { state } from "../src/state";
 import { runConsoleCommand as exec, runConsoleScript, exportTopologyScript } from "../src/commands";
@@ -383,7 +384,7 @@ describe("Kali PC — terminal + attacks (animated)", () => {
     // not print 'command not found' — this is what drives the inspector fields.
     runAttackerTerminalCommand(k, "ip addr add 10.0.0.5/24 dev eth0");
     expect(k.config.ipv4Address).toBe("10.0.0.5");
-    expect(k.config.prefixLength).toBe(24);
+    expect(prefixOf(k.config)).toBe(24);                 // in effect; a /24 on a host with no stated mask is not stored
   });
 
   it("a Kali PC runs a hand-issued scan and finds the open ports", () => {

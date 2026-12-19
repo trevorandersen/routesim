@@ -79,7 +79,7 @@ Param keys and boolean values are case-insensitive. Adding a setting is a one-ro
 ### Device config
 | Command | Effect |
 |---------|--------|
-| `ip <host> <addr/prefix>` | Set a host IPv4 (e.g. `192.168.1.10/24`). |
+| `ip <host> <addr/prefix>` | Set a host IPv4 (e.g. `192.168.1.10/24`). A host with no stated mask uses /24. Giving a host the address and mask it already has — including a `/24` it was using unstated — changes nothing: no undo step, and the Redo branch is kept. The same holds for `interface <router> <peer> ip …` and the shells' `ip addr add` / `ip address`. |
 | `gateway <host> <ip>` | Set a host default gateway. |
 | `nameserver <host> <ip>` | Set a host DNS server (`/etc/resolv.conf`). |
 | `mac <host\|switch> <addr>` | Set a host MAC, or a switch's base MAC — the tie-break in its spanning-tree bridge id (the tree is recomputed). |

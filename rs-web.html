@@ -3121,6 +3121,11 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   function prefixOf(holder) {
     return clampPrefixLength(holder?.prefixLength);
   }
+  function setPrefix(holder, prefixLength) {
+    if (prefixLength == null) return;
+    const prefix = clampPrefixLength(prefixLength);
+    if (prefix !== prefixOf(holder)) holder.prefixLength = prefix;
+  }
   var NO_GATEWAY = "no default gateway";
   var GATEWAY_OFF_SUBNET = "gateway not on source subnet";
   function hostRoute(config, dstIp) {
@@ -10714,7 +10719,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
           logStep(device, "sim-dhcp", `Received DHCP ACK: assigned ${dhcp.assignedIp}, gateway ${dhcp.gatewayIp}`);
           assignIpv4(config, dhcp.assignedIp || "");
           config.ipSource = "dhcp";
-          if (dhcp.prefixLength != null) config.prefixLength = dhcp.prefixLength;
+          setPrefix(config, dhcp.prefixLength);
           config.gatewayIpv4Address = dhcp.gatewayIp || "";
           if (dhcp.dnsServerIp) config.dnsServerIp = dhcp.dnsServerIp;
           if (dhcp.gatewayIp && dhcp.gatewayIp === dhcp.serverIp && frame.srcMac && frame.srcMac !== BROADCAST_MAC) {
@@ -13451,7 +13456,7 @@ ${body}
     ensureConfig(device);
     assignIpv4(device.config, parsed.address);
     device.config.ipSource = "static";
-    if (parsed.prefixLength != null) device.config.prefixLength = clampPrefixLength(parsed.prefixLength);
+    setPrefix(device.config, parsed.prefixLength);
     sync().syncPanel();
     sync().render();
     return `Assigned ${parsed.address}/${prefixOf(device.config)} to eth0.`;
@@ -14673,7 +14678,7 @@ No RIP routes.`;
     pushUndo();
     const iface = routerInterfaceFor(router, peerId, vlanTag);
     assignIpv4(iface, parsed.address);
-    if (parsed.prefixLength != null) iface.prefixLength = clampPrefixLength(parsed.prefixLength);
+    setPrefix(iface, parsed.prefixLength);
     sync().syncPanel();
     sync().render();
     return "";
@@ -14686,7 +14691,7 @@ No RIP routes.`;
     pushUndo();
     const iface = routerInterfaceForName(router, name, vlanTag);
     assignIpv4(iface, parsed ? parsed.address : "");
-    if (parsed?.prefixLength != null) iface.prefixLength = clampPrefixLength(parsed.prefixLength);
+    setPrefix(iface, parsed?.prefixLength);
     sync().syncPanel();
     sync().render();
     return "";
@@ -18308,7 +18313,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       const iface = peerId ? routerInterfaceFor(device, peerId, vlanTag) : routerInterfaceForName(device, ifaceName2, vlanTag);
       if (!iface) return;
       assignIpv4(iface, parsed ? parsed.address : "");
-      if (parsed?.prefixLength != null) iface.prefixLength = parsed.prefixLength;
+      setPrefix(iface, parsed?.prefixLength);
       input.title = iface.ipv4Address ? `Subnet: ${networkOf(iface.ipv4Address, prefixOf(iface))}` : "";
     });
     list.addEventListener("click", (event) => {
@@ -20738,9 +20743,10 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   var flag = (holder, unset = false) => ({ kind: "flag", holder, unset });
   var CONFIG_FIELDS = {
     ipv4Address: text(HOSTS),
-    prefixLength: { kind: "number", holder: HOSTS },
     ipSource: text(HOSTS),
     gatewayIpv4Address: text(HOSTS),
+    prefixLength: { kind: "number", holder: HOSTS, unset: 24 },
+    // a mask nobody stated is /24 (prefixOf)
     macAddress: text({ has: (d) => isHost(d.type) || d.type === "switch" && !!d.config?.managed, who: "a computer, laptop, server or managed switch" }),
     dnsServerIp: text(HOSTS),
     openPorts: { kind: "numbers", holder: HOSTS },
@@ -20780,7 +20786,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     const field = CONFIG_FIELDS[name], kind = CONFIG_KINDS[field.kind];
     const config = device.config ?? {};
     const held = field.read ? field.read(config) : config[name];
-    const stored = held === void 0 && field.unset !== void 0 ? field.unset : held;
+    const stored = held === void 0 && field.unset !== void 0 && !notSet(equals) ? field.unset : held;
     if (kind.matches(stored, equals)) return { met: true };
     return { met: false, reason: `${device.name}'s ${field.label ?? name} is ${kind.show(stored)}; the goal needs ${(kind.need ?? kind.show)(equals)}.` };
   }

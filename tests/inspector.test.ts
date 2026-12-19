@@ -16,7 +16,7 @@ import { runConsoleScript, runConsoleCommand as exec, exportTopologyScript } fro
 import { setDhcpRange, setDhcpRouterOption, setListeningPorts } from "../src/terminal";
 import { buildConfigPayload, parseConfig } from "../src/config";
 import { wiredPortCapacity } from "../src/devices";
-import { clampFirewallPortCount } from "../src/utils";
+import { clampFirewallPortCount, prefixOf } from "../src/utils";
 import { registerNoopCallbacks, resetState } from "./helpers";
 import { installMiniDom, typeInto, MiniEvent, type MiniElement } from "./mini-dom";
 import { basicTopology, routedTopology, vlanTopology } from "./fixtures";
@@ -257,7 +257,7 @@ describe("inspector wiring survives a port-count re-render", () => {
     typeInto(eth5, "10.0.5.1/24");
     eth5.blur();
     const iface = rtr.config!.interfaces!.find((i: any) => i.name === "Ethernet5");
-    expect(iface).toMatchObject({ ipv4Address: "10.0.5.1", prefixLength: 24 });
+    expect([iface!.ipv4Address, prefixOf(iface)]).toEqual(["10.0.5.1", 24]);
     expect(eth5.title).toBe("Subnet: 10.0.5.0/24");
     // A connected row re-rendered by the same spinner is live too.
     typeInto(one('.router-interface-ip[data-peer-id="sw-a"]'), "192.168.11.1/24");

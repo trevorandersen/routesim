@@ -4,7 +4,7 @@
  */
 import type { Device, MutationResult } from "../types";
 import { state, sync, pushUndo } from "../state";
-import { isValidIpv4, isValidMac, normaliseMacAddress, parseIpv4Token, prefixOf, clampPrefixLength } from "../utils";
+import { isValidIpv4, isValidMac, normaliseMacAddress, parseIpv4Token, prefixOf, setPrefix } from "../utils";
 import { normaliseArpTable, ensureConfig } from "../normalise";
 import { buildPingEvents, buildDhcpEvents, buildConnectEvents, buildResolveEvents, buildHttpEvents, parseHttpTarget, findPingTarget, hostnameToIp } from "../simulation";
 import { startSimulation, runTraceroute, animatedRunBlockReason, STORM_DIAGNOSIS } from "../engine";
@@ -50,7 +50,7 @@ export function setHostIp(device: Device, address: string): string {
   ensureConfig(device);
   assignIpv4(device.config, parsed.address);   // neighbours forget the address it had (devices.ts)
   device.config.ipSource = "static"; // hand-configured via the CLI
-  if (parsed.prefixLength != null) device.config.prefixLength = clampPrefixLength(parsed.prefixLength);
+  setPrefix(device.config, parsed.prefixLength);   // one already in effect is left as it is (utils.ts)
   sync().syncPanel();
   sync().render();
   return `Assigned ${parsed.address}/${prefixOf(device.config)} to eth0.`;

@@ -8,6 +8,7 @@
  * preload's synchronous requestAnimationFrame would recurse on), so those are
  * exercised via their validation-error paths only.
  */
+import { prefixOf } from "../src/utils";
 import { describe, it, expect, beforeAll, beforeEach, afterAll } from "bun:test";
 import { runConsoleScript, exportTopologyScript } from "../src/commands";
 import { buildRoutingTable } from "../src/routing";
@@ -1178,7 +1179,7 @@ describe("router shell — config-if on a port with no cable (R39)", () => {
     expect(out).not.toContain("Interface mode required");
     expect(out).toContain("Ethernet3 is not cabled");
     expect(state.terminal.mode).toBe("interface");
-    expect(byName("Ethernet3")).toMatchObject({ ipv4Address: "10.3.0.1", prefixLength: 24 });
+    expect([byName("Ethernet3")!.ipv4Address, prefixOf(byName("Ethernet3"))]).toEqual(["10.3.0.1", 24]);
     expect(showRouterRunningConfig(r1())).toContain("interface Ethernet3\n ip address 10.3.0.1/24");
     undo();
     expect(byName("Ethernet3")?.ipv4Address || "").toBe("");

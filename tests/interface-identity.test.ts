@@ -2,6 +2,7 @@
 // entry with no tag, and "no tag" never means "any tag" (review D03, D04).
 // Every surface that names an interface must reach the same entry, whatever
 // order the entries were made in.
+import { prefixOf } from "../src/utils";
 import { describe, it, expect, beforeAll, beforeEach } from "bun:test";
 import { registerNoopCallbacks, resetState } from "./helpers";
 import { state, undo } from "../src/state";
@@ -17,7 +18,7 @@ beforeEach(() => resetState());
 const named = (name: string): Device => state.devices.find(d => d.name === name)!;
 const rows = (router = "R"): RouterInterface[] => named(router).config.interfaces || [];
 const row = (tag: number | null, router = "R") => rows(router).find(i => (i.vlanTag ?? null) === tag);
-const summary = (router = "R") => rows(router).map(i => `${i.vlanTag ?? "parent"}=${i.ipv4Address || "-"}/${i.prefixLength ?? "-"}`).sort();
+const summary = (router = "R") => rows(router).map(i => `${i.vlanTag ?? "parent"}=${i.ipv4Address || "-"}/${i.ipv4Address ? prefixOf(i) : "-"}`).sort();   // the mask in effect: an unstated one is /24, and is not stored
 const all = (...lines: string[]) => { for (const line of lines) { const r = exec(line); expect([line, r.ok, r.output.join(" ")]).toEqual([line, true, r.output.join(" ")]); } };
 const cabled = () => all("add router R", "add switch S", "link R S");
 

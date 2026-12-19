@@ -4,7 +4,7 @@ import { DEVICE_SPECS, isHost, offersTerminal, defaultPortCount } from "./device
 import { dom } from "./dom";
 import { dhcpXidText, ospfLsaText, ospfLsaDetail, ospfSeqText, ospfDbdFlags, ripEntryText, RIP_PORT } from "./frame";
 import { explainCapture, explanationSummary, EDITED_SINCE } from "./explain";
-import { escapeHtml, isValidIpv4, intToIpv4, isValidMac, normaliseMacAddress, randomMac, parseIpv4Token, prefixOf, networkOf, normaliseSsid, normaliseWifiPassword, mutationText, clampFirewallPortCount, FIREWALL_PORT_RANGE } from "./utils";
+import { escapeHtml, isValidIpv4, intToIpv4, isValidMac, normaliseMacAddress, randomMac, parseIpv4Token, prefixOf, setPrefix, networkOf, normaliseSsid, normaliseWifiPassword, mutationText, clampFirewallPortCount, FIREWALL_PORT_RANGE } from "./utils";
 import { ensureConfig, normaliseVlans, normaliseDnsRecords, normaliseDhcpLeases, normaliseRadiusUsers } from "./normalise";
 import { snortRuleIssue } from "./snort";
 import {
@@ -855,7 +855,7 @@ export function bindRouterInterfaceList(device: Device): void {
     const iface = peerId ? routerInterfaceFor(device, peerId, vlanTag) : routerInterfaceForName(device, ifaceName!, vlanTag);
     if (!iface) return;   // a parked sub-interface that has since gone
     assignIpv4(iface, parsed ? parsed.address : "");   // neighbours forget the address it had (devices.ts)
-    if (parsed?.prefixLength != null) iface.prefixLength = parsed.prefixLength;
+    setPrefix(iface, parsed?.prefixLength);
     input.title = iface.ipv4Address ? `Subnet: ${networkOf(iface.ipv4Address, prefixOf(iface))}` : "";
   });
   // The per-interface unlink (×) removes that port's cable.

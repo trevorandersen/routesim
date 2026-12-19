@@ -92,6 +92,19 @@ describe("grading: what equals means, value by value (D13)", () => {
     expect([passes("A", "openPorts", null), passes("A", "openPorts", [])]).toEqual([true, true]);
   });
 
+  // A host nobody gave a mask uses /24, so a goal that asks for 24 is met by it;
+  // "not set" (null) still asks whether anyone stated one.
+  it("an unstated mask reads as the /24 it is in effect", () => {
+    expect(dev("SRV").config.prefixLength).toBeUndefined();
+    expect([passes("SRV", "prefixLength", 24), passes("SRV", "prefixLength", 16), passes("SRV", "prefixLength", null)]).toEqual([true, false, true]);
+    expect(grade("SRV", "prefixLength", 16).why![0]).toBe("SRV's prefixLength is 24; the goal needs 16.");
+    expect(runConsoleScript("ip SRV 10.0.0.9/24").every(r => r.ok)).toBe(true);        // already so: nothing is stored
+    expect([dev("SRV").config.prefixLength, passes("SRV", "prefixLength", 24), passes("SRV", "prefixLength", null)]).toEqual([undefined, true, true]);
+    expect(runConsoleScript("ip SRV 10.0.0.9/16").every(r => r.ok)).toBe(true);
+    expect([passes("SRV", "prefixLength", 16), passes("SRV", "prefixLength", 24), passes("SRV", "prefixLength", null)]).toEqual([true, false, false]);
+    expect(grade("SRV", "prefixLength", null).why![0]).toBe("SRV's prefixLength is 16; the goal needs it not set.");
+  });
+
   it("zero is a value, not \"not set\"", () => {
     dev("A").config.prefixLength = 0;
     expect([passes("A", "prefixLength", 0), passes("A", "prefixLength", null), passes("A", "prefixLength", 24)]).toEqual([true, false, false]);

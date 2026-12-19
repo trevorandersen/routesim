@@ -19930,7 +19930,13 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     checks: [
       { kind: "ping", from: "PC-A", to: "PC-W", label: "PC-A can reach PC-W" },
       { kind: "ping", from: "PC-W", to: "PC-C", label: "PC-W can reach PC-C" },
-      { kind: "ping-fail", from: "PC-G", to: "PC-A", blockedBy: "MSW-1", label: "The guest PC-G still cannot reach Sales (the VLANs stay apart)" }
+      { kind: "ping-fail", from: "PC-G", to: "PC-A", blockedBy: "MSW-1", label: "The guest PC-G still cannot reach Sales (the VLANs stay apart)" },
+      // The objective names the VLANs. Isolation holds just as well with the two
+      // ids swapped over (release review V6), so each host's VLAN is asked for.
+      { kind: "vlan", switch: "MSW-1", host: "PC-A", vlan: 10, label: "PC-A is on the Sales VLAN (10)" },
+      { kind: "vlan", switch: "MSW-1", host: "PC-W", vlan: 10, label: "PC-W is on the Sales VLAN (10)" },
+      { kind: "vlan", switch: "MSW-1", host: "PC-C", vlan: 10, label: "PC-C is on the Sales VLAN (10)" },
+      { kind: "vlan", switch: "MSW-1", host: "PC-G", vlan: 20, label: "PC-G is on the guest VLAN (20)" }
     ]
   };
   var troubleshootFirewall = {

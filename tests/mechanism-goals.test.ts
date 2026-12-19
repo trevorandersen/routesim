@@ -289,3 +289,28 @@ describe("router-on-a-stick grades the two sub-interfaces and the two VLANs (V2)
     expect(unmet("interface RTR-1 MSW-1 ip 192.168.10.1 vlan 10", "interface RTR-1 MSW-1 ip 192.168.20.1 vlan 20")).toEqual([]);
   });
 });
+
+describe("troubleshoot-vlan grades which VLAN each host is on (V6)", () => {
+  const unmet = (...lines: string[]) => {
+    exec("scenario load troubleshoot-vlan");
+    script(...lines);
+    return exec("scenario check").output!.filter(l => l.startsWith("✗")).map(l => l.slice(2));
+  };
+  const SALES = ["PC-A is on the Sales VLAN (10)", "PC-W is on the Sales VLAN (10)", "PC-C is on the Sales VLAN (10)"], GUEST = "PC-G is on the guest VLAN (20)";
+
+  it("as loaded: PC-W is on the wrong VLAN and cannot reach its team", () => {
+    expect(unmet()).toEqual(["PC-A can reach PC-W", "PC-W can reach PC-C", SALES[1]]);
+  });
+  it("the reviewer's case — the two VLAN ids swapped over — isolates the guest and is still wrong", () => {
+    expect(unmet("port MSW-1 Ethernet1 vlan 20", "port MSW-1 Ethernet3 vlan 20", "port MSW-1 Ethernet4 vlan 10")).toEqual([SALES[0], SALES[1], SALES[2], GUEST]);
+  });
+  it("a partial fix plus the shortcut: PC-W corrected, then the guest moved off its VLAN to a third", () => {
+    expect(unmet("port MSW-1 Ethernet2 vlan 10", "vlan MSW-1 add 30", "port MSW-1 Ethernet4 vlan 30")).toEqual([GUEST]);
+  });
+  it("the fix follows the cable: PC-W moved to a spare port that is put on VLAN 10", () => {
+    expect(unmet("unlink PC-W MSW-1", "link MSW-1 PC-W 6 auto", "port MSW-1 Ethernet6 vlan 10")).toEqual([]);
+  });
+  it("the reference fix", () => {
+    expect(unmet("port MSW-1 Ethernet2 vlan 10")).toEqual([]);
+  });
+});

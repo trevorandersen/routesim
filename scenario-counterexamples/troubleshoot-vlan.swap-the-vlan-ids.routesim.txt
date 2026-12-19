@@ -1,0 +1,17 @@
+# Troubleshoot: wrong VLAN  ·  scenario id: troubleshoot-vlan
+# Counterexample: swap the two VLAN ids over
+#
+# Sales is moved to VLAN 20 and the guest to VLAN 10. The team is reunited and
+# the guest is still kept apart by the switch — on the wrong VLANs. The
+# objective says Sales is VLAN 10 and the guest VLAN 20.
+#
+# must fail: PC-A is on the Sales VLAN (10)
+# must fail: PC-W is on the Sales VLAN (10)
+# must fail: PC-C is on the Sales VLAN (10)
+# must fail: PC-G is on the guest VLAN (20)
+
+scenario load troubleshoot-vlan
+port MSW-1 Ethernet1 vlan 20
+port MSW-1 Ethernet3 vlan 20
+port MSW-1 Ethernet4 vlan 10
+scenario check

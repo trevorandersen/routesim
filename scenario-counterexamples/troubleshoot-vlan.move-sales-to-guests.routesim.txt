@@ -4,6 +4,9 @@
 # Putting PC-A and PC-C on VLAN 20 reunites the team — on the guest VLAN.
 #
 # must fail: The guest PC-G still cannot reach Sales (the VLANs stay apart)
+# must fail: PC-A is on the Sales VLAN (10)
+# must fail: PC-W is on the Sales VLAN (10)
+# must fail: PC-C is on the Sales VLAN (10)
 
 scenario load troubleshoot-vlan
 port MSW-1 Ethernet1 vlan 20

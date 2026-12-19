@@ -5,6 +5,10 @@
 # reaches Sales too.
 #
 # must fail: The guest PC-G still cannot reach Sales (the VLANs stay apart)
+# must fail: PC-A is on the Sales VLAN (10)
+# must fail: PC-W is on the Sales VLAN (10)
+# must fail: PC-C is on the Sales VLAN (10)
+# must fail: PC-G is on the guest VLAN (20)
 
 scenario load troubleshoot-vlan
 managed MSW-1 off

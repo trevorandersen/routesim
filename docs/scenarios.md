@@ -210,7 +210,7 @@ The built-in exercises were gone through for this (consolidation review 2): each
 | `router-on-a-stick` | putting both PCs in one VLAN and one subnet — and, after the first fix, adding one untagged router interface to that (release review V2) | `interface` RTR-1 → MSW-1 for VLAN 10 with 192.168.10.1 and for VLAN 20 with 192.168.20.1; `vlan` PC-A on 10 and PC-B on 20 |
 | `nat-gateway` | giving the ISP server a gateway | `config` ISP-SRV `gatewayIpv4Address == null` |
 | `wifi-join`, `troubleshoot-wifi` | taking the password off the access point | `config` AP-1 `wifiPassword` unchanged |
-| `troubleshoot-vlan` | unmanaging the switch, or moving Sales to the guest VLAN | a guest PC-G on VLAN 20, and `ping-fail` PC-G → PC-A `blockedBy` MSW-1 |
+| `troubleshoot-vlan` | unmanaging the switch, moving Sales to the guest VLAN, or swapping the two VLAN ids over (release review V6) | a guest PC-G on VLAN 20, `ping-fail` PC-G → PC-A `blockedBy` MSW-1, and `vlan` for each host: Sales on 10, the guest on 20 |
 
 Graded on the outcome alone, deliberately: the cabling, DHCP, DNS and web exercises (their goals already run the mechanism — a lease, a lookup, an HTTP GET), the port-forward pair (only a translation answers on the router's public address), the two IDS exercises (only a sensor that sees the traffic alerts), and `troubleshoot-gateway` / `troubleshoot-static-route` / `troubleshoot-dns`, where any repair that restores the service is a repair.
 

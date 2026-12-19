@@ -449,11 +449,18 @@ export function routerInterfaceOn(router: Device, peer: Device, vlanTag: number 
 // the learner's words. What a scenario's `macsec` goal asks (scenarios.ts): a
 // ping across the link says it carries data, which a link with its key removed
 // does too.
-export function macsecSession(a: Device, b: Device): { secured: true } | { secured: false; reason: string } {
+//
+// A secured session also says HOW it was keyed: `derived` from the 802.1X
+// exchange on the link (both ends `derive`), or `static` (a pre-shared key).
+// macsecState tells the two apart to decide; this passes it on, because an
+// exercise about keying MACsec from the login is not done by typing a key into
+// both ends (release review V8).
+export type MacsecKeying = "derived" | "static";
+export function macsecSession(a: Device, b: Device): { secured: true; keying: MacsecKeying } | { secured: false; reason: string } {
   const link = state.links.find(l => (l.from === a.id && l.to === b.id) || (l.from === b.id && l.to === a.id));
   if (!link) return { secured: false, reason: `No cable joins ${a.name} and ${b.name}.` };
   const status = macsecState(link);
-  if (status === "secured") return { secured: true };
+  if (status === "secured") return { secured: true, keying: a.config?.macsec?.[b.id]?.derive ? "derived" : "static" };
   if (status === "failed") return { secured: false, reason: `MACsec has not come up between ${a.name} and ${b.name}: ${macsecFailureDetail(link)}.` };
   const keyed = [a, b].filter(d => d.config?.macsec?.[d === a ? b.id : a.id]);
   const why = keyed.length === 0 ? "neither end has a MACsec key"

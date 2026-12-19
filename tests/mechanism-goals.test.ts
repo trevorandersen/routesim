@@ -447,3 +447,45 @@ describe("a `route` goal with `nextHop`: which neighbour the chosen route goes t
     expect(unmet(...R1, ...R2, ...R3)).toEqual([]);
   });
 });
+
+// Release review V8. A `macsec` goal asked that the link be encrypted; the
+// capstone says the key comes FROM the 802.1X login, and a matching pre-shared
+// key on both ends encrypted the link without it. `keying` asks how.
+describe("a `macsec` goal with `keying`: how the link came to be encrypted", () => {
+  const DERIVED = { kind: "macsec", a: "PC-1", b: "SW-1", keying: "derived" };
+  const LOGIN = ["supplicant PC-1 emp01 Net$2024", "run dot1x PC-1"];
+  const STATIC = ["macsec PC-1 SW-1 0123456789abcdef must", "macsec SW-1 PC-1 0123456789abcdef must"];
+  beforeEach(() => { exec("scenario load secure-access"); });
+
+  it("derived: met once the login has keyed the link", () => {
+    expect(grade(DERIVED).passed).toBe(false);
+    script(...LOGIN);
+    expect(grade(DERIVED).passed).toBe(true);
+    expect(grade({ ...DERIVED, keying: "static" }).why).toEqual(["The PC-1 ↔ SW-1 link is encrypted with a key derived from the 802.1X login; the goal needs a pre-shared key on both ends."]);
+  });
+
+  it("the reviewer's case — a matching pre-shared key on both ends — is encrypted, and not by the login", () => {
+    script(...STATIC, ...LOGIN);
+    expect(grade({ kind: "macsec", a: "PC-1", b: "SW-1" }).passed).toBe(true);           // encrypted: the plain question
+    expect(grade(DERIVED).why).toEqual(["The PC-1 ↔ SW-1 link is encrypted with a pre-shared key; the goal needs both ends to derive the key from the 802.1X login."]);
+    expect(grade({ ...DERIVED, keying: "static" }).passed).toBe(true);
+  });
+
+  it("not encrypted at all: the reason is the session's, whatever keying is asked", () => {
+    script("macsec PC-1 SW-1 off", "macsec SW-1 PC-1 off");
+    expect(grade(DERIVED).why).toEqual(["The PC-1 ↔ SW-1 link is not encrypted: neither end has a MACsec key."]);
+  });
+
+  it("import: keying is optional, and one of the two words", () => {
+    const valid = (c: object) => isValidScenarioCheck({ kind: "macsec", a: "A", b: "B", label: "l", ...c });
+    expect([valid({}), valid({ keying: "derived" }), valid({ keying: "static" }), valid({ keying: "psk" }), valid({ keying: true })]).toEqual([true, true, true, false, false]);
+  });
+
+  it("secure-access: the pre-shared key then the login leaves the derived-key goal unmet; the reference solution completes it", () => {
+    script(...STATIC, ...LOGIN);
+    expect(exec("scenario check").output!.filter(l => l.startsWith("✗")).map(l => l.slice(2))).toEqual(["The PC-1 ↔ SW-1 link is encrypted with a MACsec key derived from the 802.1X login"]);
+    exec("scenario load secure-access");
+    script(...LOGIN);
+    expect(exec("scenario check").ok).toBe(true);
+  });
+});

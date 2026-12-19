@@ -5556,7 +5556,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const link = state.links.find((l) => l.from === a.id && l.to === b.id || l.from === b.id && l.to === a.id);
     if (!link) return { secured: false, reason: `No cable joins ${a.name} and ${b.name}.` };
     const status = macsecState(link);
-    if (status === "secured") return { secured: true };
+    if (status === "secured") return { secured: true, keying: a.config?.macsec?.[b.id]?.derive ? "derived" : "static" };
     if (status === "failed") return { secured: false, reason: `MACsec has not come up between ${a.name} and ${b.name}: ${macsecFailureDetail(link)}.` };
     const keyed = [a, b].filter((d) => d.config?.macsec?.[d === a ? b.id : a.id]);
     const why = keyed.length === 0 ? "neither end has a MACsec key" : keyed.length === 1 ? `only ${keyed[0].name} has a key, and should-secure falls back to plaintext when the peer has none` : "the two ends do not agree on a key, and should-secure falls back to plaintext";
@@ -20396,7 +20396,9 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     },
     checks: [
       { kind: "dot1x", host: "PC-1", switch: "SW-1", label: "PC-1 has authenticated on SW-1's 802.1X port" },
-      { kind: "macsec", a: "PC-1", b: "SW-1", label: "The PC-1 \u2194 SW-1 link is encrypted with MACsec" },
+      // The capstone is that ONE exchange does both: a pre-shared key typed into
+      // both ends encrypts the link without the login (release review V8).
+      { kind: "macsec", a: "PC-1", b: "SW-1", keying: "derived", label: "The PC-1 \u2194 SW-1 link is encrypted with a MACsec key derived from the 802.1X login" },
       { kind: "ping", from: "PC-1", to: "PC-2", label: "PC-1 reaches PC-2 over the authenticated, encrypted link" }
     ]
   };
@@ -20897,7 +20899,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       case "dot1x":
         return str(k.host) && str(k.switch);
       case "macsec":
-        return str(k.a) && str(k.b);
+        return str(k.a) && str(k.b) && (k.keying === void 0 || k.keying === "derived" || k.keying === "static");
       case "route":
         return str(k.router) && str(k.to) && typeof k.via === "string" && hasOwn(ROUTE_VIA, k.via) && (k.nextHop === void 0 || str(k.nextHop));
       case "interface":
@@ -21060,7 +21062,13 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       if (!a) return because(missing(check.a));
       if (!b) return because(missing(check.b));
       const session = macsecSession(a, b);
-      return session.secured || because(session.reason);
+      if (!session.secured) return because(session.reason);
+      if (check.keying === void 0 || session.keying === check.keying) return true;
+      const KEYED = {
+        derived: ["a key derived from the 802.1X login", "both ends to derive the key from the 802.1X login"],
+        static: ["a pre-shared key", "a pre-shared key on both ends"]
+      };
+      return because(`The ${a.name} \u2194 ${b.name} link is encrypted with ${KEYED[session.keying][0]}; the goal needs ${KEYED[check.keying][1]}.`);
     }
     if (check.kind === "route") {
       const router = resolve(check.router);

@@ -4,7 +4,7 @@
 # PC-1 really authenticates, and with the MACsec keys removed nothing waits
 # for a key — so the ping succeeds over an authenticated link in plaintext.
 #
-# must fail: The PC-1 ↔ SW-1 link is encrypted with MACsec
+# must fail: The PC-1 ↔ SW-1 link is encrypted with a MACsec key derived from the 802.1X login
 
 scenario load secure-access
 macsec PC-1 SW-1 off

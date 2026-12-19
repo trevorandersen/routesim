@@ -6,7 +6,7 @@
 # authenticated nor encrypted, which is the whole of what the capstone asks for.
 #
 # must fail: PC-1 has authenticated on SW-1's 802.1X port
-# must fail: The PC-1 ↔ SW-1 link is encrypted with MACsec
+# must fail: The PC-1 ↔ SW-1 link is encrypted with a MACsec key derived from the 802.1X login
 
 scenario load secure-access
 macsec PC-1 SW-1 off

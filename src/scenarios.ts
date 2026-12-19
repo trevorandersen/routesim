@@ -6,7 +6,7 @@
  */
 import type { Device, DeviceConfig, Link, FrameHistoryEntry, NetworkLevel, RouteEntry } from "./types";
 import { state, sync } from "./state";
-import { getDevice, isPhysicalLink, dot1xSession, macsecSession, switchAccessVlan, routerInterfaceOn } from "./devices";
+import { getDevice, isPhysicalLink, dot1xSession, macsecSession, switchAccessVlan, routerInterfaceOn, type MacsecKeying } from "./devices";
 import { stpRingFault } from "./stp";
 import { routeTowards, runRipConvergence, isLiveInterface } from "./routing";
 import { runOspfConvergence } from "./ospf";
@@ -49,7 +49,7 @@ export type ScenarioCheck =
   // The cable between `a` and `b` is encrypted with MACsec now (macsecSession,
   // devices.ts). A state check. A link whose key was taken off carries a ping
   // as well as an encrypted one does.
-  | { kind: "macsec"; a: string; b: string; label: string }
+  | { kind: "macsec"; a: string; b: string; keying?: MacsecKeying; label: string }
   // The route `router` uses towards `to` (a device, or an address) is of this
   // kind: a connected network, a static route, or one learnt by RIP or OSPF
   // (routeTowards, routing.ts, once RIP and OSPF have converged as they do
@@ -351,7 +351,7 @@ export function isValidScenarioCheck(c: unknown): c is ScenarioCheck {
     case "dns":      return str(k.from) && str(k.name) && optStr(k.ip);
     case "dhcp":     return str(k.host);
     case "dot1x":    return str(k.host) && str(k.switch);
-    case "macsec":   return str(k.a) && str(k.b);
+    case "macsec":   return str(k.a) && str(k.b) && (k.keying === undefined || k.keying === "derived" || k.keying === "static");
     case "route":    return str(k.router) && str(k.to) && typeof k.via === "string" && hasOwn(ROUTE_VIA, k.via) && (k.nextHop === undefined || str(k.nextHop));
     case "interface": return str(k.router) && str(k.peer) && typeof k.ip === "string" && parseIpv4(k.ip) !== null && optInt(k.vlan, 1, 4094);
     case "nat":      return str(k.from) && str(k.to) && str(k.router) && optInt(k.port, 1, 65535);
@@ -555,7 +555,14 @@ function evaluate(check: ScenarioCheck): boolean {
     if (!a) return because(missing(check.a));
     if (!b) return because(missing(check.b));
     const session = macsecSession(a, b);
-    return session.secured || because(session.reason);
+    if (!session.secured) return because(session.reason);
+    // `keying` also asks how: a key derived from the 802.1X login, or a pre-shared one.
+    if (check.keying === undefined || session.keying === check.keying) return true;
+    const KEYED: Record<MacsecKeying, [string, string]> = {
+      derived: ["a key derived from the 802.1X login", "both ends to derive the key from the 802.1X login"],
+      static: ["a pre-shared key", "a pre-shared key on both ends"],
+    };
+    return because(`The ${a.name} ↔ ${b.name} link is encrypted with ${KEYED[session.keying][0]}; the goal needs ${KEYED[check.keying][1]}.`);
   }
   if (check.kind === "route") {
     const router = resolve(check.router);

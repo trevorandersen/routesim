@@ -774,7 +774,9 @@ const secureAccess: Scenario = {
   },
   checks: [
     { kind: "dot1x", host: "PC-1", switch: "SW-1", label: "PC-1 has authenticated on SW-1's 802.1X port" },
-    { kind: "macsec", a: "PC-1", b: "SW-1", label: "The PC-1 ↔ SW-1 link is encrypted with MACsec" },
+    // The capstone is that ONE exchange does both: a pre-shared key typed into
+    // both ends encrypts the link without the login (release review V8).
+    { kind: "macsec", a: "PC-1", b: "SW-1", keying: "derived", label: "The PC-1 ↔ SW-1 link is encrypted with a MACsec key derived from the 802.1X login" },
     { kind: "ping", from: "PC-1", to: "PC-2", label: "PC-1 reaches PC-2 over the authenticated, encrypted link" },
   ],
 };

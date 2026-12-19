@@ -147,4 +147,4 @@ The record of what has been done about the findings; the review above is left as
 | V6 | `troubleshoot-vlan` accepts the two VLAN IDs reversed | Fixed | `19b2ac5` |
 | V7 | `ospf-single-area` passes with R2 outside OSPF | Fixed | `e7af59f` |
 | V8 | `secure-access` accepts a static MACsec key beside the login | Fixed | `20b363d` |
-| W1 | Delivery labels say "through the authenticated port" when it is not | Open | |
+| W1 | Delivery labels say "through the authenticated port" when it is not | Fixed | `c883107` |

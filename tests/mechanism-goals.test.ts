@@ -397,3 +397,53 @@ describe("spanning-tree grades a live, converged triangle (V5)", () => {
     expect(unmet(...ON)).toEqual([]);
   });
 });
+
+// Release review V7. `route … via ospf` asked how R1 learnt the way, and was
+// met by the slow direct link with R2 left out of OSPF altogether — in an
+// exercise whose point is that OSPF chooses by cost. `nextHop` names the
+// neighbour the chosen route must go through.
+describe("a `route` goal with `nextHop`: which neighbour the chosen route goes through", () => {
+  const ospf = (router: string, ...networks: string[]) => [`cli ${router} enable`, `cli ${router} configure terminal`, `cli ${router} router ospf`, ...networks.map(n => `cli ${router} network ${n} area 0`), `cli ${router} end`];
+  const R1 = ospf("R1", "192.168.1.0/24", "10.0.12.0/24", "10.0.13.0/24");
+  const R2 = ospf("R2", "10.0.12.0/24", "10.0.23.0/24");
+  const R3 = ospf("R3", "10.0.23.0/24", "10.0.13.0/24", "192.168.3.0/24");
+  const THROUGH_R2 = { kind: "route", router: "R1", to: "PC-C", via: "ospf", nextHop: "R2" };
+  const unmet = (...lines: string[]) => {
+    exec("scenario load ospf-single-area");
+    script(...lines);
+    return exec("scenario check").output!.filter(l => l.startsWith("✗")).map(l => l.slice(2));
+  };
+  const FAST = ["R1 sends traffic for PC-C's LAN through R2, the low-cost path", "R3 sends traffic for PC-A's LAN through R2, the low-cost path"];
+
+  it("met when the route's next hop is an address of that neighbour", () => {
+    exec("scenario load ospf-single-area");
+    script(...R1, ...R2, ...R3);
+    expect(grade(THROUGH_R2).passed).toBe(true);
+    expect(grade({ ...THROUGH_R2, nextHop: "10.0.12.2" }).passed).toBe(true);          // or the address itself
+  });
+
+  it("the reviewer's case — R2 left out — learns the route by OSPF over the slow link: the right kind, the wrong way", () => {
+    exec("scenario load ospf-single-area");
+    script(...R1, ...R3);
+    expect(grade({ kind: "route", router: "R1", to: "PC-C", via: "ospf" }).passed).toBe(true);
+    expect(grade(THROUGH_R2).why).toEqual(["R1 reaches PC-C (192.168.3.10) by a route learnt by OSPF through R3 (192.168.3.0/24 via 10.0.13.3); the goal needs the route to go through R2."]);
+  });
+
+  it("the kind is still asked first, and a connected route goes through nobody", () => {
+    exec("scenario load ospf-single-area");
+    expect(grade(THROUGH_R2).why).toEqual(["R1 has no route to PC-C (192.168.3.10); the goal needs a route learnt by OSPF."]);
+    expect(grade({ kind: "route", router: "R1", to: "PC-A", via: "connected", nextHop: "R2" }).why).toEqual(["R1 reaches PC-A (192.168.1.10) by a directly connected network (192.168.1.0/24), which goes through no neighbour; the goal needs the route to go through R2."]);
+    expect(grade({ ...THROUGH_R2, nextHop: "R9" }).why).toEqual(["There is no device called R9."]);
+  });
+
+  it("import: nextHop is optional text", () => {
+    const valid = (c: object) => isValidScenarioCheck({ kind: "route", router: "R", to: "A", via: "ospf", label: "l", ...c });
+    expect([valid({}), valid({ nextHop: "R2" }), valid({ nextHop: "" }), valid({ nextHop: 2 })]).toEqual([true, true, false, false]);
+  });
+
+  it("ospf-single-area: without R2 the fast path is not there; with a partial R2 neither; the reference solution completes it", () => {
+    expect(unmet(...R1, ...R3)).toEqual(FAST);
+    expect(unmet(...R1, ...R3, ...ospf("R2", "10.0.12.0/24"))).toEqual(FAST);          // R2 speaks to R1 only
+    expect(unmet(...R1, ...R2, ...R3)).toEqual([]);
+  });
+});

@@ -207,7 +207,7 @@ const ospfSingleArea: Scenario = {
   level: "basic",
   tags: ["routing"],
   name: "OSPF: link-state routing",
-  objective: "Three routers in a triangle, no routes between the end LANs. Enable OSPF on R1, R2 and R3 (router ospf, then a network statement in area 0 for each connected network) so PC-A and PC-C can reach each other. The direct R1-R3 link is slow (2 Mbit/s): afterwards, show ip route on R1 shows which way OSPF sends the traffic, and show ip ospf neighbor who it learned the map from.",
+  objective: "Three routers in a triangle, no routes between the end LANs. Enable OSPF on R1, R2 and R3 (router ospf, then a network statement in area 0 for each connected network) so PC-A and PC-C can reach each other. The direct R1-R3 link is slow (2 Mbit/s), so with all three routers in area 0 OSPF sends the traffic the low-cost way, through R2: afterwards, show ip route on R1 shows it, and show ip ospf neighbor who it learned the map from.",
   topology: {
     version: 1,
     devices: [
@@ -239,6 +239,10 @@ const ospfSingleArea: Scenario = {
   checks: [
     { kind: "route", router: "R1", to: "PC-C", via: "ospf", label: "R1 has learnt the way to PC-C's LAN by OSPF" },
     { kind: "route", router: "R3", to: "PC-A", via: "ospf", label: "R3 has learnt the way to PC-A's LAN by OSPF" },
+    // The lesson is that OSPF chooses by cost. Leave R2 out and the end routers
+    // still learn each other's LAN by OSPF — over the slow link (release review V7).
+    { kind: "route", router: "R1", to: "PC-C", via: "ospf", nextHop: "R2", label: "R1 sends traffic for PC-C's LAN through R2, the low-cost path" },
+    { kind: "route", router: "R3", to: "PC-A", via: "ospf", nextHop: "R2", label: "R3 sends traffic for PC-A's LAN through R2, the low-cost path" },
     { kind: "ping", from: "PC-A", to: "PC-C", label: "PC-A can reach PC-C" },
     { kind: "ping", from: "PC-C", to: "PC-A", label: "PC-C can reach PC-A" },
   ],

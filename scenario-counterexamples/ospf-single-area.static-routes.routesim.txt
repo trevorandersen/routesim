@@ -6,6 +6,8 @@
 #
 # must fail: R1 has learnt the way to PC-C's LAN by OSPF
 # must fail: R3 has learnt the way to PC-A's LAN by OSPF
+# must fail: R1 sends traffic for PC-C's LAN through R2, the low-cost path
+# must fail: R3 sends traffic for PC-A's LAN through R2, the low-cost path
 
 scenario load ospf-single-area
 route R1 192.168.3.0/24 10.0.13.3

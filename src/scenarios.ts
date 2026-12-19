@@ -55,7 +55,10 @@ export type ScenarioCheck =
   // (routeTowards, routing.ts, once RIP and OSPF have converged as they do
   // before any run). It sends nothing. Reachability does not say which
   // — four static routes "solve" a RIP exercise.
-  | { kind: "route"; router: string; to: string; via: RouteVia; label: string }
+  // `nextHop`, when given, also asks WHICH WAY: the neighbour (a device, or an
+  // address) the chosen route goes through. How a route was learnt does not say
+  // — OSPF over the slow direct link is still OSPF (release review V7).
+  | { kind: "route"; router: string; to: string; via: RouteVia; nextHop?: string; label: string }
   // `router` has a live interface on its cable to `peer` holding the address
   // `ip` — the sub-interface tagged `vlan` when one is given, the untagged
   // parent otherwise (routerInterfaceOn, devices.ts). A state check. A `route`
@@ -349,7 +352,7 @@ export function isValidScenarioCheck(c: unknown): c is ScenarioCheck {
     case "dhcp":     return str(k.host);
     case "dot1x":    return str(k.host) && str(k.switch);
     case "macsec":   return str(k.a) && str(k.b);
-    case "route":    return str(k.router) && str(k.to) && typeof k.via === "string" && hasOwn(ROUTE_VIA, k.via);
+    case "route":    return str(k.router) && str(k.to) && typeof k.via === "string" && hasOwn(ROUTE_VIA, k.via) && (k.nextHop === undefined || str(k.nextHop));
     case "interface": return str(k.router) && str(k.peer) && typeof k.ip === "string" && parseIpv4(k.ip) !== null && optInt(k.vlan, 1, 4094);
     case "nat":      return str(k.from) && str(k.to) && str(k.router) && optInt(k.port, 1, 65535);
     case "stp":      return Array.isArray(k.ring) && k.ring.length >= 3 && k.ring.every(str) && new Set(k.ring).size === k.ring.length;
@@ -563,6 +566,8 @@ function evaluate(check: ScenarioCheck): boolean {
     if (target && !ip) return because(`${target.name} has no IP address to route towards.`);
     if (parseIpv4(ip) === null) return because(missing(check.to));
     const whom = target ? `${target.name} (${ip})` : ip;
+    const through = check.nextHop === undefined ? undefined : resolve(check.nextHop);
+    if (check.nextHop !== undefined && !through && parseIpv4(check.nextHop) === null) return because(missing(check.nextHop));
     const want = ROUTE_VIA[check.via];
     // The table as a run would find it: every run starts by letting RIP and
     // OSPF converge (beginRun, engine.ts), and so does this question.
@@ -570,8 +575,17 @@ function evaluate(check: ScenarioCheck): boolean {
     runOspfConvergence();
     const route = routeTowards(router, ip);
     if (!route) return because(`${router.name} has no route to ${whom}; the goal needs ${ROUTE_WORDS[want]}.`);
-    return route.type === want
-      || because(`${router.name} reaches ${whom} by ${ROUTE_WORDS[route.type]} (${route.network}${route.nextHop ? ` via ${route.nextHop}` : ""}); the goal needs ${ROUTE_WORDS[want]}.`);
+    const found = `${route.network}${route.nextHop ? ` via ${route.nextHop}` : ""}`;
+    if (route.type !== want) return because(`${router.name} reaches ${whom} by ${ROUTE_WORDS[route.type]} (${found}); the goal needs ${ROUTE_WORDS[want]}.`);
+    if (check.nextHop === undefined) return true;
+    // Which way: the next hop must be an address of the neighbour named.
+    const holds = (d: Device, address: string) => d.config?.ipv4Address === address || (d.config?.interfaces ?? []).some((i: { ipv4Address?: string }) => i.ipv4Address === address);
+    if (route.nextHop && (through ? holds(through, route.nextHop) : route.nextHop === check.nextHop)) return true;
+    const wanted = through?.name ?? check.nextHop;
+    const actual = route.nextHop ? state.devices.find(d => holds(d, route.nextHop)) : undefined;
+    return because(route.nextHop
+      ? `${router.name} reaches ${whom} by ${ROUTE_WORDS[route.type]} through ${actual?.name ?? route.nextHop} (${found}); the goal needs the route to go through ${wanted}.`
+      : `${router.name} reaches ${whom} by ${ROUTE_WORDS[route.type]} (${found}), which goes through no neighbour; the goal needs the route to go through ${wanted}.`);
   }
   if (check.kind === "nat") {
     const from = resolve(check.from); const router = resolve(check.router);

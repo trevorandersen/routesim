@@ -5,7 +5,15 @@ that makes invisible network behaviour visible, faithfully and fast.* Each item
 notes rough effort and how it leverages what already exists. Nothing here is
 committed scope — it's a menu for "what next".
 
-> **Released:** [`v0.8.1-alpha`](https://github.com/trevorandersen/routesim/releases/tag/v0.8.1-alpha)
+> **Released:** [`v0.9.0-alpha`](https://github.com/trevorandersen/routesim/releases/tag/v0.9.0-alpha)
+> (2026-12) — **Groups, and exercises that grade the mechanism**: a
+> workstation group puts a set of client PCs on the canvas as one element,
+> cabled one wire each; an exercise that names a mechanism (802.1X, MACsec,
+> spanning tree, a routing protocol, NAT) now asks for it and is no longer
+> completed by a shortcut that merely delivers the ping; and a long round of
+> review fixes makes the simulator, its grader, Undo and saved files agree.
+>
+> **Earlier:** [`v0.8.1-alpha`](https://github.com/trevorandersen/routesim/releases/tag/v0.8.1-alpha)
 > (2026-12) — each scenario states its own level and topic tags: the chooser
 > has a submenu per tag and lists a scenario under every tag it carries,
 > `scenario list` filters by level or tag, and an imported scenario can state

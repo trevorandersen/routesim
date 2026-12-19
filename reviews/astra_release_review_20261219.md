@@ -144,7 +144,7 @@ The record of what has been done about the findings; the review above is left as
 | V3 | The NAT exercise can be completed without R1 | Open | |
 | V4 | Undo merges a DHCP lease with the last of two real edits | Open | |
 | V5 | `spanning-tree` credits a powered-off bridge, and a triangle with no blocked port | Open | |
-| V6 | `troubleshoot-vlan` accepts the two VLAN IDs reversed | Open | |
+| V6 | `troubleshoot-vlan` accepts the two VLAN IDs reversed | Fixed | `19b2ac5` |
 | V7 | `ospf-single-area` passes with R2 outside OSPF | Open | |
 | V8 | `secure-access` accepts a static MACsec key beside the login | Open | |
 | W1 | Delivery labels say "through the authenticated port" when it is not | Open | |

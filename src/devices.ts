@@ -321,6 +321,13 @@ export function dot1xPortFacing(sw: Device | undefined, peerId: string | null | 
   return null;
 }
 
+// The cable from one device to another, matched at both ends: asking only
+// whether a link of `a` touches `b` found one for a === b — any of its own — so
+// a switch passed for a host on one of its ports (review F6).
+function cableBetween(a: Device, b: Device): Link | undefined {
+  return linksFor(a.id).find(l => !l.wireless && isPhysicalLink(l) && (l.from === a.id ? l.to : l.from) === b.id);
+}
+
 // Whether `peer` holds an authenticated 802.1X SESSION on `sw` — the question a
 // goal asks ("PC-1 has authenticated"), which is not the question the data gate
 // asks ("does this port carry data"): a port forced open carries the same
@@ -330,7 +337,7 @@ export function dot1xPortFacing(sw: Device | undefined, peerId: string | null | 
 // EAP-Success — so re-cabling the host to an uncontrolled port, or taking the
 // port out of control, earns nothing. Otherwise the reason, in the learner's words.
 export function dot1xSession(sw: Device, peer: Device): { authenticated: true; port: string } | { authenticated: false; reason: string } {
-  const link = linksFor(sw.id).find(l => !l.wireless && isPhysicalLink(l) && (l.from === peer.id || l.to === peer.id));
+  const link = cableBetween(sw, peer);
   if (!link) return { authenticated: false, reason: `${peer.name} is not cabled to ${sw.name}.` };
   const port = switchPortOfLink(sw.id, link.id);
   if (sw.type !== "switch" || !port) return { authenticated: false, reason: `${sw.name} is not a switch, so it has no port to authenticate ${peer.name} on.` };
@@ -425,7 +432,7 @@ export type AccessVlan =
   | { state: "not-a-switch" }
   | { state: "not-cabled" };
 export function switchAccessVlan(sw: Device, peer: Device): AccessVlan {
-  const link = linksFor(sw.id).find(l => !l.wireless && isPhysicalLink(l) && (l.from === peer.id || l.to === peer.id));
+  const link = cableBetween(sw, peer);
   if (!link) return { state: "not-cabled" };
   const port = sw.type === "switch" ? switchPortOfLink(sw.id, link.id) : null;
   if (!port) return { state: "not-a-switch" };

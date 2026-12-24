@@ -99,8 +99,8 @@ const routerOnAStick: Scenario = {
     { kind: "interface", router: "RTR-1", peer: "MSW-1", vlan: 20, ip: "192.168.20.1", label: "RTR-1 has a VLAN 20 sub-interface with the gateway address 192.168.20.1" },
     { kind: "vlan", switch: "MSW-1", host: "PC-A", vlan: 10, label: "PC-A is on VLAN 10" },
     { kind: "vlan", switch: "MSW-1", host: "PC-B", vlan: 20, label: "PC-B is on VLAN 20" },
-    { kind: "ping", from: "PC-A", to: "PC-B", label: "VLAN 10 can reach VLAN 20" },
-    { kind: "ping", from: "PC-B", to: "PC-A", label: "VLAN 20 can reach VLAN 10" },
+    { kind: "ping", from: "PC-A", to: "PC-B", label: "PC-A can reach PC-B" },
+    { kind: "ping", from: "PC-B", to: "PC-A", label: "PC-B can reach PC-A" },
   ],
 };
 

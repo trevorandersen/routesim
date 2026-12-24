@@ -355,7 +355,7 @@ export function isValidScenarioCheck(c: unknown): c is ScenarioCheck {
     case "route":    return str(k.router) && str(k.to) && typeof k.via === "string" && hasOwn(ROUTE_VIA, k.via) && (k.nextHop === undefined || str(k.nextHop));
     case "interface": return str(k.router) && str(k.peer) && typeof k.ip === "string" && parseIpv4(k.ip) !== null && optInt(k.vlan, 1, 4094);
     case "nat":      return str(k.from) && str(k.to) && str(k.router) && optInt(k.port, 1, 65535);
-    case "stp":      return Array.isArray(k.ring) && k.ring.length >= 3 && k.ring.every(str) && new Set(k.ring).size === k.ring.length;
+    case "stp":      return Array.isArray(k.ring) && k.ring.length >= 3 && k.ring.every(str) && new Set(k.ring.map((r: string) => r.toLowerCase())).size === k.ring.length;
     case "vlan":     return str(k.switch) && str(k.host) && Number.isInteger(k.vlan) && optInt(k.vlan, 1, 4094);
     case "alert":    return str(k.from) && str(k.to) && str(k.contains) && optInt(k.port, 1, 65535);
   }
@@ -631,6 +631,7 @@ function evaluate(check: ScenarioCheck): boolean {
     if (!wrong) return true;
     const open = "the ring is open, so there is no redundant path for spanning tree to block.";
     switch (wrong.fault) {
+      case "repeated": return because(`${wrong.device.name} is named twice; a ring needs at least three different switches.`);
       case "not-a-switch": return because(`${wrong.device.name} is not a switch, so it runs no spanning tree.`);
       case "powered-off": return because(`${wrong.device.name} is powered off, so it runs no spanning tree and the ring is open.`);
       case "unmanaged": return because(`${wrong.device.name} is unmanaged, and an unmanaged switch runs no spanning tree.`);
@@ -661,6 +662,7 @@ function evaluate(check: ScenarioCheck): boolean {
     const sw = resolve(check.switch); const host = resolve(check.host);
     if (!sw) return because(missing(check.switch));
     if (!host) return because(missing(check.host));
+    if (host === sw) return because(`${sw.name} is the switch itself; the goal needs a device cabled to it.`);
     const at = switchAccessVlan(sw, host);
     switch (at.state) {
       case "not-cabled": return because(`${host.name} is not cabled to ${sw.name}.`);

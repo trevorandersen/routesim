@@ -15,7 +15,7 @@
  * linked managed switches (a loop closed through a hub or unmanaged switch is out
  * of scope). bridgeId/rootId/rootCost/ports are derived and never serialised.
  */
-import type { Device, StpRole, StpState, StpPortInfo } from "./types";
+import type { Device, Link, StpRole, StpState, StpPortInfo } from "./types";
 import { state } from "./state";
 import { linkedPortsFor, isPhysicalLink } from "./devices";
 import { bridgeMacOf } from "./utils";
@@ -255,25 +255,33 @@ export function runStpConvergence(): { participants: number; roots: number; bloc
 // it to break. Which bridge is the root is not asked.
 export type StpRingFault =
   | { fault: "not-a-switch" | "powered-off" | "unmanaged" | "disabled"; device: Device }
+  | { fault: "repeated"; device: Device }
   | { fault: "no-cable" | "shut"; a: Device; b: Device }
   | { fault: "nothing-blocked" };
 export function stpRingFault(ring: readonly Device[]): StpRingFault | null {
-  for (const device of ring) {
+  for (const [i, device] of ring.entries()) {
+    // Two names for one switch are one switch: a cable gone over twice is not a ring.
+    if (ring.indexOf(device) !== i) return { fault: "repeated", device };
     if (device.type !== "switch") return { fault: "not-a-switch", device };
     if (device.poweredOff) return { fault: "powered-off", device };
     if (!device.config?.managed) return { fault: "unmanaged", device };
     if (!isStpParticipant(device)) return { fault: "disabled", device };
   }
   const between = (a: Device, b: Device) => state.links.filter(l => isPhysicalLink(l) && !l.wireless && ((l.from === a.id && l.to === b.id) || (l.from === b.id && l.to === a.id)));
+  const sides: Link[][] = [];   // the live cables of each side of the ring
   for (let i = 0; i < ring.length; i++) {
     const a = ring[i], b = ring[(i + 1) % ring.length];
     const cables = between(a, b);
     if (!cables.length) return { fault: "no-cable", a, b };
-    if (cables.every(l => l.shutdown)) return { fault: "shut", a, b };
+    const live = cables.filter(l => !l.shutdown);
+    if (!live.length) return { fault: "shut", a, b };
+    sides.push(live);
   }
   runStpConvergence();
-  const onRing = new Set(ring.map(d => d.id));
-  return state.links.some(l => l.stpBlocked && onRing.has(l.from) && onRing.has(l.to)) ? null : { fault: "nothing-blocked" };
+  // The ring is broken where every live cable of one side is blocked — not by a
+  // blocked cable that merely joins two of its switches (a chord, or one of two
+  // parallel cables).
+  return sides.some(side => side.every(l => l.stpBlocked)) ? null : { fault: "nothing-blocked" };
 }
 
 // Is this switch the root of its spanning tree? (Used by the canvas badge.)

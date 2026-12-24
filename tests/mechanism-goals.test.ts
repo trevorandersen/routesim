@@ -281,7 +281,7 @@ describe("router-on-a-stick grades the two sub-interfaces and the two VLANs (V2)
     expect(unmet("interface RTR-1 MSW-1 ip 192.168.10.1 vlan 10", ...ONE_VLAN)).toEqual([SUB20, "PC-B is on VLAN 20"]);
   });
   it("swapped tags", () => {
-    expect(unmet("interface RTR-1 MSW-1 ip 192.168.20.1 vlan 10", "interface RTR-1 MSW-1 ip 192.168.10.1 vlan 20")).toEqual([SUB10, SUB20, "VLAN 10 can reach VLAN 20", "VLAN 20 can reach VLAN 10"]);
+    expect(unmet("interface RTR-1 MSW-1 ip 192.168.20.1 vlan 10", "interface RTR-1 MSW-1 ip 192.168.10.1 vlan 20")).toEqual([SUB10, SUB20, "PC-A can reach PC-B", "PC-B can reach PC-A"]);
   });
   it("both correct tags, with the PCs still on one VLAN", () => {
     expect(unmet("interface RTR-1 MSW-1 ip 192.168.10.1 vlan 10", "interface RTR-1 MSW-1 ip 192.168.20.1 vlan 20", ...ONE_VLAN)).toEqual(["PC-B is on VLAN 20"]);
@@ -536,7 +536,7 @@ describe("a `macsec` goal with `keying`: how the link came to be encrypted", () 
 // mechanism has a goal of its own, and that one is red.
 describe("a delivery goal's label says only what a delivery goal checks (W1)", () => {
   const DELIVERY = new Set(["ping", "tcp", "http", "dhcp", "dns"]);
-  const CLAIMS = /authenticat|encrypt|over the (air|wifi)|established|through (the|r\d)|across the|by ospf|by rip|translat|vlan \d+ (sub-)?interface|spanning tree/i;
+  const CLAIMS = /authenticat|encrypt|over the (air|wifi)|established|through (the|r\d)|across the|by ospf|by rip|translat|vlan \d+|spanning tree/i;
 
   it("no built-in delivery goal names a mechanism in its label", () => {
     const claims = CURRICULUM.flatMap(s => s.checks.filter(c => DELIVERY.has(c.kind) && CLAIMS.test(c.label)).map(c => `${s.id}: ${c.label}`));
@@ -557,5 +557,39 @@ describe("a delivery goal's label says only what a delivery goal checks (W1)", (
     const lines = exec("scenario check").output!;
     expect(lines).toContain("✓ PC-1 can reach PC-2");
     expect(lines).toContain("✗ The PC-1 ↔ SW-1 link is encrypted with a MACsec key derived from the 802.1X login");
+  });
+});
+
+// Review F6. Two names for one device were two devices to these goals.
+describe("a state goal counts a device once", () => {
+  it("a ring that names a switch twice is not a ring, whether by case or by id", () => {
+    exec("scenario load spanning-tree");
+    script("stp SW-1 on", "stp SW-2 on", "stp SW-3 on");
+    const id = (name: string) => state.devices.find(d => d.name === name)!.id;
+    expect(grade({ kind: "stp", ring: ["SW-1", "SW-2", "SW-3"] }).passed).toBe(true);
+    expect(grade({ kind: "stp", ring: ["SW-2", "SW-3", id("SW-2"), id("SW-3")] }).why).toEqual(["SW-2 is named twice; a ring needs at least three different switches."]);
+    expect(grade({ kind: "stp", ring: ["SW-1", "SW-2", id("SW-1")] }).why).toEqual(["SW-1 is named twice; a ring needs at least three different switches."]);
+    const valid = (ring: string[]) => isValidScenarioCheck({ kind: "stp", ring, label: "l" });
+    expect([valid(["A", "B", "C"]), valid(["A", "B", "a"])]).toEqual([true, false]);      // by case, refused at import
+  });
+
+  it("the block must be on a side of the ring: a square with a chord, and a doubled cable, still pass", () => {
+    script("clear", ...["A", "B", "C", "D"].flatMap(n => [`add switch ${n}`, `managed ${n} on`]), "link A B", "link B C", "link C D", "link D A", "link A C");
+    expect(grade({ kind: "stp", ring: ["A", "B", "C", "D"] }).passed).toBe(true);
+    script("shut B C");                                                    // the chord still makes a loop, and has a blocked port — not this ring
+    expect(state.links.some(l => l.stpBlocked)).toBe(true);
+    expect(grade({ kind: "stp", ring: ["A", "B", "C", "D"] }).why).toEqual(["The cable between B and C is shut down: the ring is open, so there is no redundant path for spanning tree to block."]);
+    expect(grade({ kind: "stp", ring: ["A", "C", "D"] }).passed).toBe(true);
+  });
+
+  it("a switch is not a host on itself", () => {
+    script("clear", "add switch S", "managed S on", "add computer P", "link P S");
+    expect(grade({ kind: "vlan", switch: "S", host: "S", vlan: 1 }).why).toEqual(["S is the switch itself; the goal needs a device cabled to it."]);
+    expect(grade({ kind: "vlan", switch: "S", host: "P", vlan: 1 }).passed).toBe(true);
+    script("add switch T", "managed T on", "link T S", "portauth S Ethernet1 auto");
+    state.links[0].dot1xAuthorized = true;
+    expect(grade({ kind: "dot1x", switch: "S", host: "P" }).passed).toBe(true);
+    expect(grade({ kind: "dot1x", switch: "S", host: "S" }).why).toEqual(["S is not cabled to S."]);
+    expect(grade({ kind: "vlan", switch: "S", host: "T", vlan: 1 }).passed).toBe(true);       // another switch on an access port is
   });
 });

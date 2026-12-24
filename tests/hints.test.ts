@@ -66,7 +66,7 @@ describe("the build-it scenarios: the hint names what is still missing", () => {
   });
 
   it("no sub-interface for the gateway, no nameserver, no dhcp-range, a web service that is off", () => {
-    expect(hintsOf("router-on-a-stick")["VLAN 10 can reach VLAN 20"]).toBe("No device has PC-A's default gateway address 192.168.10.1.");
+    expect(hintsOf("router-on-a-stick")["PC-A can reach PC-B"]).toBe("No device has PC-A's default gateway address 192.168.10.1.");
     const dns = hintsOf("dns-service");
     expect(dns["web.corp resolves to 192.168.1.80"]).toBe("PC-A has no nameserver configured, so it cannot look up web.corp.");
     expect(dns["PC-A can ping web.corp by name"]).toBe("PC-A has no nameserver configured, so it cannot look up web.corp.");

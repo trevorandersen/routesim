@@ -5481,8 +5481,11 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     }
     return null;
   }
+  function cableBetween(a, b) {
+    return linksFor(a.id).find((l) => !l.wireless && isPhysicalLink(l) && (l.from === a.id ? l.to : l.from) === b.id);
+  }
   function dot1xSession(sw, peer) {
-    const link = linksFor(sw.id).find((l) => !l.wireless && isPhysicalLink(l) && (l.from === peer.id || l.to === peer.id));
+    const link = cableBetween(sw, peer);
     if (!link) return { authenticated: false, reason: `${peer.name} is not cabled to ${sw.name}.` };
     const port = switchPortOfLink(sw.id, link.id);
     if (sw.type !== "switch" || !port) return { authenticated: false, reason: `${sw.name} is not a switch, so it has no port to authenticate ${peer.name} on.` };
@@ -5539,7 +5542,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     return `${strict?.name ?? "one end"} requires MACsec but ${bare?.name ?? "its peer"} has none configured`;
   }
   function switchAccessVlan(sw, peer) {
-    const link = linksFor(sw.id).find((l) => !l.wireless && isPhysicalLink(l) && (l.from === peer.id || l.to === peer.id));
+    const link = cableBetween(sw, peer);
     if (!link) return { state: "not-cabled" };
     const port = sw.type === "switch" ? switchPortOfLink(sw.id, link.id) : null;
     if (!port) return { state: "not-a-switch" };
@@ -7020,22 +7023,25 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     return { participants: participants.length, roots, blocked };
   }
   function stpRingFault(ring) {
-    for (const device of ring) {
+    for (const [i, device] of ring.entries()) {
+      if (ring.indexOf(device) !== i) return { fault: "repeated", device };
       if (device.type !== "switch") return { fault: "not-a-switch", device };
       if (device.poweredOff) return { fault: "powered-off", device };
       if (!device.config?.managed) return { fault: "unmanaged", device };
       if (!isStpParticipant(device)) return { fault: "disabled", device };
     }
     const between = (a, b) => state.links.filter((l) => isPhysicalLink(l) && !l.wireless && (l.from === a.id && l.to === b.id || l.from === b.id && l.to === a.id));
+    const sides = [];
     for (let i = 0; i < ring.length; i++) {
       const a = ring[i], b = ring[(i + 1) % ring.length];
       const cables = between(a, b);
       if (!cables.length) return { fault: "no-cable", a, b };
-      if (cables.every((l) => l.shutdown)) return { fault: "shut", a, b };
+      const live = cables.filter((l) => !l.shutdown);
+      if (!live.length) return { fault: "shut", a, b };
+      sides.push(live);
     }
     runStpConvergence();
-    const onRing = new Set(ring.map((d) => d.id));
-    return state.links.some((l) => l.stpBlocked && onRing.has(l.from) && onRing.has(l.to)) ? null : { fault: "nothing-blocked" };
+    return sides.some((side) => side.every((l) => l.stpBlocked)) ? null : { fault: "nothing-blocked" };
   }
   function isRootBridge(device) {
     const stp = device.config?.stp;
@@ -19761,8 +19767,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       { kind: "interface", router: "RTR-1", peer: "MSW-1", vlan: 20, ip: "192.168.20.1", label: "RTR-1 has a VLAN 20 sub-interface with the gateway address 192.168.20.1" },
       { kind: "vlan", switch: "MSW-1", host: "PC-A", vlan: 10, label: "PC-A is on VLAN 10" },
       { kind: "vlan", switch: "MSW-1", host: "PC-B", vlan: 20, label: "PC-B is on VLAN 20" },
-      { kind: "ping", from: "PC-A", to: "PC-B", label: "VLAN 10 can reach VLAN 20" },
-      { kind: "ping", from: "PC-B", to: "PC-A", label: "VLAN 20 can reach VLAN 10" }
+      { kind: "ping", from: "PC-A", to: "PC-B", label: "PC-A can reach PC-B" },
+      { kind: "ping", from: "PC-B", to: "PC-A", label: "PC-B can reach PC-A" }
     ]
   };
   var staticRoutes = {
@@ -20939,7 +20945,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       case "nat":
         return str(k.from) && str(k.to) && str(k.router) && optInt(k.port, 1, 65535);
       case "stp":
-        return Array.isArray(k.ring) && k.ring.length >= 3 && k.ring.every(str) && new Set(k.ring).size === k.ring.length;
+        return Array.isArray(k.ring) && k.ring.length >= 3 && k.ring.every(str) && new Set(k.ring.map((r) => r.toLowerCase())).size === k.ring.length;
       case "vlan":
         return str(k.switch) && str(k.host) && Number.isInteger(k.vlan) && optInt(k.vlan, 1, 4094);
       case "alert":
@@ -21160,6 +21166,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       if (!wrong) return true;
       const open = "the ring is open, so there is no redundant path for spanning tree to block.";
       switch (wrong.fault) {
+        case "repeated":
+          return because(`${wrong.device.name} is named twice; a ring needs at least three different switches.`);
         case "not-a-switch":
           return because(`${wrong.device.name} is not a switch, so it runs no spanning tree.`);
         case "powered-off":
@@ -21197,6 +21205,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       const host = resolve(check.host);
       if (!sw) return because(missing(check.switch));
       if (!host) return because(missing(check.host));
+      if (host === sw) return because(`${sw.name} is the switch itself; the goal needs a device cabled to it.`);
       const at = switchAccessVlan(sw, host);
       switch (at.state) {
         case "not-cabled":

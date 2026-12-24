@@ -5,7 +5,15 @@ that makes invisible network behaviour visible, faithfully and fast.* Each item
 notes rough effort and how it leverages what already exists. Nothing here is
 committed scope — it's a menu for "what next".
 
-> **Released:** [`v0.9.1-alpha`](https://github.com/trevorandersen/routesim/releases/tag/v0.9.1-alpha)
+> **Released:** [`v0.9.2-alpha`](https://github.com/trevorandersen/routesim/releases/tag/v0.9.2-alpha)
+> (2026-12) — **a routing fix, and a stricter grader**: a router port's own
+> address goes on being routed when a VLAN sub-interface is added beside it
+> (it used to vanish from the route table, RIP, OSPF and the script export);
+> and goals about a named device, a next hop, a NAT translation, VLAN
+> membership or a switch ring are each tied to the device or connection they
+> name.
+>
+> **Earlier:** [`v0.9.1-alpha`](https://github.com/trevorandersen/routesim/releases/tag/v0.9.1-alpha)
 > (2026-12) — **a maintenance release for the grader and Undo**: a review of
 > v0.9.0-alpha found that its mechanism goals still accepted seven shortcuts —
 > a named destination answered by another device, router-on-a-stick with no

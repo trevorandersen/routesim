@@ -142,7 +142,7 @@ Every finding was reproduced on `58ce16d` before it was fixed.
 | ID | Finding | Status | Commit |
 |---|---|---|---|
 | F1 | Adding a tagged sub-interface removed the parent interface from the route table and every other reader of the interface list | Fixed | `faca580` |
-| F2 | A goal naming a device with no address became a DNS goal; a self-refused connection earned isolation credit | Open | |
+| F2 | A goal naming a device with no address became a DNS goal; a self-refused connection earned isolation credit | Fixed | `917ebfd` |
 | F3 | A `route` goal's `nextHop` credited a powered-off router that merely holds the next-hop address | Open | |
 | F4 | A translated DNS lookup earned `nat` credit for a connection that was not translated | Open | |
 | F5 | `vlan-segmentation` completed with Engineering left on VLAN 1 | Open | |

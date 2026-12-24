@@ -111,8 +111,8 @@ describe("prng — DNS transaction id is seeded (reproducible)", () => {
       ...setup.events.map((e: any) => e.frame),
       ...Object.values(setup.pendingArp || {}).flat() as any[],
     ];
-    const q = frames.find((f: any) => f?.payload?.type === "ipv4" && f.payload.payload?.type === "dns");
-    return q?.payload.payload.id;
+    const q = frames.find((f: any) => f?.payload?.type === "ipv4" && f.payload.payload?.body?.type === "dns");
+    return q?.payload.payload.body.id;
   }
 
   it("a pinned seed makes an nslookup's transaction id reproducible", () => {

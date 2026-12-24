@@ -11,6 +11,7 @@ import { linkedPortsFor } from "../devices";
 import { normaliseMacTable } from "../normalise";
 import { parseIpv4, cidrOf, cidrHas, icmpTypeName } from "../utils";
 import { createIcmpDestUnreachable, icmpOriginalOf, createTcpSegment, BROADCAST_MAC, frameLabel } from "../frame";
+import { transportTuple } from "../transport/wire";
 import { logStep } from "./shared";
 import type { OutgoingFrame } from "./shared";
 
@@ -66,7 +67,7 @@ function ruleMatchesParsed(rule: FirewallRule, ipv4: Ipv4Payload, srcAddr: numbe
     if (rule.protocol !== proto) return false;
   }
   if (rule.dport != null) {
-    if (ipv4.payload.type !== "tcp" || ipv4.payload.dstPort !== rule.dport) return false;
+    if (transportTuple(ipv4)?.dstPort !== rule.dport) return false;
   }
   if (rule.icmpType) {
     if (ipv4.payload.type !== "icmp") return false;
@@ -85,18 +86,15 @@ function ruleMatchesParsed(rule: FirewallRule, ipv4: Ipv4Payload, srcAddr: numbe
 
 // ─── Connection tracking (netfilter conntrack) ───────────────────────────────
 
-// The proto + ports that key a flow. ICMP/other carry no ports (0,0) — so an
-// ICMP/UDP entry is keyed on the address pair alone, and a reverse-direction
-// packet of an UNRELATED flow would read as "established". That is safe only
-// because the conntrack table is reset at every run start; if it ever persists
-// across runs, key ICMP on id/seq and UDP on ports first.
+// The proto + ports that key a flow. ICMP and OSPF carry no ports (0,0) — so an
+// ICMP entry is keyed on the address pair alone, and a reverse-direction packet
+// of an UNRELATED flow would read as "established". That is safe only because
+// the conntrack table is reset at every run start; if it ever persists across
+// runs, key ICMP on id/seq first.
 function connTuple(ipv4: Ipv4Payload): { proto: string; sport: number; dport: number } {
-  const p = ipv4.payload;
-  if (p.type === "tcp") return { proto: "tcp", sport: p.srcPort, dport: p.dstPort };
-  // UDP flows (DNS/DHCP) and ICMP carry no L4 ports in the model — key on the
-  // address pair + protocol (so a DNS reply still matches its query).
-  const proto = ipv4.protocol === 1 ? "icmp" : ipv4.protocol === 17 ? "udp" : ipv4.protocol === 6 ? "tcp" : "other";
-  return { proto, sport: 0, dport: 0 };
+  const ports = transportTuple(ipv4);
+  if (ports) return { proto: ports.protocol, sport: ports.srcPort, dport: ports.dstPort };
+  return { proto: ipv4.protocol === 1 ? "icmp" : "other", sport: 0, dport: 0 };
 }
 
 // Conntrack only runs when the device actually filters on connection state (a
@@ -128,8 +126,8 @@ export function connectionState(device: Device, ipv4: Ipv4Payload): ConnState {
   if (p.type === "icmp" && (p.icmpType === 11 || p.icmpType === 3) && p.original) {
     const o = p.original;
     for (const e of table) {
-      // TCP flows key on the source port (= flowId); ICMP/UDP key on the address
-      // pair alone (srcPort 0), so only compare flowId when the entry carries one.
+      // TCP and UDP flows key on the source port (= flowId); ICMP keys on the
+      // address pair alone (srcPort 0), so only compare flowId when there is one.
       if (e.proto === o.proto && e.srcIp === o.srcIp && e.dstIp === o.dstIp && (e.srcPort === 0 || e.srcPort === o.flowId)) return "related";
     }
   }

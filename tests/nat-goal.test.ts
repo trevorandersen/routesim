@@ -46,7 +46,7 @@ describe("the engine reports the translations a run made", () => {
     const tcp = connect();
     expect(tcp.success).toBe(true);
     const entry = dev("R1").config.natTranslations!.find(t => t.protocol === "tcp")!;
-    expect(tcp.nat![0]).toEqual({ ...out, protocol: "tcp", insidePort: entry.insidePort, outsidePort: entry.outsidePort } as never);
+    expect(tcp.nat![0]).toEqual({ ...out, protocol: "tcp", insidePort: entry.insidePort, outsidePort: entry.outsidePort, destPort: 80 } as never);
     expect(tcp.nat!.some(e => e.kind === "restored" && e.protocol === "tcp")).toBe(true);
   });
 

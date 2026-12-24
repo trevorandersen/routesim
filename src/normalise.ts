@@ -1,6 +1,6 @@
 import type {
   PortMode, ArpEntry, DhcpLease, MacTableEntry, Vlan, RouterInterface,
-  RipConfig, OspfConfig, StaticRoute, DeviceConfig, DeviceType, Device, Link, FirewallRule, DnsRecord
+  RipConfig, OspfConfig, StaticRoute, DeviceConfig, DeviceType, Device, Link, FirewallRule, DnsRecord, NatEntry
 } from "./types";
 import { parseCidr, cidrText, normaliseMacAddress, isValidMac, isValidIpv4, clampPortCount, clampApPortCount, clampRouterPortCount, clampPrefixLength, normaliseVlanId, normaliseSsid, normaliseWifiPassword, normalisePortNumber, clampFirewallPortCount, defaultBridgeMac } from "./utils";
 import { DEVICE_SPECS, DEVICE_TYPES, DEFAULT_SSID, defaultConfigFor, defaultPortCount, GROUP_MAX_SIZE, isContainer } from "./device-registry";
@@ -206,6 +206,18 @@ export function normaliseStaticRoutes(routes: unknown): StaticRoute[] {
       network: String(r.network).trim(),
       nextHop: String(r.nextHop).trim(),
     }));
+}
+
+// A router's saved translations, without the run-only flash marker. A UDP entry
+// with no destination port was saved before datagrams carried ports (v0.9.2 and
+// earlier): its "ports" are DNS transaction ids, which nothing on the wire
+// matches now, so it is dropped. The next lookup makes a new one.
+function normaliseNatTranslations(raw: unknown): NatEntry[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map(asObject)
+    .filter(e => e.protocol && (e.protocol !== "udp" || Number.isInteger(e.destPort)))
+    .map(({ lastStep, ...e }) => e);
 }
 
 // Static destination-NAT (port-forward) rules. Keeps only well-formed TCP
@@ -487,8 +499,7 @@ export function normaliseDeviceConfig(device: any): DeviceConfig {
       ...(rules.length ? { rules } : {}),
       ...(Object.keys(policy).length ? { policy } : {}),
       ...(device.config?.ruleLang === "nftables" ? { ruleLang: "nftables" as const } : {}),
-      ...(Array.isArray(device.config?.natTranslations) && device.config.natTranslations.length
-        ? { natTranslations: (device.config.natTranslations as unknown[]).map(({ lastStep, ...e }: any) => e) } : {}),
+      ...((nat => nat.length ? { natTranslations: nat } : {})(normaliseNatTranslations(device.config?.natTranslations))),
       ...((pf => pf.length ? { portForwards: pf } : {})(normalisePortForwards(device.config?.portForwards)))
     };
   }

@@ -44,7 +44,7 @@ const IPT_REJECT_TO_NFT: Record<string, string> = Object.fromEntries(
  * Translate an nft match/verdict clause (the tokens after `… <chain>`) into the
  * iptables flag tokens `parseFirewallRule` understands. Returns the flags, or an
  * `nft: …` error string. The caller feeds the flags to the shared parser, so
- * all field validation (dport needs tcp, icmp-type needs icmp, port range, …)
+ * all field validation (dport needs tcp or udp, icmp-type needs icmp, port range, …)
  * stays in one place.
  */
 function nftClauseToFlags(toks: string[]): string[] | string {
@@ -95,7 +95,7 @@ export function ruleToNft(rule: FirewallRule): string {
   const parts: string[] = [];
   if (rule.src) parts.push(`ip saddr ${rule.src}`);
   if (rule.dst) parts.push(`ip daddr ${rule.dst}`);
-  if (rule.protocol === "tcp" && rule.dport != null) parts.push(`tcp dport ${rule.dport}`);
+  if ((rule.protocol === "tcp" || rule.protocol === "udp") && rule.dport != null) parts.push(`${rule.protocol} dport ${rule.dport}`);
   else if (rule.protocol === "icmp" && rule.icmpType) parts.push(`icmp type ${rule.icmpType}`);
   else if (rule.protocol && rule.protocol !== "all") parts.push(`ip protocol ${rule.protocol}`);
   if (rule.states?.length) parts.push(`ct state ${rule.states.join(",")}`);
@@ -137,7 +137,7 @@ export function nftHelpLines(allowed: string[]): string[] {
     `nft flush chain inet filter <chain>               flush a chain`,
     `nft flush ruleset                                 flush everything`,
     "  matches: ip saddr <ip/cidr>  ip daddr <ip/cidr>  ip protocol icmp|tcp|udp",
-    "           tcp dport <port>  icmp type <t>  ct state established,related",
+    "           tcp|udp dport <port>  icmp type <t>  ct state established,related",
     "  verdicts: accept  drop  reject [with tcp reset | icmp type port-unreachable]",
     `  chains: ${C}`,
   ];

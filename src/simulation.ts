@@ -1,11 +1,11 @@
-import type { SimEvent, EthernetFrame, Device, NamedRouterIface, OspfRunState, RipRunState } from "./types";
+import type { DnsQueryRecord, SimEvent, EthernetFrame, Device, NamedRouterIface, OspfRunState, RipRunState } from "./types";
 import { state } from "./state";
 import { getDevice, linkedPortsFor, linksFor, linkAuthorizedForData, linkDataBlockReason, linkName, linkPortName, dot1xLinkInfo, isPhysicalLink, switchPortCarries } from "./devices";
 import { runStpConvergence, isStpParticipant } from "./stp";
 import { normalisePortVlans, normalisePortModes, normaliseTrunkAllowedVlans, memoPortVlans } from "./normalise";
 import { isValidIpv4, sameSubnet, prefixOf, hostRoute, deriveMac, networkOf, prefixLengthOfCidr, ipv4ToInt, intToIpv4 } from "./utils";
 import { createArpRequest, createArpReply, createIcmpEchoRequest, createDhcpDiscover, createTcpSegment, createDnsQuery, createDot11Frame, createDot1xFrame, createBpduFrame, BROADCAST_MAC } from "./frame";
-import { simRandomInt, seedSimRng } from "./prng";
+import { simRandomInt, ephemeralPort, seedSimRng } from "./prng";
 import { isHost, isDot1xSupplicant } from "./device-registry";
 
 export interface PingSetup {
@@ -14,7 +14,7 @@ export interface PingSetup {
   // Present when the flow starts with a DNS resolution: the name being
   // resolved and the follow-on flow ("ping"/"tcp"/"http") the origin should
   // launch once the answer arrives (null = bare lookup, e.g. nslookup).
-  dns?: { name: string; then: "ping" | "tcp" | "http" | null; port: number | null };
+  dns?: { name: string; then: "ping" | "tcp" | "http" | null; port: number | null; query?: DnsQueryRecord };
   // The requested path for an HTTP flow (mode "http"); the engine sends the GET
   // once the TCP handshake completes.
   httpPath?: string;
@@ -289,7 +289,7 @@ export function buildConnectEvents(source: Device, targetText: string, port: num
 
   const srcIp = source.config.ipv4Address;
   const srcMac = source.config.macAddress;
-  const srcPort = simRandomInt(30000, 50000); // ephemeral (seeded — reproducible when the seed is pinned)
+  const srcPort = ephemeralPort();
 
   const how = resolveTarget(source, targetText);   // the same rule as ping (and as the hints)
   if (how.via === "unaddressed") return `${how.device.name}: eth0 has no IPv4 address.`;
@@ -384,9 +384,10 @@ export function buildResolveEvents(source: Device, name: string, then: "ping" | 
   if (route.via === "unreachable") return `;; no route to nameserver ${dnsIp} (${route.reason})`;
 
   const pendingArp: Record<string, EthernetFrame[]> = {};
-  const dnsId = simRandomInt(0x1000, 0x10000);   // seeded xid — reproducible when the seed is pinned (also the PAT flow id)
+  const dnsId = simRandomInt(0x1000, 0x10000);   // seeded xid — reproducible when the seed is pinned
+  const srcPort = ephemeralPort();   // the client socket the answer must come back to
   const initialFrame = openingFrame(source, route.via === "local" ? dnsIp : route.nextHop, pendingArp,
-    dstMac => createDnsQuery(srcMac, dstMac, srcIp, dnsIp, name, dnsId));
+    dstMac => createDnsQuery(srcMac, dstMac, srcIp, dnsIp, name, dnsId, 64, null, srcPort));
 
   return {
     events: [{
@@ -397,7 +398,7 @@ export function buildResolveEvents(source: Device, name: string, then: "ping" | 
       linkId: firstHop.linkId
     }],
     pendingArp,
-    dns: { name, then, port }
+    dns: { name, then, port, query: { serverIp: dnsIp, srcPort, id: dnsId, name } }
   };
 }
 

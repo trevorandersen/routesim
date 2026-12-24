@@ -230,7 +230,8 @@ bun test-server.ts       # optional: serve on http://localhost:8767</code></pre>
 <p>Combine clickable protocol chips, a per-device dropdown and a Wireshark-style display filter. The three are ANDed, and a status line reads &ldquo;Showing N of M&rdquo;.</p>
 <pre><code>dns || icmp &amp;&amp; !arp
 ip.addr == 10.0.0.0/24
-tcp.port == 22 &amp;&amp; device contains PC</code></pre>
+tcp.port == 22 &amp;&amp; device contains PC
+udp.port == 53</code></pre>
 <p>An invalid expression flags red but does not empty the list. Fields include <code>ip</code>, <code>eth</code>, <code>tcp</code>, <code>device</code> and <code>frame</code>; operators are <code>==</code>, <code>!=</code>, <code>&lt;</code>, <code>&gt;</code>, <code>contains</code>, with CIDR matching on addresses.</p>
 <h4>Captures and Compare</h4>
 <p>Each finished run is archived (the last twelve are kept). Switch between them from the capture dropdown, or turn on <strong>Compare</strong> to see two runs side by side, baseline on the left. This is the way to check a fix: run, change one thing, run again, and read the difference.</p>

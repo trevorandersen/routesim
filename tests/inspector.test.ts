@@ -965,7 +965,7 @@ describe("the firewall Add rule form and `iptables -A` are one parser (R114)", (
     [{ proto: "tcp", dport: "0" }, "--dport needs a port number"],
     [{ proto: "tcp", dport: "65536" }, "--dport needs a port number"],
     [{ dport: "22" }, "--dport requires -p tcp"],
-    [{ proto: "udp", dport: "53" }, "--dport requires -p tcp"],
+    [{ proto: "icmp", dport: "53" }, "--dport requires -p tcp or -p udp"],
     [{ src: "10.0.0.999" }, "not found"],
     [{ src: "10.0.0.0/33" }, "not found"],
     [{ dst: "web.corp" }, "not found"],

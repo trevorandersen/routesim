@@ -78,3 +78,7 @@ export function lossRandom(): number { return lossRng(); }
 export function simRandomInt(loInclusive: number, hiExclusive: number): number {
   return loInclusive + Math.floor(rng() * (hiExclusive - loInclusive));
 }
+
+/** A client's source port, drawn from the run's stream. TCP and UDP draw alike —
+ *  a flow opened after a real lookup as much as one to a typed address. */
+export function ephemeralPort(): number { return simRandomInt(30000, 50000); }

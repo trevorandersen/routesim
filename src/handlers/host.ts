@@ -5,12 +5,14 @@
  * loop, link admission and the `PROCESSORS` map. Handlers never import
  * engine.ts, so the engine stays out of every import cycle. See docs/src/engine.md.
  */
-import type { EthernetFrame, ArpPayload, Ipv4Payload, DhcpPayload, TcpPayload, DnsPayload, Device, DeviceConfig } from "../types";
+import type { EthernetFrame, ArpPayload, Ipv4Payload, DhcpPayload, TcpPayload, DnsPayload, DnsQueryRecord, Device, DeviceConfig } from "../types";
 import { state } from "../state";
 import { assignIpv4 } from "../devices";
 import { normaliseDhcpLeases } from "../normalise";
 import { sameSubnet, prefixOf, setPrefix, hostRoute, normaliseMacAddress } from "../utils";
 import { createArpRequest, createArpReply, createIcmpEchoRequest, createIcmpEchoReply, createIcmpDestUnreachable, icmpOriginalOf, createDhcpOffer, createDhcpRequest, createDhcpAck, createTcpSegment, createHttpRequest, createHttpResponse, createDnsResponse, BROADCAST_MAC, frameLabel } from "../frame";
+import { applicationOf, transportTuple, DNS_PORT } from "../transport/wire";
+import { ephemeralPort } from "../prng";
 import { hostnameToIp } from "../simulation";
 import { forwardIntercepted, recordArpPoison } from "../security/offensive/engine-logic";
 import type { AttackContext } from "../security/offensive/engine-logic";
@@ -77,6 +79,7 @@ export function processAtComputer(device: Device, frame: EthernetFrame, fromDevi
     }
   } else if (frame.payload.type === "ipv4") {
     const ipv4 = frame.payload as Ipv4Payload;
+    const message = applicationOf(ipv4);   // a UDP datagram's message; otherwise the IP payload itself
 
     // A routing-protocol packet on the LAN: the switch floods the routers'
     // multicast to every port, so a host hears it — and takes no notice.
@@ -84,7 +87,7 @@ export function processAtComputer(device: Device, frame: EthernetFrame, fromDevi
       logStep(device, "sim-learn", `${frameLabel(frame)} is OSPF, for the routers on this segment (${ipv4.dstIp}) — a host does not listen for it, ignored`);
       return outgoing;
     }
-    if (ipv4.payload.type === "rip") {
+    if (message.type === "rip") {
       logStep(device, "sim-learn", `${frameLabel(frame)} is RIP, for the routers on this segment (${ipv4.dstIp}, UDP port 520) — a host does not listen for it, ignored`);
       return outgoing;
     }
@@ -142,7 +145,9 @@ export function processAtComputer(device: Device, frame: EthernetFrame, fromDevi
         // ICMP Destination Unreachable — a filter REJECTed the flow somewhere
         // along the path (real ping prints this; the run still reads as failed).
         // Recorded apart from pingResponderIp, which traceroute reads as "the hop".
-        if (device.id === sim.originDeviceId) {
+        const quoted = ipv4.payload.original;
+        const ours = quoted?.proto !== "udp" || (quoted.flowId === sim.dnsQuery?.srcPort && quoted.dstIp === sim.dnsQuery.serverIp);
+        if (device.id === sim.originDeviceId && ours) {
           sim.pingUnreachableFrom = ipv4.srcIp;
           logStep(device, "sim-icmp", `Received ICMP Destination Unreachable from ${ipv4.srcIp}`);
         }
@@ -216,8 +221,8 @@ export function processAtComputer(device: Device, frame: EthernetFrame, fromDevi
       } else if (tcp.flags === "ack") {
         logStep(device, "sim-tcp", `TCP ACK from ${ipv4.srcIp} — handshake complete`);
       }
-    } else if (ipv4.payload.type === "dns") {
-      const dns = ipv4.payload as DnsPayload;
+    } else if (message.type === "dns") {
+      const dns = message;
       if (ipv4.dstIp !== config.ipv4Address) return outgoing; // not for us
       if (dns.op === "query") {
         // A query sent to a host that is not a nameserver (a PC named in
@@ -231,12 +236,19 @@ export function processAtComputer(device: Device, frame: EthernetFrame, fromDevi
           fromDeviceId, outgoing, frame.vlanTag);
         return outgoing;
       }
-      if (dns.op === "response" && device.id === sim.originDeviceId && dns.name === sim.dnsName) {
+      const query = sim.dnsQuery;
+      if (dns.op === "response" && device.id === sim.originDeviceId && query) {
+        const mismatch = dnsAnswerMismatch(ipv4, dns, query);
+        if (mismatch) {
+          logStep(device, "sim-learn", `DNS answer for ${dns.name} ignored — ${mismatch}`);
+          return outgoing;
+        }
+        query.answered = true;
         const followOn = takeDnsAnswer(device, config, dns.name, dns.address, frame.vlanTag);
         if (fromDeviceId) for (const f of followOn) outgoing.push({ frame: f, toDeviceId: fromDeviceId });
       }
-    } else if (ipv4.payload.type === "dhcp") {
-      const dhcp = ipv4.payload as DhcpPayload;
+    } else if (message.type === "dhcp") {
+      const dhcp = message;
       // Only process DHCP meant for this client
       if (dhcp.clientMac !== config.macAddress) return outgoing;
 
@@ -274,6 +286,19 @@ export function processAtComputer(device: Device, frame: EthernetFrame, fromDevi
   }
 
   return outgoing;
+}
+
+// Why a DNS answer is not the one this client is waiting for, or null when it
+// is. A real resolver checks the same four things (RFC 5452 §9.1): who sent it,
+// which of our ports it came to, the transaction id, and the question.
+function dnsAnswerMismatch(ipv4: Ipv4Payload, dns: DnsPayload, query: DnsQueryRecord): string | null {
+  const ports = transportTuple(ipv4);
+  if (query.answered) return "the query was already answered";
+  if (ipv4.srcIp !== query.serverIp || ports?.srcPort !== DNS_PORT) return `it came from ${ipv4.srcIp}:${ports?.srcPort}, and the query went to ${query.serverIp}:${DNS_PORT}`;
+  if (ports.dstPort !== query.srcPort) return `it is addressed to UDP port ${ports.dstPort}, and the query was sent from port ${query.srcPort}`;
+  if (dns.id !== query.id) return "its transaction id is not the query's";
+  if (dns.name !== query.name) return `the query asked for ${query.name}`;
+  return null;
 }
 
 // The origin has its DNS answer, from a nameserver on the wire or from its own
@@ -379,7 +404,7 @@ function buildFollowOnFrames(device: Device, config: DeviceConfig, dstIp: string
   const route = hostRoute(config, dstIp);
   if (route.via === "unreachable") return `Network is unreachable (${route.reason})`;
   const nextHopIp = route.via === "local" ? dstIp : route.nextHop;   // "local" is answered before this is asked (takeDnsAnswer)
-  const srcPort = 30000 + (sim.stepIndex % 20000); // deterministic ephemeral port
+  const srcPort = ephemeralPort();
   // tcp and http both open with a SYN (HTTP sends its GET once established); ping is ICMP.
   const make = (dstMac: string) => then === "ping"
     ? createIcmpEchoRequest(srcMac, dstMac, srcIp, dstIp, 64, vlanTag)
@@ -428,27 +453,29 @@ export function processAtServer(device: Device, frame: EthernetFrame, fromDevice
   if (!device.poweredOff && config && (hostNicDropsTagged(device, frame) || hostNicDropsForeign(device, frame))) return [];   // its services sit behind the same card
   if (!device.poweredOff && config && frame.payload.type === "ipv4") {
     const ipv4 = frame.payload as Ipv4Payload;
+    const message = applicationOf(ipv4);
     const running = config.dnsmasqRunning !== false;
 
     // DHCP: dnsmasq serves leases once a dhcp-range is configured.
-    if (running && ipv4.dstIp === "255.255.255.255" && ipv4.payload.type === "dhcp"
+    if (running && ipv4.dstIp === "255.255.255.255" && message.type === "dhcp"
         && config.dhcpRangeStart && config.dhcpRangeEnd && config.ipv4Address) {
-      return handleServerDhcp(device, fromDeviceId!, ipv4.payload as DhcpPayload, frame);
+      return handleServerDhcp(device, fromDeviceId!, message, frame);
     }
 
     // DNS: answer A-record queries addressed to this server.
-    if (ipv4.payload.type === "dns" && ipv4.payload.op === "query" && ipv4.dstIp === config.ipv4Address) {
-      if (dnsServiceStopped(device, config, ipv4.payload.name)) return [];
+    if (message.type === "dns" && message.op === "query" && ipv4.dstIp === config.ipv4Address) {
+      if (dnsServiceStopped(device, config, message.name)) return [];
       if (!hostHasReturnRoute(config, ipv4.srcIp)) {
         logStep(device, "sim-drop", `Cannot answer ${ipv4.srcIp} — no route (no default gateway)`);
         return [];
       }
       learnOnLinkArp(config, ipv4.srcIp, frame.srcMac);
-      const dns = ipv4.payload as DnsPayload;
+      const dns = message;
+      const clientPort = transportTuple(ipv4)?.srcPort;   // the answer goes back to the port that asked
       const address = lookUpInZone(device, config, dns.name);
       const out: OutgoingFrame[] = [];
       emitHostReply(device, config, hostReplyPath(config, ipv4.srcIp, frame.srcMac),
-        dstMac => createDnsResponse(config.macAddress || "", dstMac, config.ipv4Address || "", ipv4.srcIp, dns.name, address, dns.id, 64, frame.vlanTag),
+        dstMac => createDnsResponse(config.macAddress || "", dstMac, config.ipv4Address || "", ipv4.srcIp, dns.name, address, dns.id, 64, frame.vlanTag, clientPort),
         fromDeviceId, out, frame.vlanTag);
       return out;
     }

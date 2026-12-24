@@ -11,6 +11,7 @@ import { getDevice, linkedPortsFor } from "../devices";
 import { normaliseDhcpLeases } from "../normalise";
 import { sameSubnet, prefixOf, normaliseMacAddress, deriveMac, internetGatewayIp } from "../utils";
 import { createArpRequest, createArpReply, createIcmpEchoReply, createIcmpTimeExceeded, icmpOriginalOf, createDhcpOffer, createDhcpAck, BROADCAST_MAC, frameLabel } from "../frame";
+import { applicationOf } from "../transport/wire";
 import { recordArpPoison } from "../security/offensive/engine-logic";
 import { routingLookup, buildRoutingTable } from "../routing";
 import { logStep, noteArpDrop, isGroupMac, learnRouterArp, ifaceName } from "./shared";
@@ -103,7 +104,7 @@ export function processAtInternet(device: Device, frame: EthernetFrame, fromDevi
   // through to "No route to <gateway> on the internet". Nothing else is served
   // at the gateway, and it says so as a router does for its own address.
   if (fromDeviceId && isInternetGatewayIp(device.id, ports, ipv4.dstIp)) {
-    const inner = ipv4.payload;
+    const inner = applicationOf(ipv4);
     if (inner.type === "icmp" && inner.icmpType === 8) {
       logStep(device, "sim-icmp", `Received ICMP Echo Request for the internet gateway (${ipv4.dstIp}) — sending Reply`);
       state.simulation.answeredBy = device.id;
@@ -211,6 +212,7 @@ export function processAtRouter(device: Device, frame: EthernetFrame, fromDevice
     return handleRouterArp(device, frame, ifaces, ingressIface, fromDeviceId!);
   } else if (frame.payload.type === "ipv4") {
     const ipv4 = frame.payload as Ipv4Payload;
+    const message = applicationOf(ipv4);
     const ifaceMac = normaliseMacAddress(ingressIface.macAddress || "");
 
     // L2 admission, as a real NIC filters: a router takes up an IPv4 frame only
@@ -228,11 +230,11 @@ export function processAtRouter(device: Device, frame: EthernetFrame, fromDevice
     // A routing-protocol packet is for the routers on this segment: taken up
     // here (or ignored, with the reason), never routed onward.
     if (ipv4.payload.type === "ospf") return handleOspfPacket(device, frame, ipv4, ingressIface);
-    if (ipv4.payload.type === "rip") return handleRipPacket(device, frame, ipv4, ingressIface);
+    if (message.type === "rip") return handleRipPacket(device, frame, ipv4, ingressIface);
 
     // Handle broadcast DHCP messages before any routing
-    if (ipv4.dstIp === "255.255.255.255" && ipv4.payload.type === "dhcp") {
-      return handleRouterDhcp(device, ingressIface, fromDeviceId!, ipv4.payload as DhcpPayload, ipv4);
+    if (ipv4.dstIp === "255.255.255.255" && message.type === "dhcp") {
+      return handleRouterDhcp(device, ingressIface, fromDeviceId!, message, ipv4);
     }
 
     // A link-layer broadcast/multicast is delivered to every station on the
@@ -405,7 +407,7 @@ function routeIpv4Frame(device: Device, frame: EthernetFrame, ifaces: RouterInte
       return outgoing;
     }
     if (inStateful) trackConnection(device, ipv4);
-    const inner = ipv4.payload;
+    const inner = applicationOf(ipv4);
     if (inner.type === "icmp" && inner.icmpType === 8) {
       logStep(device, "sim-icmp", `Received ICMP Echo Request for self (${ipv4.dstIp}) — sending Reply`);
       state.simulation.answeredBy = device.id;

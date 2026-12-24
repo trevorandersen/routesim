@@ -127,10 +127,10 @@ function parseFirewallRule(chain: string, toks: string[]): FirewallRule | string
     }
     else return `iptables: unknown option "${t}"`;
   }
-  // Only TCP carries a port in the model, so a --dport rule must be -p tcp —
+  // Only TCP and UDP carry a port, so a --dport rule must name one of them —
   // otherwise it would be accepted and listed but never match (real iptables
   // likewise rejects --dport without a port-bearing protocol).
-  if (rule.dport != null && rule.protocol !== "tcp") return "iptables: --dport requires -p tcp";
+  if (rule.dport != null && rule.protocol !== "tcp" && rule.protocol !== "udp") return "iptables: --dport requires -p tcp or -p udp";
   if (rule.icmpType && rule.protocol !== "icmp") return "iptables: --icmp-type requires -p icmp";
   if (rule.rejectWith && rule.target !== "reject") return "iptables: --reject-with only applies to -j REJECT";
   if (!hasTarget) return "iptables: rule needs -j ACCEPT|DROP|REJECT";

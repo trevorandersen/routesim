@@ -453,8 +453,8 @@ describe("processAtRouter — self-destined frames", () => {
       vlanTag: null,
       payload: {
         type: "ipv4", srcIp: "192.168.10.10", dstIp: "192.168.10.1", ttl: 64, protocol: 17,
-        payload: { type: "dhcp", messageType: "request", transactionId: "t1",
-          clientMac: "02:00:00:00:10:10", requestedIp: "192.168.10.50", serverIp: "192.168.10.1" },
+        payload: { type: "udp", srcPort: 68, dstPort: 67, body: { type: "dhcp", messageType: "request", transactionId: "t1",
+          clientMac: "02:00:00:00:10:10", requestedIp: "192.168.10.50", serverIp: "192.168.10.1" } },
       },
     };
     const outgoing = processAtRouter(rtr, dhcpToRouter, "sw-a");
@@ -940,7 +940,7 @@ describe("processAtComputer", () => {
     const outgoing = processAtComputer(pc1, frame, "sw1");
     expect(outgoing).toHaveLength(1);
     const ipv4 = outgoing[0].frame.payload as any;
-    const dhcp = ipv4.payload;
+    const dhcp = ipv4.payload.body;
     expect(dhcp.messageType).toBe("request");
     expect(dhcp.requestedIp).toBe("192.168.1.100");
   });

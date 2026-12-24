@@ -87,6 +87,7 @@ primary := "(" orExpr ")" | field comparator value | protocolToken
   The value is normalised, so the dash form (`aa-bb-cc-dd-ee-ff`) matches like
   the colon form; `==`/`!=` need a whole MAC address.
 - TCP: `tcp.port` / `tcp.srcport` / `tcp.dstport` — `==` `!=` `<` `>` `<=` `>=`.
+- UDP: `udp.port` / `udp.srcport` / `udp.dstport` — the same operators. Each protocol's fields match its own packets only.
 - Numbers: `ip.ttl`, `frame.no` (or `no`), `frame.step` (or `step`) — same
   numeric comparators.
 - Device: `device` (or `dev`) — `==` `!=` `contains` against either endpoint name.

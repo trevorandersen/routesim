@@ -2,7 +2,8 @@ import type { Device, Link, DeviceType, EthernetFrame, CaptureEntry, ExplainLine
 import { state, sync, pushUndo, captureUndoOnFocus, captureUndoOnFocusWithin, linksChanged, editCount } from "./state";
 import { DEVICE_SPECS, isHost, offersTerminal, defaultPortCount } from "./device-registry";
 import { dom } from "./dom";
-import { dhcpXidText, ospfLsaText, ospfLsaDetail, ospfSeqText, ospfDbdFlags, ripEntryText, RIP_PORT } from "./frame";
+import { dhcpXidText, ospfLsaText, ospfLsaDetail, ospfSeqText, ospfDbdFlags, ripEntryText } from "./frame";
+import { applicationOf, UDP_SERVICE_NAMES } from "./transport/wire";
 import { explainCapture, explanationSummary, EDITED_SINCE } from "./explain";
 import { escapeHtml, isValidIpv4, intToIpv4, isValidMac, normaliseMacAddress, randomMac, parseIpv4Token, prefixOf, setPrefix, networkOf, normaliseSsid, normaliseWifiPassword, mutationText, clampFirewallPortCount, FIREWALL_PORT_RANGE } from "./utils";
 import { ensureConfig, normaliseVlans, normaliseDnsRecords, normaliseDhcpLeases, normaliseRadiusUsers } from "./normalise";
@@ -286,7 +287,7 @@ export function renderNatTranslations(device: Device): string {
   const translations = device.config?.natTranslations || [];
   if (!translations.length) return "";
   const maxStep = Math.max(-1, ...translations.map(t => t.lastStep ?? -1));
-  const endpoint = (ip: string, port: number, proto: string) => proto === "tcp" ? `${ip}:${port}` : `${ip} #${port}`;
+  const endpoint = (ip: string, port: number, proto: string) => proto === "icmp" ? `${ip} #${port}` : `${ip}:${port}`;
   const rows = translations.map(t => {
     const flash = t.lastStep != null && t.lastStep === maxStep;
     return `<tr class="nat-row${flash ? " nat-flash" : ""}">
@@ -294,7 +295,7 @@ export function renderNatTranslations(device: Device): string {
       <td>${escapeHtml(t.protocol)}</td>
       <td>${escapeHtml(endpoint(t.insideIp, t.insidePort, t.protocol))}</td>
       <td>${escapeHtml(endpoint(t.outsideIp, t.outsidePort, t.protocol))}</td>
-      <td>${escapeHtml(t.destIp)}</td>
+      <td>${escapeHtml(t.destPort != null ? `${t.destIp}:${t.destPort}` : t.destIp)}</td>
     </tr>`;
   }).join("");
   return `
@@ -874,7 +875,7 @@ export function bindRouterInterfaceList(device: Device): void {
 // Wires the editable netfilter panel (renderFirewallControls): per-chain policy
 // selects, per-rule delete buttons, and the add-rule form. Mutates the same
 // config.rules / config.policy as the iptables CLI, with the same validation
-// (a --dport needs -p tcp; src/dst must be a valid IPv4 or CIDR).
+// (a --dport needs -p tcp or -p udp; src/dst must be a valid IPv4 or CIDR).
 export function bindFirewallControls(device: Device, chains: string[]): void {
   const langSel = document.querySelector("[data-fw-rulelang]") as HTMLSelectElement | null;
   langSel?.addEventListener("change", () => {
@@ -1134,14 +1135,18 @@ export function renderFramePanel(frame: EthernetFrame): void {
   } else if (p.type === "ipv4") {
     rows.push(["Src IP", p.srcIp], ["Dst IP", p.dstIp], ["TTL", String(p.ttl)],
       ["Protocol", p.protocol === 1 ? "1 (ICMP)" : p.protocol === 6 ? "6 (TCP)" : p.protocol === 17 ? "17 (UDP)" : p.protocol === 89 ? "89 (OSPF)" : String(p.protocol)]);
-    const inner = p.payload;
+    const inner = applicationOf(p);
+    if (p.payload.type === "udp") {
+      const named = (port: number) => UDP_SERVICE_NAMES[port] ? `${port} (${UDP_SERVICE_NAMES[port]})` : String(port);
+      rows.push(["Src port", named(p.payload.srcPort)], ["Dst port", named(p.payload.dstPort)]);
+    }
     if (inner.type === "icmp") {
       const names: Record<number, string> = { 8: "echo request", 0: "echo reply", 11: "time exceeded", 3: "destination unreachable" };
-      rows.push(["ICMP type", `${inner.icmpType} (${names[inner.icmpType] || "?"})`], ["Sequence", String(inner.sequence)]);
+      rows.push(["ICMP type", `${inner.icmpType} (${names[inner.icmpType] || "?"})`], ...(inner.code != null ? [["Code", `${inner.code}${inner.code === 3 ? " (port unreachable)" : ""}`] as [string, string]] : []), ["Sequence", String(inner.sequence)]);
       // An ICMP error quotes the offending datagram (real ICMP embeds the
       // original header) — show the flow the error refers to.
       if (inner.original) {
-        rows.push(["Original datagram", `${inner.original.proto.toUpperCase()} ${inner.original.srcIp} → ${inner.original.dstIp} (flow id ${inner.original.flowId})`]);
+        rows.push(["Original datagram", `${inner.original.proto.toUpperCase()} ${inner.original.srcIp} → ${inner.original.dstIp} (${inner.original.proto === "icmp" ? `sequence ${inner.original.flowId}` : `ports ${inner.original.flowId} → ${inner.original.dstPort ?? "?"}`})`]);
       }
     } else if (inner.type === "tcp") {
       rows.push(["Src port", String(inner.srcPort)], ["Dst port", String(inner.dstPort)], ["TCP flags", inner.flags.toUpperCase()]);
@@ -1167,8 +1172,7 @@ export function renderFramePanel(frame: EthernetFrame): void {
       rows.push(["DNS", inner.op], ["Transaction id", String(inner.id)], ["Name", inner.name]);
       if (inner.op === "response") rows.push(["Answer", inner.address || "NXDOMAIN"]);
     } else if (inner.type === "rip") {
-      rows.push(["Source port", `${RIP_PORT} (RIP)`], ["Destination port", `${RIP_PORT} (RIP)`],
-        ["RIP command", inner.command === "request" ? "1 (Request)" : `2 (Response)${inner.triggered ? " — a triggered update: only the routes that changed" : ""}`],
+      rows.push(["RIP command", inner.command === "request" ? "1 (Request)" : `2 (Response)${inner.triggered ? " — a triggered update: only the routes that changed" : ""}`],
         ["RIP version", "2"]);
       if (inner.command === "request") rows.push(["Asks for", "the whole routing table"]);
       inner.routes.forEach((entry, n) => rows.push([`Route ${n + 1}`, ripEntryText(entry)]));

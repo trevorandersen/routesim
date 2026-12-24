@@ -21,6 +21,7 @@
  */
 import type { EthernetFrame, Ipv4Payload, HttpInfo } from "./types";
 import { cidrContains, isValidIpv4 } from "./utils";
+import { applicationOf, transportTuple } from "./transport/wire";
 
 export interface SnortRule {
   raw: string;
@@ -186,16 +187,16 @@ function frameCtx(frame: EthernetFrame): FrameCtx | null {
   const p = frame.payload;
   if (p.type !== "ipv4") return null;   // ARP / 802.11 / EAPOL / BPDU: no IP — IP/TCP/UDP/ICMP rules can't match
   const ipv4 = p as Ipv4Payload;
-  const inner = ipv4.payload;
+  const inner = applicationOf(ipv4);
   const ctx: FrameCtx = {
     proto: ipv4.protocol === 1 ? "icmp" : ipv4.protocol === 6 ? "tcp" : ipv4.protocol === 17 ? "udp" : "ip",
     srcIp: ipv4.srcIp, dstIp: ipv4.dstIp, srcPort: null, dstPort: null,
   };
-  if (inner.type === "tcp") { ctx.srcPort = inner.srcPort; ctx.dstPort = inner.dstPort; ctx.flags = TCP_FLAG_LETTERS[inner.flags] || ""; if (inner.http) ctx.content = httpContentBuffer(inner.http); }
+  const ports = transportTuple(ipv4);
+  if (ports) { ctx.srcPort = ports.srcPort; ctx.dstPort = ports.dstPort; }
+  if (inner.type === "tcp") { ctx.flags = TCP_FLAG_LETTERS[inner.flags] || ""; if (inner.http) ctx.content = httpContentBuffer(inner.http); }
   else if (inner.type === "icmp") { ctx.icmpType = inner.icmpType; }
-  else if (inner.type === "dns") { ctx.srcPort = 53; ctx.dstPort = 53; ctx.content = inner.name; }   // DNS over UDP/53
-  else if (inner.type === "rip") { ctx.srcPort = 520; ctx.dstPort = 520; }   // RIP over UDP/520
-  else if (inner.type === "dhcp") { ctx.srcPort = inner.messageType === "offer" || inner.messageType === "ack" ? 67 : 68; ctx.dstPort = inner.messageType === "offer" || inner.messageType === "ack" ? 68 : 67; }
+  else if (inner.type === "dns") { ctx.content = inner.name; }
   return ctx;
 }
 

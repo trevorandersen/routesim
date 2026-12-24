@@ -50,8 +50,6 @@ describe("nft parses into the shared rule model", () => {
     const fw = firewall();
     expect(runNftCommand(fw, "nft add rule inet filter forward tcp dport 22", FW)).toBe(true);
     expect(lastError()).toContain("verdict");
-    runNftCommand(fw, "nft add rule inet filter forward udp dport 53 accept", FW);
-    expect(lastError()).toContain("--dport requires -p tcp");   // model only matches tcp dport
     runNftCommand(fw, "nft add rule inet filter forward ip saddr nonsense accept", FW);
     expect(lastError()).toContain("not found");
     expect(rules(fw)).toEqual([]);

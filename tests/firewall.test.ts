@@ -147,9 +147,9 @@ describe("firewall — iptables CLI", () => {
     expect(fw.config.rules![0]).toMatchObject({ target: "drop", protocol: "tcp", dport: 80 });
   });
 
-  it("rejects --dport without -p tcp (the rule would never match)", () => {
+  it("rejects --dport without a protocol that has ports (the rule would never match)", () => {
     const fw = loadFw();
-    runFirewallTerminalCommand(fw, "iptables -A FORWARD -p udp --dport 53 -j DROP");
+    runFirewallTerminalCommand(fw, "iptables -A FORWARD -p icmp --dport 53 -j DROP");
     expect(state.terminal.lines.some(l => l.kind === "error")).toBe(true);
     expect(fw.config.rules ?? []).toHaveLength(0);
   });

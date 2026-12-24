@@ -61,6 +61,7 @@ It is a single-page app with **no framework and no runtime dependencies** — it
 | `src/tutorial.ts` | [tutorial.md](src/tutorial.md) | Tutorial mode: an auto-playing faux-cursor demo that builds a network |
 | `src/ribbon.ts` | [src/ribbon.md](src/ribbon.md) | Tabbed ribbon: tab switching + dynamic scenario buttons |
 | `src/tokenize.ts` | [tokenize.md](src/tokenize.md) | Quote-aware tokenizer for the command language, and its `quoteArg` inverse |
+| `src/transport/wire.ts` | [transport.md](src/transport.md) | UDP datagrams, and the one reader of transport ports |
 | `src/prng.ts` | [prng.md](src/prng.md) | Seeded per-run PRNG for ephemeral ports and transaction ids |
 | `src/help.ts` | [help.md](src/help.md) | The in-app Help → Guide reference for every device type and setting |
 | `src/diagnostics.ts` | [testing.md](testing.md) | Read-only model invariants (`diagnoseState`), behind `routesim.diagnose()` and the lifecycle tests |

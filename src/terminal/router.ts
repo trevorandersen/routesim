@@ -593,9 +593,9 @@ export function showRouterNatTranslations(router: Device): string {
     ...header,
     "Pro  Inside global        Inside local         Outside",
     ...translations.map(t => {
-      const ig = t.protocol === "tcp" ? `${t.outsideIp}:${t.outsidePort}` : `${t.outsideIp} (id ${t.outsidePort})`;
-      const il = t.protocol === "tcp" ? `${t.insideIp}:${t.insidePort}` : `${t.insideIp} (id ${t.insidePort})`;
-      return `${t.protocol.padEnd(5)}${ig.padEnd(26)}${il.padEnd(26)}${t.destIp}`;
+      const ig = t.protocol === "icmp" ? `${t.outsideIp} (id ${t.outsidePort})` : `${t.outsideIp}:${t.outsidePort}`;
+      const il = t.protocol === "icmp" ? `${t.insideIp} (id ${t.insidePort})` : `${t.insideIp}:${t.insidePort}`;
+      return `${t.protocol.padEnd(5)}${ig.padEnd(26)}${il.padEnd(26)}${t.destPort != null ? `${t.destIp}:${t.destPort}` : t.destIp}`;
     })
   ].join("\n");
 }

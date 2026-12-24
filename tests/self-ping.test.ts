@@ -106,8 +106,8 @@ describe("a host that looks its own name up, and then uses it (R5)", () => {
     expect(runConsoleScript(lines.join("\n")).filter(r => !r.ok).map(r => r.output.join(" "))).toEqual([]);
   };
   // What crossed the wire, by protocol — and, for ARP, what was asked.
-  type Wire = { frame: { payload: { type: string; operation?: string; targetIp?: string; payload?: { type: string } } } };
-  const wire = (entries: Wire[]) => [...new Set(entries.map(({ frame: { payload: p } }) => p.type === "arp" ? (p.operation === "request" ? `who has ${p.targetIp}` : "arp reply") : p.payload!.type))];
+  type Wire = { frame: { payload: { type: string; operation?: string; targetIp?: string; payload?: { type: string; body?: { type: string } } } } };
+  const wire = (entries: Wire[]) => [...new Set(entries.map(({ frame: { payload: p } }) => p.type === "arp" ? (p.operation === "request" ? `who has ${p.targetIp}` : "arp reply") : p.payload!.body?.type ?? p.payload!.type))];
 
   for (const target of ["A", "myself"]) {
     it(`real DNS, ${target}: the lookup is real frames, and nothing follows it`, () => {
@@ -166,8 +166,8 @@ describe("a host that looks its own name up, and then uses it (R5)", () => {
 // Its own dnsmasq answers it, by the rules a neighbour's query meets, and only
 // what follows the lookup goes on the wire.
 describe("a server that is its own nameserver", () => {
-  type Wire = { frame: { payload: { type: string; operation?: string; targetIp?: string; payload?: { type: string } } } };
-  const wire = (entries: unknown) => [...new Set((entries as Wire[]).map(({ frame: { payload: p } }) => p.type === "arp" ? (p.operation === "request" ? `who has ${p.targetIp}` : "arp reply") : p.payload!.type))];
+  type Wire = { frame: { payload: { type: string; operation?: string; targetIp?: string; payload?: { type: string; body?: { type: string } } } } };
+  const wire = (entries: unknown) => [...new Set((entries as Wire[]).map(({ frame: { payload: p } }) => p.type === "arp" ? (p.operation === "request" ? `who has ${p.targetIp}` : "arp reply") : p.payload!.body?.type ?? p.payload!.type))];
   const network = (type = "server", extra: string[] = [], peer = "computer") => {
     resetState();
     const lines = [`add ${type} A`, `add ${peer} B`, "link A B", "ip A 10.0.0.1/24", "ip B 10.0.0.2/24", "nameserver A 10.0.0.1", ...extra];

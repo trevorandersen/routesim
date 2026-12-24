@@ -122,6 +122,7 @@ export function freshSimulationState(): AppState["simulation"] {
     httpServerTitle: null,
     headless: false,
     dnsName: null,
+    dnsQuery: null,
     dnsResolvedIp: null,
     resolveThen: null,
     dhcpOfferTaken: false,

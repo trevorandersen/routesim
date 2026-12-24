@@ -399,7 +399,7 @@ export interface NatEntry {
   outsideIp: string;
   outsidePort: number;
   destIp: string;
-  destPort?: number;   // the remote endpoint's port (TCP) — matched on return so an unsolicited inbound to the PAT port from a different port is not let in (R72)
+  destPort?: number;   // the remote endpoint's port (TCP and UDP) — matched on return so an unsolicited inbound to the PAT port from a different port is not let in (R72)
   lastStep?: number;   // runtime: the sim step a frame last created/used this entry (inspector flash, issue #2); not serialised
 }
 
@@ -413,10 +413,11 @@ export interface NatEvent {
   kind: "translated" | "restored";
   protocol: NatEntry["protocol"];
   insideIp: string;
-  insidePort: number;    // with outsidePort: which translation this is — a TCP port, or the ICMP / DNS flow id
+  insidePort: number;    // with outsidePort: which translation this is — a TCP / UDP port, or the ICMP echo sequence
   outsideIp: string;
   outsidePort: number;
   destIp: string;
+  destPort?: number;     // TCP and UDP
 }
 
 // A static destination-NAT (port-forward): an outside-facing IP:port is
@@ -461,7 +462,7 @@ export interface LanConfig {
 
 // A transparent inline firewall: a 2-port node that bridges ARP and filters
 // IPv4 on the FORWARD chain (first match wins, else the chain policy). Matches
-// L3 fields plus TCP destination ports (`-p tcp --dport`). See
+// L3 fields plus TCP and UDP destination ports (`-p tcp --dport`, `-p udp --dport`). See
 // docs/src/firewall.md.
 export type FirewallTarget = "accept" | "drop" | "reject";
 // The rule language a firewall/router presents its one netfilter ruleset in.
@@ -481,7 +482,7 @@ export interface FirewallRule {
   src?: string;                               // IPv4 or CIDR
   dst?: string;                               // IPv4 or CIDR
   icmpType?: string;                          // e.g. "echo-request"
-  dport?: number;                             // TCP destination port (with protocol "tcp")
+  dport?: number;                             // destination port (with protocol "tcp" or "udp")
   states?: ConnState[];                       // -m state --state / -m conntrack --ctstate
   rejectWith?: string;                        // REJECT response, e.g. "tcp-reset" | "icmp-port-unreachable"
 }
@@ -650,12 +651,14 @@ export interface IcmpOriginal {
   srcIp: string;
   dstIp: string;
   proto: "icmp" | "tcp" | "udp";
-  flowId: number;   // icmp echo sequence / tcp source port / dns transaction id
+  flowId: number;    // the icmp echo sequence, or the tcp / udp source port
+  dstPort?: number;  // tcp / udp: the destination port (absent for icmp)
 }
 
 export interface IcmpPayload {
   type: "icmp";
   icmpType: 8 | 0 | 11 | 3;   // 8 = echo request, 0 = echo reply, 11 = time exceeded, 3 = dest unreachable
+  code?: number;              // type 3: 3 = port unreachable (a closed UDP port, or a REJECT rule's default)
   sequence: number;
   original?: IcmpOriginal;    // errors (11/3) carry the offending datagram's summary
 }
@@ -697,14 +700,26 @@ export interface DhcpPayload {
 }
 
 // A DNS exchange over UDP/53: one question (an A-record name), one answer
-// (the address, or null = NXDOMAIN). `id` is the transaction identifier —
-// it also serves as the PAT flow id when the query crosses a NAT router.
+// (the address, or null = NXDOMAIN). `id` is the transaction identifier: the
+// client matches the answer to its question by it, and nothing on the path
+// changes it — a NAT router rewrites the datagram's source port, not this.
 export interface DnsPayload {
   type: "dns";
   op: "query" | "response";
   id: number;
   name: string;
   address: string | null;
+}
+
+/** A client's open lookup: the socket it was sent from and what was asked. An
+ *  answer is taken only from the nameserver asked, back to this port, with this
+ *  id and name — a datagram that fails any of them answers some other query. */
+export interface DnsQueryRecord {
+  serverIp: string;
+  srcPort: number;
+  id: number;
+  name: string;
+  answered?: boolean;   // the first matching answer closes it
 }
 
 // ── OSPF packets (IP protocol 89) ────────────────────────────────────────────
@@ -780,13 +795,23 @@ export interface RipPayload {
   triggered?: boolean;   // a Response sent because the table changed, not in answer to a Request
 }
 
+/** A UDP datagram: two ports, and one application message. UDP carries no
+ *  connection, no sequence and no acknowledgement — each datagram stands alone. */
+export interface UdpDatagram {
+  type: "udp";
+  srcPort: number;
+  dstPort: number;
+  body: UdpBody;
+}
+export type UdpBody = DnsPayload | DhcpPayload | RipPayload;
+
 export interface Ipv4Payload {
   type: "ipv4";
   srcIp: string;
   dstIp: string;
   ttl: number;
   protocol: number;   // 1 = ICMP, 6 = TCP, 17 = UDP (DHCP/DNS/RIP), 89 = OSPF
-  payload: IcmpPayload | DhcpPayload | TcpPayload | DnsPayload | OspfPayload | RipPayload;
+  payload: IcmpPayload | TcpPayload | UdpDatagram | OspfPayload;   // read a UDP message with applicationOf (transport/wire.ts)
 }
 
 // ── The animated RIP run's own state (mode "rip") ────────────────────────────
@@ -1001,6 +1026,7 @@ export interface SimulationState {
   httpServerTitle: string | null;   // the served page's one-line body
   headless: boolean;                 // running synchronously (no animation / terminal output)
   dnsName: string | null;            // name being resolved (DNS flows and ping/tcp/http-by-name)
+  dnsQuery: DnsQueryRecord | null;   // the query this run's client sent on the wire: what an answer must match
   dnsResolvedIp: string | null;      // the answer, once the DNS response arrives
   resolveThen: "ping" | "tcp" | "http" | null; // follow-on flow the origin starts after resolution
   dhcpOfferTaken: boolean;           // client accepted an Offer (ignore competing servers)

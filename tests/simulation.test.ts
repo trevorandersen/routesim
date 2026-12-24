@@ -261,8 +261,8 @@ describe("buildDhcpEvents", () => {
     expect(setup.events).toHaveLength(1);
     const frame = setup.events[0].frame;
     expect(frame.payload.type).toBe("ipv4");
-    expect((frame.payload as any).payload.type).toBe("dhcp");
-    expect((frame.payload as any).payload.messageType).toBe("discover");
+    expect((frame.payload as any).payload).toMatchObject({ type: "udp", srcPort: 68, dstPort: 67, body: { type: "dhcp" } });
+    expect((frame.payload as any).payload.body.messageType).toBe("discover");
     expect(setup.pendingArp).toEqual({});
   });
 

@@ -117,6 +117,13 @@ describe("import graph — the engine is out of the cycles (R106)", () => {
     expect([...reach("topology.ts")]).toEqual([]);
   });
 
+  // NAT, the firewall, the sensor and the views all read ports through it.
+  it("the transport modules depend on nothing but each other and the types", () => {
+    const transport = [...graph.keys()].map(short).filter(file => file.startsWith("transport/"));
+    expect(transport).toContain("transport/wire.ts");
+    for (const file of transport) expect([...reach(file)].filter(f => !f.startsWith("transport/")), file).toEqual([]);
+  });
+
   it("only the two documented cycles remain: the device shells, and the application layer", () => {
     const found = cycles();
     expect(found.length).toBe(2);

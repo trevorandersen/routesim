@@ -2,8 +2,8 @@
 
 RouteSim models **source NAT with port overload (PAT)** — the "home router"
 model: every inside flow is translated onto the router's single outside
-interface address, distinguished by an allocated identifier (TCP source port,
-or the ICMP sequence used as a flow id).
+interface address, distinguished by an allocated identifier (a TCP or UDP source
+port, or the ICMP sequence used as a flow id).
 
 ## Configuring (Cisco-style, in the router terminal)
 
@@ -27,7 +27,8 @@ interface address is implicit (a deliberate simplification of Cisco's
 
 - **Outbound** (`natTranslateOutbound`): a packet entering an `inside`
   interface and routed out an `outside` interface gets its source rewritten to
-  the outside interface IP. TCP: the source port becomes an allocated PAT port;
+  the outside interface IP. TCP and UDP: the source port becomes an allocated PAT
+  port, and nothing above it changes — a DNS transaction id crosses untouched;
   ICMP echo: the sequence becomes an allocated flow id. Each flow is recorded
   in `config.natTranslations` (`NatEntry`: protocol, inside ip/port, outside
   ip/port, destination) and reused for subsequent packets of the same flow.
@@ -56,7 +57,7 @@ interface address is implicit (a deliberate simplification of Cisco's
   and `(un-PAT return flow)`.
 - **Return filtering is address-and-port-dependent** (RFC 5382): a `NatEntry`
   records the remote endpoint's port (`destPort`), and `natRestoreInbound`
-  un-translates a TCP return only when it comes from that exact endpoint — the
+  un-translates a TCP or UDP return only when it comes from that exact endpoint — the
   entry's `destIp` **and** `destPort` (matched against the inbound packet's
   source port). So an unsolicited SYN to an active PAT port from the same host
   but a different port is *not* let in to the inside host (review R72); it falls

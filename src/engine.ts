@@ -5,6 +5,7 @@ import { getDevice, linkName, linkById, linksFor, linkDataBlockReason, macsecSta
 import { isValidIpv4, normaliseMacAddress } from "./utils";
 import { seedSimRng, seedLossRng, lossRandom } from "./prng";
 import { frameLabel } from "./frame";
+import { applicationOf } from "./transport/wire";
 import { buildPingEvents, buildResolveEvents, buildDhcpEvents, findFirstHop, resolveTarget } from "./simulation";
 import { processAttacker, buildAttackReport } from "./security/offensive/engine-logic";
 import type { PingSetup } from "./simulation";
@@ -274,6 +275,7 @@ function resetRunState(setup: PingSetup, originDeviceId: string, targetIp: strin
   sim.httpStatusText = null;
   sim.httpServerTitle = null;
   sim.dnsName = setup.dns?.name ?? null;
+  sim.dnsQuery = setup.dns?.query ?? null;
   sim.dnsResolvedIp = null;
   sim.resolveThen = setup.dns?.then ?? null;
   sim.dhcpOfferTaken = false;
@@ -806,7 +808,7 @@ export function isSilentFrame(frame: EthernetFrame): boolean {
   if (payload.type === "dot11") return opt.silentWifi;
   if (payload.type === "bpdu") return opt.silentStp;
   if (payload.type === "ipv4") {
-    const inner = (payload as Ipv4Payload).payload;
+    const inner = applicationOf(payload as Ipv4Payload);
     if (inner.type === "dhcp") return opt.silentDhcp;
     if (inner.type === "dns") return opt.silentDns;
     if (inner.type === "ospf") return opt.silentOspf;

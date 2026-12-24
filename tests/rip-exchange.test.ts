@@ -13,6 +13,7 @@ import { runSimulationHeadless, buildRipEvents, ripExchangeOutcome, isSilentFram
 import type { SimResult } from "../src/engine";
 import { packetColumns, frameLabel, frameGlyph, frameColor, createRipFrame, RIP_GROUP_IP, RIP_GROUP_MAC } from "../src/frame";
 import { frameMatchesToken } from "../src/packet-filter";
+import { applicationOf } from "../src/transport/wire";
 import { renderFramePanel } from "../src/inspector";
 import { originReason } from "../src/explain";
 import { dom } from "../src/dom";
@@ -44,7 +45,7 @@ function exchange(restart?: string): SimResult {
   if (typeof setup === "string") throw new Error(setup);
   return runSimulationHeadless(setup, setup.events[0].fromDeviceId!, "", "rip", null, "the test", { trace: true });
 }
-const ripOf = (row: CaptureEntry) => ((row.frame.payload as Ipv4Payload).payload as RipPayload);
+const ripOf = (row: CaptureEntry) => (applicationOf(row.frame.payload as Ipv4Payload) as RipPayload);
 const ipOf = (row: CaptureEntry) => row.frame.payload as Ipv4Payload;
 const logText = (r: SimResult) => r.log.map(e => `${e.deviceName}: ${e.action}`).join("\n");
 // What a router ended the run having learned: "network metric", sorted.

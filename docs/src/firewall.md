@@ -59,7 +59,7 @@ inspector's add-rule form mirrors this, including a **connection-state** dropdow
 ## Scope (what filters today)
 
 Matching covers **src/dst IP (CIDR), protocol (`icmp`/`tcp`/`udp`/`all`), ICMP
-type, TCP destination port** (`-p tcp --dport 80` — exercised by the
+type, TCP or UDP destination port** (`-p tcp --dport 80`, `-p udp --dport 53` — exercised by the
 `nc`/`connect` TCP traffic generator), and **connection state** (`-m state` /
 `-m conntrack`).
 
@@ -80,7 +80,7 @@ packet of a flow — no matching conntrack entry) or **`established`** (the repl
 of a flow we already let out, matched on the swapped 5-tuple, or a later packet
 of such a flow). On an ACCEPT, `trackConnection` records the flow so its reply
 matches. The key is `(proto, srcIp, dstIp, srcPort, dstPort)` — TCP carries the
-ports; ICMP/UDP key on the address pair (so a DNS reply still matches its query).
+ports, and so does UDP; ICMP keys on the address pair.
 **`related` is assigned to ICMP errors** — a Time-Exceeded or
 Destination-Unreachable (ICMP type 11 / 3) is sourced by an intermediate router,
 so its own tuple reads `new`, but `connectionState` matches the **embedded quoted
@@ -167,7 +167,7 @@ an identical `FirewallRule` and the two native views can never disagree.
 
 First cut (matching the engine's reach): family `inet`, table `filter`, the
 `forward`/`input` chains, matches on `ip saddr`/`ip daddr`, `ip protocol` /
-`tcp dport` / `icmp type`, `ct state`, the accept/drop/reject verdicts (with
+`tcp dport` / `udp dport` / `icmp type`, `ct state`, the accept/drop/reject verdicts (with
 `reject with …`), and per-chain `policy` (via `nft add chain … { policy … ; }`).
 nft **handles** are modelled as 1-based rule positions (`delete rule … handle N`).
 Sets, maps, named tables and other families come later.

@@ -42,6 +42,7 @@ import { linkDataBlockReason } from "../devices";
 import { runRipConvergence, ripTopology, ripSendsOn, ripListensOn } from "../routing";
 import type { RipTopology, RipRouterView, RipIface } from "../routing";
 import { createRipFrame, frameLabel, ripEntryText, RIP_GROUP_IP, RIP_GROUP_MAC, RIP_PORT } from "../frame";
+import { applicationOf } from "../transport/wire";
 import { normaliseMacAddress } from "../utils";
 import { logStep } from "./shared";
 import type { OutgoingFrame } from "./shared";
@@ -199,7 +200,7 @@ interface Ctx {
  * routers on the segment and are never forwarded.
  */
 export function handleRipPacket(device: Device, frame: EthernetFrame, ipv4: Ipv4Payload, ingress: RouterInterface): OutgoingFrame[] {
-  const p = ipv4.payload as RipPayload;
+  const p = applicationOf(ipv4) as RipPayload;
   const run = state.simulation.ripRun;
   if (!run) return [];
   const label = frameLabel(frame);

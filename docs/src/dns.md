@@ -53,23 +53,25 @@ convenience — but a name that isn't a device requires a nameserver.
 
 ### The wire format (`DnsPayload`)
 
-One question per query, one answer per response, carried in
-`Ipv4Payload` with protocol 17:
+One question per query, one answer per response, carried as the `body` of a UDP
+datagram ([transport.md](transport.md)) from the client's ephemeral port to 53,
+and back:
 
 ```ts
 { type: "dns", op: "query" | "response", id, name, address: string | null }
 ```
 
-`address: null` in a response = **NXDOMAIN** (red dot). The transaction `id`
-also serves as the PAT flow identifier, so DNS works through a NAT router
-(`protocol: "udp"` entries in `show ip nat translations`). Firewall rules
-match it as UDP (`iptables … -p udp -j DROP` blocks resolution).
+`address: null` in a response = **NXDOMAIN** (red dot). The client takes only
+the answer from the nameserver it asked, to the port it sent from, with the
+same transaction `id` and name; `sim.dnsQuery` holds what it is waiting for. A
+NAT router rewrites the port and leaves the `id` alone. Firewall rules match it
+as UDP port 53 (`iptables … -p udp --dport 53 -j DROP` blocks resolution).
 
 ## Engine flow
 
 - `buildResolveEvents(source, name, then, port)` (simulation.ts) validates the
   resolver config and emits the query (deferred behind ARP when needed). The
-  returned setup carries `dns: { name, then, port }` — `then` is the follow-on
+  returned setup carries `dns: { name, then, port, query }` — `then` is the follow-on
   flow (`"ping"`/`"tcp"`/`null`).
 - `processAtServer` (engine.ts) answers queries addressed to the server when
   dnsmasq is running (with the same return-route guard as any host — a server

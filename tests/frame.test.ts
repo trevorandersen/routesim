@@ -148,12 +148,12 @@ describe("createDhcpDiscover", () => {
   });
 
   it("sets DHCP messageType to discover", () => {
-    const dhcp = (frame.payload as any).payload;
+    const dhcp = (frame.payload as any).payload.body;
     expect(dhcp.messageType).toBe("discover");
   });
 
   it("sets DHCP clientMac correctly", () => {
-    const dhcp = (frame.payload as any).payload;
+    const dhcp = (frame.payload as any).payload.body;
     expect(dhcp.clientMac).toBe("02:00:00:00:01:10");
   });
 
@@ -179,22 +179,22 @@ describe("createDhcpOffer", () => {
   });
 
   it("sets DHCP messageType to offer", () => {
-    const dhcp = (frame.payload as any).payload;
+    const dhcp = (frame.payload as any).payload.body;
     expect(dhcp.messageType).toBe("offer");
   });
 
   it("includes assignedIp", () => {
-    const dhcp = (frame.payload as any).payload;
+    const dhcp = (frame.payload as any).payload.body;
     expect(dhcp.assignedIp).toBe("192.168.1.100");
   });
 
   it("includes gatewayIp from serverIp", () => {
-    const dhcp = (frame.payload as any).payload;
+    const dhcp = (frame.payload as any).payload.body;
     expect(dhcp.gatewayIp).toBe("192.168.1.1");
   });
 
   it("includes serverIp", () => {
-    const dhcp = (frame.payload as any).payload;
+    const dhcp = (frame.payload as any).payload.body;
     expect(dhcp.serverIp).toBe("192.168.1.1");
   });
 });
@@ -211,17 +211,17 @@ describe("createDhcpRequest", () => {
   });
 
   it("sets DHCP messageType to request", () => {
-    const dhcp = (frame.payload as any).payload;
+    const dhcp = (frame.payload as any).payload.body;
     expect(dhcp.messageType).toBe("request");
   });
 
   it("includes requestedIp", () => {
-    const dhcp = (frame.payload as any).payload;
+    const dhcp = (frame.payload as any).payload.body;
     expect(dhcp.requestedIp).toBe("192.168.1.100");
   });
 
   it("includes serverIp", () => {
-    const dhcp = (frame.payload as any).payload;
+    const dhcp = (frame.payload as any).payload.body;
     expect(dhcp.serverIp).toBe("192.168.1.1");
   });
 });
@@ -238,17 +238,17 @@ describe("createDhcpAck", () => {
   });
 
   it("sets DHCP messageType to ack", () => {
-    const dhcp = (frame.payload as any).payload;
+    const dhcp = (frame.payload as any).payload.body;
     expect(dhcp.messageType).toBe("ack");
   });
 
   it("includes assignedIp", () => {
-    const dhcp = (frame.payload as any).payload;
+    const dhcp = (frame.payload as any).payload.body;
     expect(dhcp.assignedIp).toBe("192.168.1.100");
   });
 
   it("includes gatewayIp", () => {
-    const dhcp = (frame.payload as any).payload;
+    const dhcp = (frame.payload as any).payload.body;
     expect(dhcp.gatewayIp).toBe("192.168.1.1");
   });
 });

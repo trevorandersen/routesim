@@ -3825,6 +3825,10 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       nextHop: String(r.nextHop).trim()
     }));
   }
+  function normaliseNatTranslations(raw) {
+    if (!Array.isArray(raw)) return [];
+    return raw.map(asObject).filter((e) => e.protocol && (e.protocol !== "udp" || Number.isInteger(e.destPort))).map(({ lastStep, ...e }) => e);
+  }
   function normalisePortForwards(forwards) {
     if (!Array.isArray(forwards)) return [];
     const validPort = (p) => Number.isInteger(p) && p >= 1 && p <= 65535;
@@ -4038,7 +4042,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         ...rules.length ? { rules } : {},
         ...Object.keys(policy).length ? { policy } : {},
         ...device.config?.ruleLang === "nftables" ? { ruleLang: "nftables" } : {},
-        ...Array.isArray(device.config?.natTranslations) && device.config.natTranslations.length ? { natTranslations: device.config.natTranslations.map(({ lastStep, ...e }) => e) } : {},
+        ...((nat) => nat.length ? { natTranslations: nat } : {})(normaliseNatTranslations(device.config?.natTranslations)),
         ...((pf) => pf.length ? { portForwards: pf } : {})(normalisePortForwards(device.config?.portForwards))
       };
     }
@@ -4400,6 +4404,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       httpServerTitle: null,
       headless: false,
       dnsName: null,
+      dnsQuery: null,
       dnsResolvedIp: null,
       resolveThen: null,
       dhcpOfferTaken: false,
@@ -7048,6 +7053,35 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     return !!stp && !!stp.bridgeId && stp.bridgeId === stp.rootId;
   }
 
+  // src/transport/wire.ts
+  var DNS_PORT = 53;
+  var DHCP_SERVER_PORT = 67;
+  var DHCP_CLIENT_PORT = 68;
+  var RIP_PORT = 520;
+  var UDP_SERVICE_NAMES = {
+    [DNS_PORT]: "DNS",
+    [DHCP_SERVER_PORT]: "DHCP server",
+    [DHCP_CLIENT_PORT]: "DHCP client",
+    [RIP_PORT]: "RIP"
+  };
+  function udpDatagram(srcPort, dstPort, body) {
+    return { type: "udp", srcPort, dstPort, body };
+  }
+  function applicationOf(ipv4) {
+    return ipv4.payload.type === "udp" ? ipv4.payload.body : ipv4.payload;
+  }
+  function transportTuple(ipv4) {
+    const p = ipv4.payload;
+    if (p.type !== "tcp" && p.type !== "udp") return null;
+    return { protocol: p.type, srcIp: ipv4.srcIp, srcPort: p.srcPort, dstIp: ipv4.dstIp, dstPort: p.dstPort };
+  }
+  function icmpOriginalOf(ipv4) {
+    const p = ipv4.payload;
+    if (p.type === "icmp") return { srcIp: ipv4.srcIp, dstIp: ipv4.dstIp, proto: "icmp", flowId: p.sequence };
+    const ports = transportTuple(ipv4);
+    return ports ? { srcIp: ipv4.srcIp, dstIp: ipv4.dstIp, proto: ports.protocol, flowId: ports.srcPort, dstPort: ports.dstPort } : void 0;
+  }
+
   // src/frame.ts
   var frameCounter = 0;
   function nextFrameId() {
@@ -7114,20 +7148,13 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       payload: ipv4
     };
   }
-  function icmpOriginalOf(ipv4) {
-    const p = ipv4.payload;
-    if (p.type === "icmp") return { srcIp: ipv4.srcIp, dstIp: ipv4.dstIp, proto: "icmp", flowId: p.sequence };
-    if (p.type === "tcp") return { srcIp: ipv4.srcIp, dstIp: ipv4.dstIp, proto: "tcp", flowId: p.srcPort };
-    if (p.type === "dns") return { srcIp: ipv4.srcIp, dstIp: ipv4.dstIp, proto: "udp", flowId: p.id };
-    return void 0;
-  }
   function createIcmpTimeExceeded(srcMac, dstMac, srcIp, dstIp, ttl = 64, vlanTag = null, original) {
     const icmp = { type: "icmp", icmpType: 11, sequence: 0, ...original ? { original } : {} };
     const ipv4 = { type: "ipv4", srcIp, dstIp, ttl, protocol: 1, payload: icmp };
     return { id: nextFrameId(), srcMac, dstMac, etherType: 2048, vlanTag, payload: ipv4 };
   }
   function createIcmpDestUnreachable(srcMac, dstMac, srcIp, dstIp, ttl = 64, vlanTag = null, original) {
-    const icmp = { type: "icmp", icmpType: 3, sequence: 0, ...original ? { original } : {} };
+    const icmp = { type: "icmp", icmpType: 3, code: 3, sequence: 0, ...original ? { original } : {} };
     const ipv4 = { type: "ipv4", srcIp, dstIp, ttl, protocol: 1, payload: icmp };
     return { id: nextFrameId(), srcMac, dstMac, etherType: 2048, vlanTag, payload: ipv4 };
   }
@@ -7149,14 +7176,15 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     return { id: nextFrameId(), srcMac, dstMac, etherType: 2048, vlanTag, payload: ipv4 };
   }
   var dnsIdCounter = 0;
-  function createDnsQuery(srcMac, dstMac, srcIp, dstIp, name, id = ++dnsIdCounter, ttl = 64, vlanTag = null) {
+  var UNASSIGNED_CLIENT_PORT = 4e4;
+  function createDnsQuery(srcMac, dstMac, srcIp, dstIp, name, id = ++dnsIdCounter, ttl = 64, vlanTag = null, srcPort = UNASSIGNED_CLIENT_PORT) {
     const dns = { type: "dns", op: "query", id, name, address: null };
-    const ipv4 = { type: "ipv4", srcIp, dstIp, ttl, protocol: 17, payload: dns };
+    const ipv4 = { type: "ipv4", srcIp, dstIp, ttl, protocol: 17, payload: udpDatagram(srcPort, DNS_PORT, dns) };
     return { id: nextFrameId(), srcMac, dstMac, etherType: 2048, vlanTag, payload: ipv4 };
   }
-  function createDnsResponse(srcMac, dstMac, srcIp, dstIp, name, address, id, ttl = 64, vlanTag = null) {
+  function createDnsResponse(srcMac, dstMac, srcIp, dstIp, name, address, id, ttl = 64, vlanTag = null, dstPort = UNASSIGNED_CLIENT_PORT) {
     const dns = { type: "dns", op: "response", id, name, address };
-    const ipv4 = { type: "ipv4", srcIp, dstIp, ttl, protocol: 17, payload: dns };
+    const ipv4 = { type: "ipv4", srcIp, dstIp, ttl, protocol: 17, payload: udpDatagram(DNS_PORT, dstPort, dns) };
     return { id: nextFrameId(), srcMac, dstMac, etherType: 2048, vlanTag, payload: ipv4 };
   }
   function dhcpXidText(transactionId) {
@@ -7165,22 +7193,22 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   }
   function createDhcpDiscover(clientMac, transactionId, vlanTag = null) {
     const dhcp = { type: "dhcp", messageType: "discover", transactionId, clientMac };
-    const ipv4 = { type: "ipv4", srcIp: "0.0.0.0", dstIp: "255.255.255.255", ttl: 64, protocol: 17, payload: dhcp };
+    const ipv4 = { type: "ipv4", srcIp: "0.0.0.0", dstIp: "255.255.255.255", ttl: 64, protocol: 17, payload: udpDatagram(DHCP_CLIENT_PORT, DHCP_SERVER_PORT, dhcp) };
     return { id: nextFrameId(), srcMac: clientMac, dstMac: BROADCAST_MAC, etherType: 2048, vlanTag, payload: ipv4 };
   }
   function createDhcpOffer(serverMac, serverIp, clientMac, assignedIp, transactionId, vlanTag = null, prefixLength, gatewayIp = serverIp, dnsServerIp) {
     const dhcp = { type: "dhcp", messageType: "offer", transactionId, clientMac, assignedIp, prefixLength, gatewayIp, serverIp, ...dnsServerIp ? { dnsServerIp } : {} };
-    const ipv4 = { type: "ipv4", srcIp: serverIp, dstIp: "255.255.255.255", ttl: 64, protocol: 17, payload: dhcp };
+    const ipv4 = { type: "ipv4", srcIp: serverIp, dstIp: "255.255.255.255", ttl: 64, protocol: 17, payload: udpDatagram(DHCP_SERVER_PORT, DHCP_CLIENT_PORT, dhcp) };
     return { id: nextFrameId(), srcMac: serverMac, dstMac: BROADCAST_MAC, etherType: 2048, vlanTag, payload: ipv4 };
   }
   function createDhcpRequest(clientMac, requestedIp, serverIp, transactionId, vlanTag = null) {
     const dhcp = { type: "dhcp", messageType: "request", transactionId, clientMac, requestedIp, serverIp };
-    const ipv4 = { type: "ipv4", srcIp: "0.0.0.0", dstIp: "255.255.255.255", ttl: 64, protocol: 17, payload: dhcp };
+    const ipv4 = { type: "ipv4", srcIp: "0.0.0.0", dstIp: "255.255.255.255", ttl: 64, protocol: 17, payload: udpDatagram(DHCP_CLIENT_PORT, DHCP_SERVER_PORT, dhcp) };
     return { id: nextFrameId(), srcMac: clientMac, dstMac: BROADCAST_MAC, etherType: 2048, vlanTag, payload: ipv4 };
   }
   function createDhcpAck(serverMac, serverIp, clientMac, assignedIp, transactionId, vlanTag = null, prefixLength, gatewayIp = serverIp, dnsServerIp) {
     const dhcp = { type: "dhcp", messageType: "ack", transactionId, clientMac, assignedIp, prefixLength, gatewayIp, serverIp, ...dnsServerIp ? { dnsServerIp } : {} };
-    const ipv4 = { type: "ipv4", srcIp: serverIp, dstIp: "255.255.255.255", ttl: 64, protocol: 17, payload: dhcp };
+    const ipv4 = { type: "ipv4", srcIp: serverIp, dstIp: "255.255.255.255", ttl: 64, protocol: 17, payload: udpDatagram(DHCP_SERVER_PORT, DHCP_CLIENT_PORT, dhcp) };
     return { id: nextFrameId(), srcMac: serverMac, dstMac: BROADCAST_MAC, etherType: 2048, vlanTag, payload: ipv4 };
   }
   function createDot11Frame(srcMac, dstMac, subtype, ssid) {
@@ -7206,9 +7234,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   }
   var RIP_GROUP_IP = "224.0.0.9";
   var RIP_GROUP_MAC = "01:00:5E:00:00:09";
-  var RIP_PORT = 520;
   function createRipFrame(srcMac, dstMac, srcIp, dstIp, rip, vlanTag = null) {
-    const ipv4 = { type: "ipv4", srcIp, dstIp, ttl: 1, protocol: 17, payload: rip };
+    const ipv4 = { type: "ipv4", srcIp, dstIp, ttl: 1, protocol: 17, payload: udpDatagram(RIP_PORT, RIP_PORT, rip) };
     return { id: nextFrameId(), srcMac, dstMac, etherType: 2048, vlanTag, payload: ipv4 };
   }
   function ripEntryText(entry) {
@@ -7377,7 +7404,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const ipv4 = frame.payload;
     const src = ipv4.srcIp;
     const dst = ipv4.dstIp;
-    const p = ipv4.payload;
+    const p = applicationOf(ipv4);
     if (p.type === "icmp") {
       if (p.icmpType === 8) return { src, dst, protocol: "ICMP", info: `Echo (ping) request  seq=${p.sequence}, ttl=${ipv4.ttl}`, tone: "icmp" };
       if (p.icmpType === 0) return { src, dst, protocol: "ICMP", info: `Echo (ping) reply  seq=${p.sequence}, ttl=${ipv4.ttl}`, tone: "icmp-reply" };
@@ -7417,26 +7444,25 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     } else if (frame.payload.type === "bpdu") {
       label = frame.payload.flavour === "tcn" ? "STP TCN" : "BPDU";
     } else {
-      const ipv4 = frame.payload;
-      if (ipv4.payload.type === "dhcp") {
-        const dhcp = ipv4.payload;
+      const p = applicationOf(frame.payload);
+      if (p.type === "dhcp") {
         const labels = { discover: "DHCP Disc", offer: "DHCP Offer", request: "DHCP Req", ack: "DHCP ACK" };
-        label = labels[dhcp.messageType] || "DHCP";
-      } else if (ipv4.payload.type === "tcp") {
-        if (ipv4.payload.http) {
-          label = ipv4.payload.http.kind === "request" ? "HTTP GET" : `HTTP ${ipv4.payload.http.status}`;
+        label = labels[p.messageType] || "DHCP";
+      } else if (p.type === "tcp") {
+        if (p.http) {
+          label = p.http.kind === "request" ? "HTTP GET" : `HTTP ${p.http.status}`;
         } else {
           const labels = { "syn": "TCP SYN", "syn-ack": "TCP SYN-ACK", "ack": "TCP ACK", "rst": "TCP RST" };
-          label = labels[ipv4.payload.flags] || "TCP";
+          label = labels[p.flags] || "TCP";
         }
-      } else if (ipv4.payload.type === "dns") {
-        label = ipv4.payload.op === "query" ? "DNS Query" : ipv4.payload.address ? "DNS Answer" : "DNS NXDOMAIN";
-      } else if (ipv4.payload.type === "ospf") {
-        label = OSPF_SHORT_NAMES[ipv4.payload.packet];
-      } else if (ipv4.payload.type === "rip") {
-        label = ipv4.payload.command === "request" ? "RIP Request" : "RIP Response";
-      } else if (ipv4.payload.type === "icmp") {
-        label = ipv4.payload.icmpType === 8 ? "ICMP Echo" : ipv4.payload.icmpType === 11 ? "ICMP TTL Exceeded" : ipv4.payload.icmpType === 3 ? "ICMP Unreachable" : "ICMP Reply";
+      } else if (p.type === "dns") {
+        label = p.op === "query" ? "DNS Query" : p.address ? "DNS Answer" : "DNS NXDOMAIN";
+      } else if (p.type === "ospf") {
+        label = OSPF_SHORT_NAMES[p.packet];
+      } else if (p.type === "rip") {
+        label = p.command === "request" ? "RIP Request" : "RIP Response";
+      } else if (p.type === "icmp") {
+        label = p.icmpType === 8 ? "ICMP Echo" : p.icmpType === 11 ? "ICMP TTL Exceeded" : p.icmpType === 3 ? "ICMP Unreachable" : "ICMP Reply";
       } else {
         label = "Frame";
       }
@@ -7474,20 +7500,20 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       return bad ? "#ef4444" : "#d946ef";
     }
     if (frame.payload.type === "bpdu") return "#818cf8";
-    const ipv4 = frame.payload;
-    if (ipv4.payload.type === "dhcp") return "#a78bfa";
-    if (ipv4.payload.type === "ospf") return "#f472b6";
-    if (ipv4.payload.type === "rip") return "#c08457";
-    if (ipv4.payload.type === "dns") return ipv4.payload.op === "response" && !ipv4.payload.address ? "#ef4444" : "#22d3ee";
-    if (ipv4.payload.type === "tcp") {
-      if (ipv4.payload.http) {
-        const bad = ipv4.payload.http.kind === "response" && (ipv4.payload.http.status == null || ipv4.payload.http.status >= 400);
+    const p = applicationOf(frame.payload);
+    if (p.type === "dhcp") return "#a78bfa";
+    if (p.type === "ospf") return "#f472b6";
+    if (p.type === "rip") return "#c08457";
+    if (p.type === "dns") return p.op === "response" && !p.address ? "#ef4444" : "#22d3ee";
+    if (p.type === "tcp") {
+      if (p.http) {
+        const bad = p.http.kind === "response" && (p.http.status == null || p.http.status >= 400);
         return bad ? "#ef4444" : "#a3e635";
       }
-      return ipv4.payload.flags === "rst" ? "#ef4444" : "#fb923c";
+      return p.flags === "rst" ? "#ef4444" : "#fb923c";
     }
-    if (ipv4.payload.type === "icmp" && ipv4.payload.icmpType === 8) return "#3b82f6";
-    if (ipv4.payload.type === "icmp" && (ipv4.payload.icmpType === 11 || ipv4.payload.icmpType === 3)) return "#ef4444";
+    if (p.type === "icmp" && p.icmpType === 8) return "#3b82f6";
+    if (p.type === "icmp" && (p.icmpType === 11 || p.icmpType === 3)) return "#ef4444";
     return "#22c55e";
   }
   function shortMac(mac) {
@@ -7508,7 +7534,11 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       f.srcIp = p.srcIp;
       f.dstIp = p.dstIp;
       f.ttl = String(p.ttl);
-      const inner = p.payload;
+      const inner = applicationOf(p);
+      if (p.payload.type === "udp") {
+        f.srcPort = String(p.payload.srcPort);
+        f.dstPort = String(p.payload.dstPort);
+      }
       if (inner?.type === "tcp") {
         f.srcPort = String(inner.srcPort);
         f.dstPort = String(inner.dstPort);
@@ -7529,7 +7559,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       if (p.operation === "request") lines.push([{ t: "who-has " }, { t: p.targetIp, changed: chg("targetIp") }]);
       else lines.push([{ t: p.senderIp, changed: chg("senderIp"), echoed: true }, { t: " is-at " }, { t: shortMac(p.senderMac), changed: chg("senderMac") }]);
     } else if (p.type === "ipv4") {
-      const inner = p.payload;
+      const inner = applicationOf(p);
       const isReply = inner?.type === "icmp" && inner.icmpType === 0 || inner?.type === "tcp" && inner.flags === "syn-ack" || inner?.type === "dns" && inner.op === "response";
       lines.push([{ t: p.srcIp, changed: chg("srcIp") }, { t: " \u2192 " }, { t: p.dstIp, changed: chg("dstIp"), echoed: isReply }]);
       if (inner?.type === "tcp") {
@@ -7539,6 +7569,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         const echoed = inner.op === "response";
         const line = [{ t: "dns " }, { t: inner.name, echoed }];
         if (inner.address) line.push({ t: ` = ${inner.address}` });
+        line.push({ t: ` :${p.payload.dstPort}`, changed: chg("dstPort"), echoed }, { t: ` \u2190:${p.payload.srcPort}`, changed: chg("srcPort"), echoed });
         lines.push(line);
       } else if (inner?.type === "dhcp") {
         lines.push([{ t: `dhcp ${inner.messageType}` }]);
@@ -7594,6 +7625,9 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   }
   function simRandomInt(loInclusive, hiExclusive) {
     return loInclusive + Math.floor(rng() * (hiExclusive - loInclusive));
+  }
+  function ephemeralPort() {
+    return simRandomInt(3e4, 5e4);
   }
 
   // src/simulation.ts
@@ -7752,7 +7786,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     if (!Number.isInteger(port) || port < 1 || port > 65535) return `nc: invalid port ${port}`;
     const srcIp = source.config.ipv4Address;
     const srcMac = source.config.macAddress;
-    const srcPort = simRandomInt(3e4, 5e4);
+    const srcPort = ephemeralPort();
     const how = resolveTarget(source, targetText);
     if (how.via === "unaddressed") return `${how.device.name}: eth0 has no IPv4 address.`;
     if (how.via === "dns") return buildResolveEvents(source, targetText.trim(), "tcp", port);
@@ -7819,11 +7853,12 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     if (route.via === "unreachable") return `;; no route to nameserver ${dnsIp} (${route.reason})`;
     const pendingArp = {};
     const dnsId = simRandomInt(4096, 65536);
+    const srcPort = ephemeralPort();
     const initialFrame = openingFrame(
       source,
       route.via === "local" ? dnsIp : route.nextHop,
       pendingArp,
-      (dstMac) => createDnsQuery(srcMac, dstMac, srcIp, dnsIp, name, dnsId)
+      (dstMac) => createDnsQuery(srcMac, dstMac, srcIp, dnsIp, name, dnsId, 64, null, srcPort)
     );
     return {
       events: [{
@@ -7834,7 +7869,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         linkId: firstHop.linkId
       }],
       pendingArp,
-      dns: { name, then, port }
+      dns: { name, then, port, query: { serverIp: dnsIp, srcPort, id: dnsId, name } }
     };
   }
   function buildDhcpEvents(source) {
@@ -8805,7 +8840,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     }
     if (p.type === "arp") return `Announcing that ${p.senderIp} is at ${p.senderMac}`;
     if (p.type === "ipv4") {
-      const inner = p.payload;
+      const inner = applicationOf(p);
       if (inner.type === "dhcp") return "No address yet \u2014 broadcasting a DHCP Discover to find a server";
       if (inner.type === "dns") return `Must resolve ${inner.name} before it can reach it \u2014 asking its nameserver ${p.dstIp}`;
       if (inner.type === "rip") return `RIP starts on this interface (a network statement covers it) \u2014 multicasting a Request to ${p.dstIp} to ask the RIP routers on the segment for their routing tables`;
@@ -8955,7 +8990,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const p = frame.payload;
     if (p.type !== "ipv4") return null;
     const ipv4 = p;
-    const inner = ipv4.payload;
+    const inner = applicationOf(ipv4);
     const ctx2 = {
       proto: ipv4.protocol === 1 ? "icmp" : ipv4.protocol === 6 ? "tcp" : ipv4.protocol === 17 ? "udp" : "ip",
       srcIp: ipv4.srcIp,
@@ -8963,23 +8998,18 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       srcPort: null,
       dstPort: null
     };
+    const ports = transportTuple(ipv4);
+    if (ports) {
+      ctx2.srcPort = ports.srcPort;
+      ctx2.dstPort = ports.dstPort;
+    }
     if (inner.type === "tcp") {
-      ctx2.srcPort = inner.srcPort;
-      ctx2.dstPort = inner.dstPort;
       ctx2.flags = TCP_FLAG_LETTERS[inner.flags] || "";
       if (inner.http) ctx2.content = httpContentBuffer(inner.http);
     } else if (inner.type === "icmp") {
       ctx2.icmpType = inner.icmpType;
     } else if (inner.type === "dns") {
-      ctx2.srcPort = 53;
-      ctx2.dstPort = 53;
       ctx2.content = inner.name;
-    } else if (inner.type === "rip") {
-      ctx2.srcPort = 520;
-      ctx2.dstPort = 520;
-    } else if (inner.type === "dhcp") {
-      ctx2.srcPort = inner.messageType === "offer" || inner.messageType === "ack" ? 67 : 68;
-      ctx2.dstPort = inner.messageType === "offer" || inner.messageType === "ack" ? 68 : 67;
     }
     return ctx2;
   }
@@ -10217,7 +10247,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       if (rule.protocol !== proto) return false;
     }
     if (rule.dport != null) {
-      if (ipv4.payload.type !== "tcp" || ipv4.payload.dstPort !== rule.dport) return false;
+      if (transportTuple(ipv4)?.dstPort !== rule.dport) return false;
     }
     if (rule.icmpType) {
       if (ipv4.payload.type !== "icmp") return false;
@@ -10229,10 +10259,9 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     return true;
   }
   function connTuple(ipv4) {
-    const p = ipv4.payload;
-    if (p.type === "tcp") return { proto: "tcp", sport: p.srcPort, dport: p.dstPort };
-    const proto = ipv4.protocol === 1 ? "icmp" : ipv4.protocol === 17 ? "udp" : ipv4.protocol === 6 ? "tcp" : "other";
-    return { proto, sport: 0, dport: 0 };
+    const ports = transportTuple(ipv4);
+    if (ports) return { proto: ports.protocol, sport: ports.srcPort, dport: ports.dstPort };
+    return { proto: ipv4.protocol === 1 ? "icmp" : "other", sport: 0, dport: 0 };
   }
   function firewallUsesConntrack(device) {
     return (device.config?.rules || []).some((r) => r.states && r.states.length > 0);
@@ -10635,11 +10664,12 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       }
     } else if (frame.payload.type === "ipv4") {
       const ipv4 = frame.payload;
+      const message = applicationOf(ipv4);
       if (ipv4.payload.type === "ospf") {
         logStep(device, "sim-learn", `${frameLabel(frame)} is OSPF, for the routers on this segment (${ipv4.dstIp}) \u2014 a host does not listen for it, ignored`);
         return outgoing;
       }
-      if (ipv4.payload.type === "rip") {
+      if (message.type === "rip") {
         logStep(device, "sim-learn", `${frameLabel(frame)} is RIP, for the routers on this segment (${ipv4.dstIp}, UDP port 520) \u2014 a host does not listen for it, ignored`);
         return outgoing;
       }
@@ -10681,7 +10711,9 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
             logStep(device, "sim-icmp", `Received ICMP Time-Exceeded from ${ipv4.srcIp}`);
           }
         } else if (ipv4.payload.icmpType === 3) {
-          if (device.id === sim.originDeviceId) {
+          const quoted = ipv4.payload.original;
+          const ours = quoted?.proto !== "udp" || quoted.flowId === sim.dnsQuery?.srcPort && quoted.dstIp === sim.dnsQuery.serverIp;
+          if (device.id === sim.originDeviceId && ours) {
             sim.pingUnreachableFrom = ipv4.srcIp;
             logStep(device, "sim-icmp", `Received ICMP Destination Unreachable from ${ipv4.srcIp}`);
           }
@@ -10761,8 +10793,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         } else if (tcp.flags === "ack") {
           logStep(device, "sim-tcp", `TCP ACK from ${ipv4.srcIp} \u2014 handshake complete`);
         }
-      } else if (ipv4.payload.type === "dns") {
-        const dns = ipv4.payload;
+      } else if (message.type === "dns") {
+        const dns = message;
         if (ipv4.dstIp !== config.ipv4Address) return outgoing;
         if (dns.op === "query") {
           logStep(device, "sim-drop", `DNS query for ${dns.name} \u2014 ${device.name} runs no DNS service (UDP/53 closed), sending ICMP Port Unreachable`);
@@ -10777,12 +10809,19 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
           );
           return outgoing;
         }
-        if (dns.op === "response" && device.id === sim.originDeviceId && dns.name === sim.dnsName) {
+        const query = sim.dnsQuery;
+        if (dns.op === "response" && device.id === sim.originDeviceId && query) {
+          const mismatch = dnsAnswerMismatch(ipv4, dns, query);
+          if (mismatch) {
+            logStep(device, "sim-learn", `DNS answer for ${dns.name} ignored \u2014 ${mismatch}`);
+            return outgoing;
+          }
+          query.answered = true;
           const followOn = takeDnsAnswer(device, config, dns.name, dns.address, frame.vlanTag);
           if (fromDeviceId) for (const f of followOn) outgoing.push({ frame: f, toDeviceId: fromDeviceId });
         }
-      } else if (ipv4.payload.type === "dhcp") {
-        const dhcp = ipv4.payload;
+      } else if (message.type === "dhcp") {
+        const dhcp = message;
         if (dhcp.clientMac !== config.macAddress) return outgoing;
         if (dhcp.messageType === "offer") {
           if (sim.dhcpOfferTaken) {
@@ -10810,6 +10849,15 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       }
     }
     return outgoing;
+  }
+  function dnsAnswerMismatch(ipv4, dns, query) {
+    const ports = transportTuple(ipv4);
+    if (query.answered) return "the query was already answered";
+    if (ipv4.srcIp !== query.serverIp || ports?.srcPort !== DNS_PORT) return `it came from ${ipv4.srcIp}:${ports?.srcPort}, and the query went to ${query.serverIp}:${DNS_PORT}`;
+    if (ports.dstPort !== query.srcPort) return `it is addressed to UDP port ${ports.dstPort}, and the query was sent from port ${query.srcPort}`;
+    if (dns.id !== query.id) return "its transaction id is not the query's";
+    if (dns.name !== query.name) return `the query asked for ${query.name}`;
+    return null;
   }
   function takeDnsAnswer(device, config, name, address, vlanTag) {
     const sim = state.simulation;
@@ -10883,7 +10931,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const route = hostRoute(config, dstIp);
     if (route.via === "unreachable") return `Network is unreachable (${route.reason})`;
     const nextHopIp = route.via === "local" ? dstIp : route.nextHop;
-    const srcPort = 3e4 + sim.stepIndex % 2e4;
+    const srcPort = ephemeralPort();
     const make = (dstMac) => then === "ping" ? createIcmpEchoRequest(srcMac, dstMac, srcIp, dstIp, 64, vlanTag) : createTcpSegment(srcMac, dstMac, srcIp, dstIp, srcPort, port ?? 80, "syn", 64, vlanTag);
     const arpEntry = (config.arpTable || []).find((e) => e.ipv4Address === nextHopIp);
     if (arpEntry) return [make(arpEntry.macAddress)];
@@ -10912,25 +10960,27 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     if (!device.poweredOff && config && (hostNicDropsTagged(device, frame) || hostNicDropsForeign(device, frame))) return [];
     if (!device.poweredOff && config && frame.payload.type === "ipv4") {
       const ipv4 = frame.payload;
+      const message = applicationOf(ipv4);
       const running = config.dnsmasqRunning !== false;
-      if (running && ipv4.dstIp === "255.255.255.255" && ipv4.payload.type === "dhcp" && config.dhcpRangeStart && config.dhcpRangeEnd && config.ipv4Address) {
-        return handleServerDhcp(device, fromDeviceId, ipv4.payload, frame);
+      if (running && ipv4.dstIp === "255.255.255.255" && message.type === "dhcp" && config.dhcpRangeStart && config.dhcpRangeEnd && config.ipv4Address) {
+        return handleServerDhcp(device, fromDeviceId, message, frame);
       }
-      if (ipv4.payload.type === "dns" && ipv4.payload.op === "query" && ipv4.dstIp === config.ipv4Address) {
-        if (dnsServiceStopped(device, config, ipv4.payload.name)) return [];
+      if (message.type === "dns" && message.op === "query" && ipv4.dstIp === config.ipv4Address) {
+        if (dnsServiceStopped(device, config, message.name)) return [];
         if (!hostHasReturnRoute(config, ipv4.srcIp)) {
           logStep(device, "sim-drop", `Cannot answer ${ipv4.srcIp} \u2014 no route (no default gateway)`);
           return [];
         }
         learnOnLinkArp(config, ipv4.srcIp, frame.srcMac);
-        const dns = ipv4.payload;
+        const dns = message;
+        const clientPort = transportTuple(ipv4)?.srcPort;
         const address = lookUpInZone(device, config, dns.name);
         const out = [];
         emitHostReply(
           device,
           config,
           hostReplyPath(config, ipv4.srcIp, frame.srcMac),
-          (dstMac) => createDnsResponse(config.macAddress || "", dstMac, config.ipv4Address || "", ipv4.srcIp, dns.name, address, dns.id, 64, frame.vlanTag),
+          (dstMac) => createDnsResponse(config.macAddress || "", dstMac, config.ipv4Address || "", ipv4.srcIp, dns.name, address, dns.id, 64, frame.vlanTag, clientPort),
           fromDeviceId,
           out,
           frame.vlanTag
@@ -11185,7 +11235,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     return p;
   }
   function touchNat(device, entry, kind) {
-    state.simulation.natEvents.push({ routerId: device.id, kind, protocol: entry.protocol, insideIp: entry.insideIp, insidePort: entry.insidePort, outsideIp: entry.outsideIp, outsidePort: entry.outsidePort, destIp: entry.destIp });
+    state.simulation.natEvents.push({ routerId: device.id, kind, protocol: entry.protocol, insideIp: entry.insideIp, insidePort: entry.insidePort, outsideIp: entry.outsideIp, outsidePort: entry.outsidePort, destIp: entry.destIp, ...entry.destPort != null ? { destPort: entry.destPort } : {} });
     entry.lastStep = state.simulation.stepIndex;
     if (state.configuringId === device.id) sync().syncPanel();
   }
@@ -11202,25 +11252,16 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       touchNat(device, entry, "translated");
       return { ...ipv4, srcIp: outsideIp, payload: { ...icmp, sequence: entry.outsidePort } };
     }
-    if (ipv4.payload.type === "tcp") {
-      const tcp = ipv4.payload;
-      let entry = translations.find((t) => t.protocol === "tcp" && t.insideIp === ipv4.srcIp && t.insidePort === tcp.srcPort && t.destIp === ipv4.dstIp && t.destPort === tcp.dstPort);
+    if (ipv4.payload.type === "tcp" || ipv4.payload.type === "udp") {
+      const segment = ipv4.payload;
+      const protocol = segment.type;
+      let entry = translations.find((t) => t.protocol === protocol && t.insideIp === ipv4.srcIp && t.insidePort === segment.srcPort && t.destIp === ipv4.dstIp && t.destPort === segment.dstPort);
       if (!entry) {
-        entry = { protocol: "tcp", insideIp: ipv4.srcIp, insidePort: tcp.srcPort, outsideIp, outsidePort: allocNatId(translations), destIp: ipv4.dstIp, destPort: tcp.dstPort };
+        entry = { protocol, insideIp: ipv4.srcIp, insidePort: segment.srcPort, outsideIp, outsidePort: allocNatId(translations), destIp: ipv4.dstIp, destPort: segment.dstPort };
         translations.push(entry);
       }
       touchNat(device, entry, "translated");
-      return { ...ipv4, srcIp: outsideIp, payload: { ...tcp, srcPort: entry.outsidePort } };
-    }
-    if (ipv4.payload.type === "dns" && ipv4.payload.op === "query") {
-      const dns = ipv4.payload;
-      let entry = translations.find((t) => t.protocol === "udp" && t.insideIp === ipv4.srcIp && t.insidePort === dns.id && t.destIp === ipv4.dstIp);
-      if (!entry) {
-        entry = { protocol: "udp", insideIp: ipv4.srcIp, insidePort: dns.id, outsideIp, outsidePort: allocNatId(translations), destIp: ipv4.dstIp };
-        translations.push(entry);
-      }
-      touchNat(device, entry, "translated");
-      return { ...ipv4, srcIp: outsideIp, payload: { ...dns, id: entry.outsidePort } };
+      return { ...ipv4, srcIp: outsideIp, payload: { ...segment, srcPort: entry.outsidePort } };
     }
     return null;
   }
@@ -11239,26 +11280,18 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     if (ipv4.payload.type === "icmp" && (ipv4.payload.icmpType === 11 || ipv4.payload.icmpType === 3) && ipv4.payload.original) {
       const icmp = ipv4.payload;
       const o = icmp.original;
-      const entry = translations.find((t) => t.protocol === o.proto && t.outsidePort === o.flowId && t.destIp === o.dstIp);
+      const entry = translations.find((t) => t.protocol === o.proto && t.outsidePort === o.flowId && t.destIp === o.dstIp && (t.destPort == null || o.dstPort == null || t.destPort === o.dstPort));
       if (entry) {
         touchNat(device, entry, "restored");
         return { ...ipv4, dstIp: entry.insideIp, payload: { ...icmp, original: { ...o, srcIp: entry.insideIp, flowId: entry.insidePort } } };
       }
     }
-    if (ipv4.payload.type === "tcp") {
-      const tcp = ipv4.payload;
-      const entry = translations.find((t) => t.protocol === "tcp" && t.outsidePort === tcp.dstPort && t.destIp === ipv4.srcIp && (t.destPort == null || t.destPort === tcp.srcPort));
+    if (ipv4.payload.type === "tcp" || ipv4.payload.type === "udp") {
+      const segment = ipv4.payload;
+      const entry = translations.find((t) => t.protocol === segment.type && t.outsidePort === segment.dstPort && t.destIp === ipv4.srcIp && (t.destPort == null || t.destPort === segment.srcPort));
       if (entry) {
         touchNat(device, entry, "restored");
-        return { ...ipv4, dstIp: entry.insideIp, payload: { ...tcp, dstPort: entry.insidePort } };
-      }
-    }
-    if (ipv4.payload.type === "dns" && ipv4.payload.op === "response") {
-      const dns = ipv4.payload;
-      const entry = translations.find((t) => t.protocol === "udp" && t.outsidePort === dns.id && t.destIp === ipv4.srcIp);
-      if (entry) {
-        touchNat(device, entry, "restored");
-        return { ...ipv4, dstIp: entry.insideIp, payload: { ...dns, id: entry.insidePort } };
+        return { ...ipv4, dstIp: entry.insideIp, payload: { ...segment, dstPort: entry.insidePort } };
       }
     }
     return null;
@@ -11818,7 +11851,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     return { events, pendingArp: {}, ripRun: run2 };
   }
   function handleRipPacket(device, frame, ipv4, ingress) {
-    const p = ipv4.payload;
+    const p = applicationOf(ipv4);
     const run2 = state.simulation.ripRun;
     if (!run2) return [];
     const label = frameLabel(frame);
@@ -12022,7 +12055,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       return out;
     }
     if (fromDeviceId && isInternetGatewayIp(device.id, ports, ipv4.dstIp)) {
-      const inner = ipv4.payload;
+      const inner = applicationOf(ipv4);
       if (inner.type === "icmp" && inner.icmpType === 8) {
         logStep(device, "sim-icmp", `Received ICMP Echo Request for the internet gateway (${ipv4.dstIp}) \u2014 sending Reply`);
         state.simulation.answeredBy = device.id;
@@ -12102,6 +12135,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       return handleRouterArp(device, frame, ifaces, ingressIface, fromDeviceId);
     } else if (frame.payload.type === "ipv4") {
       const ipv4 = frame.payload;
+      const message = applicationOf(ipv4);
       const ifaceMac = normaliseMacAddress(ingressIface.macAddress || "");
       const groupAddressed = isGroupMac(frame.dstMac);
       if (frame.dstMac !== ifaceMac && !groupAddressed) {
@@ -12109,9 +12143,9 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         return outgoing;
       }
       if (ipv4.payload.type === "ospf") return handleOspfPacket(device, frame, ipv4, ingressIface);
-      if (ipv4.payload.type === "rip") return handleRipPacket(device, frame, ipv4, ingressIface);
-      if (ipv4.dstIp === "255.255.255.255" && ipv4.payload.type === "dhcp") {
-        return handleRouterDhcp(device, ingressIface, fromDeviceId, ipv4.payload, ipv4);
+      if (message.type === "rip") return handleRipPacket(device, frame, ipv4, ingressIface);
+      if (ipv4.dstIp === "255.255.255.255" && message.type === "dhcp") {
+        return handleRouterDhcp(device, ingressIface, fromDeviceId, message, ipv4);
       }
       if (groupAddressed) {
         logStep(device, "sim-learn", `${frameLabel(frame)} ${ipv4.srcIp}\u2192${ipv4.dstIp} was sent to link-layer ${frame.dstMac === BROADCAST_MAC ? "broadcast" : "multicast"} \u2014 a router does not route it off the segment, ignoring`);
@@ -12252,7 +12286,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         return outgoing;
       }
       if (inStateful) trackConnection(device, ipv4);
-      const inner = ipv4.payload;
+      const inner = applicationOf(ipv4);
       if (inner.type === "icmp" && inner.icmpType === 8) {
         logStep(device, "sim-icmp", `Received ICMP Echo Request for self (${ipv4.dstIp}) \u2014 sending Reply`);
         state.simulation.answeredBy = device.id;
@@ -12508,6 +12542,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     sim.httpStatusText = null;
     sim.httpServerTitle = null;
     sim.dnsName = setup.dns?.name ?? null;
+    sim.dnsQuery = setup.dns?.query ?? null;
     sim.dnsResolvedIp = null;
     sim.resolveThen = setup.dns?.then ?? null;
     sim.dhcpOfferTaken = false;
@@ -12877,7 +12912,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     if (payload.type === "dot11") return opt.silentWifi;
     if (payload.type === "bpdu") return opt.silentStp;
     if (payload.type === "ipv4") {
-      const inner = payload.payload;
+      const inner = applicationOf(payload);
       if (inner.type === "dhcp") return opt.silentDhcp;
       if (inner.type === "dns") return opt.silentDns;
       if (inner.type === "ospf") return opt.silentOspf;
@@ -14118,7 +14153,7 @@ ${body}
         i++;
       } else return `iptables: unknown option "${t}"`;
     }
-    if (rule.dport != null && rule.protocol !== "tcp") return "iptables: --dport requires -p tcp";
+    if (rule.dport != null && rule.protocol !== "tcp" && rule.protocol !== "udp") return "iptables: --dport requires -p tcp or -p udp";
     if (rule.icmpType && rule.protocol !== "icmp") return "iptables: --icmp-type requires -p icmp";
     if (rule.rejectWith && rule.target !== "reject") return "iptables: --reject-with only applies to -j REJECT";
     if (!hasTarget) return "iptables: rule needs -j ACCEPT|DROP|REJECT";
@@ -14340,7 +14375,7 @@ ${body}
     const parts = [];
     if (rule.src) parts.push(`ip saddr ${rule.src}`);
     if (rule.dst) parts.push(`ip daddr ${rule.dst}`);
-    if (rule.protocol === "tcp" && rule.dport != null) parts.push(`tcp dport ${rule.dport}`);
+    if ((rule.protocol === "tcp" || rule.protocol === "udp") && rule.dport != null) parts.push(`${rule.protocol} dport ${rule.dport}`);
     else if (rule.protocol === "icmp" && rule.icmpType) parts.push(`icmp type ${rule.icmpType}`);
     else if (rule.protocol && rule.protocol !== "all") parts.push(`ip protocol ${rule.protocol}`);
     if (rule.states?.length) parts.push(`ct state ${rule.states.join(",")}`);
@@ -14375,7 +14410,7 @@ ${body}
       `nft flush chain inet filter <chain>               flush a chain`,
       `nft flush ruleset                                 flush everything`,
       "  matches: ip saddr <ip/cidr>  ip daddr <ip/cidr>  ip protocol icmp|tcp|udp",
-      "           tcp dport <port>  icmp type <t>  ct state established,related",
+      "           tcp|udp dport <port>  icmp type <t>  ct state established,related",
       "  verdicts: accept  drop  reject [with tcp reset | icmp type port-unreachable]",
       `  chains: ${C}`
     ];
@@ -14985,9 +15020,9 @@ No RIP routes.`;
       ...header,
       "Pro  Inside global        Inside local         Outside",
       ...translations.map((t) => {
-        const ig = t.protocol === "tcp" ? `${t.outsideIp}:${t.outsidePort}` : `${t.outsideIp} (id ${t.outsidePort})`;
-        const il = t.protocol === "tcp" ? `${t.insideIp}:${t.insidePort}` : `${t.insideIp} (id ${t.insidePort})`;
-        return `${t.protocol.padEnd(5)}${ig.padEnd(26)}${il.padEnd(26)}${t.destIp}`;
+        const ig = t.protocol === "icmp" ? `${t.outsideIp} (id ${t.outsidePort})` : `${t.outsideIp}:${t.outsidePort}`;
+        const il = t.protocol === "icmp" ? `${t.insideIp} (id ${t.insidePort})` : `${t.insideIp}:${t.insidePort}`;
+        return `${t.protocol.padEnd(5)}${ig.padEnd(26)}${il.padEnd(26)}${t.destPort != null ? `${t.destIp}:${t.destPort}` : t.destIp}`;
       })
     ].join("\n");
   }
@@ -17066,15 +17101,15 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       case "http":
         return p.type === "ipv4" && p.payload.type === "tcp" && !!p.payload.http;
       case "dns":
-        return p.type === "ipv4" && p.payload.type === "dns";
+        return p.type === "ipv4" && applicationOf(p).type === "dns";
       case "dhcp":
-        return p.type === "ipv4" && p.payload.type === "dhcp";
+        return p.type === "ipv4" && applicationOf(p).type === "dhcp";
       case "ospf":
         return p.type === "ipv4" && p.payload.type === "ospf";
       case "rip":
-        return p.type === "ipv4" && p.payload.type === "rip";
+        return p.type === "ipv4" && applicationOf(p).type === "rip";
       case "udp":
-        return p.type === "ipv4" && (p.payload.type === "dns" || p.payload.type === "dhcp" || p.payload.type === "rip");
+        return p.type === "ipv4" && p.payload.type === "udp";
       default:
         return false;
     }
@@ -17093,7 +17128,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   var fail = (message) => {
     throw new FilterError(message);
   };
-  var NUMERIC_FIELDS = /* @__PURE__ */ new Set(["tcp.port", "tcp.srcport", "tcp.dstport", "ip.ttl", "frame.no", "no", "frame.step", "step"]);
+  var NUMERIC_FIELDS = /* @__PURE__ */ new Set(["tcp.port", "tcp.srcport", "tcp.dstport", "udp.port", "udp.srcport", "udp.dstport", "ip.ttl", "frame.no", "no", "frame.step", "step"]);
   var IP_FIELDS = /* @__PURE__ */ new Set(["ip.addr", "ip.src", "ip.dst"]);
   var MAC_FIELDS = /* @__PURE__ */ new Set(["eth.addr", "eth.src", "eth.dst"]);
   var STR_FIELDS = /* @__PURE__ */ new Set(["device", "dev"]);
@@ -17235,12 +17270,12 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       numScratch[0] = p.ttl;
       return 1;
     }
-    if (p.type !== "ipv4" || p.payload.type !== "tcp") return 0;
-    if (field === "tcp.srcport") {
+    if (p.type !== "ipv4" || p.payload.type !== "tcp" && p.payload.type !== "udp" || !field.startsWith(p.payload.type)) return 0;
+    if (field.endsWith(".srcport")) {
       numScratch[0] = p.payload.srcPort;
       return 1;
     }
-    if (field === "tcp.dstport") {
+    if (field.endsWith(".dstport")) {
       numScratch[0] = p.payload.dstPort;
       return 1;
     }
@@ -17909,7 +17944,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     const translations = device.config?.natTranslations || [];
     if (!translations.length) return "";
     const maxStep = Math.max(-1, ...translations.map((t) => t.lastStep ?? -1));
-    const endpoint = (ip, port, proto) => proto === "tcp" ? `${ip}:${port}` : `${ip} #${port}`;
+    const endpoint = (ip, port, proto) => proto === "icmp" ? `${ip} #${port}` : `${ip}:${port}`;
     const rows = translations.map((t) => {
       const flash = t.lastStep != null && t.lastStep === maxStep;
       return `<tr class="nat-row${flash ? " nat-flash" : ""}">
@@ -17917,7 +17952,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       <td>${escapeHtml(t.protocol)}</td>
       <td>${escapeHtml(endpoint(t.insideIp, t.insidePort, t.protocol))}</td>
       <td>${escapeHtml(endpoint(t.outsideIp, t.outsidePort, t.protocol))}</td>
-      <td>${escapeHtml(t.destIp)}</td>
+      <td>${escapeHtml(t.destPort != null ? `${t.destIp}:${t.destPort}` : t.destIp)}</td>
     </tr>`;
     }).join("");
     return `
@@ -18676,12 +18711,16 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
         ["TTL", String(p.ttl)],
         ["Protocol", p.protocol === 1 ? "1 (ICMP)" : p.protocol === 6 ? "6 (TCP)" : p.protocol === 17 ? "17 (UDP)" : p.protocol === 89 ? "89 (OSPF)" : String(p.protocol)]
       );
-      const inner = p.payload;
+      const inner = applicationOf(p);
+      if (p.payload.type === "udp") {
+        const named = (port) => UDP_SERVICE_NAMES[port] ? `${port} (${UDP_SERVICE_NAMES[port]})` : String(port);
+        rows.push(["Src port", named(p.payload.srcPort)], ["Dst port", named(p.payload.dstPort)]);
+      }
       if (inner.type === "icmp") {
         const names = { 8: "echo request", 0: "echo reply", 11: "time exceeded", 3: "destination unreachable" };
-        rows.push(["ICMP type", `${inner.icmpType} (${names[inner.icmpType] || "?"})`], ["Sequence", String(inner.sequence)]);
+        rows.push(["ICMP type", `${inner.icmpType} (${names[inner.icmpType] || "?"})`], ...inner.code != null ? [["Code", `${inner.code}${inner.code === 3 ? " (port unreachable)" : ""}`]] : [], ["Sequence", String(inner.sequence)]);
         if (inner.original) {
-          rows.push(["Original datagram", `${inner.original.proto.toUpperCase()} ${inner.original.srcIp} \u2192 ${inner.original.dstIp} (flow id ${inner.original.flowId})`]);
+          rows.push(["Original datagram", `${inner.original.proto.toUpperCase()} ${inner.original.srcIp} \u2192 ${inner.original.dstIp} (${inner.original.proto === "icmp" ? `sequence ${inner.original.flowId}` : `ports ${inner.original.flowId} \u2192 ${inner.original.dstPort ?? "?"}`})`]);
         }
       } else if (inner.type === "tcp") {
         rows.push(["Src port", String(inner.srcPort)], ["Dst port", String(inner.dstPort)], ["TCP flags", inner.flags.toUpperCase()]);
@@ -18704,8 +18743,6 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
         if (inner.op === "response") rows.push(["Answer", inner.address || "NXDOMAIN"]);
       } else if (inner.type === "rip") {
         rows.push(
-          ["Source port", `${RIP_PORT} (RIP)`],
-          ["Destination port", `${RIP_PORT} (RIP)`],
           ["RIP command", inner.command === "request" ? "1 (Request)" : `2 (Response)${inner.triggered ? " \u2014 a triggered update: only the routes that changed" : ""}`],
           ["RIP version", "2"]
         );

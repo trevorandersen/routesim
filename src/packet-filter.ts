@@ -16,6 +16,7 @@
  */
 import { EthernetFrame, LogFilter } from "./types";
 import { cidrContains, isValidIpv4, isValidMac, normaliseMacAddress } from "./utils";
+import { applicationOf } from "./transport/wire";
 
 // A captured frame plus the wire it crossed — everything a filter predicate
 // needs. Built by the renderer from a CaptureEntry + the link/device lookup.
@@ -87,11 +88,11 @@ export function frameMatchesToken(row: FilterRow, token: string): boolean {
     // The rows the packet list labels HTTP: a TCP data segment carrying a
     // request or a response. (As in Wireshark, `tcp` matches them too.)
     case "http": return p.type === "ipv4" && p.payload.type === "tcp" && !!p.payload.http;
-    case "dns": return p.type === "ipv4" && p.payload.type === "dns";
-    case "dhcp": return p.type === "ipv4" && p.payload.type === "dhcp";
+    case "dns": return p.type === "ipv4" && applicationOf(p).type === "dns";
+    case "dhcp": return p.type === "ipv4" && applicationOf(p).type === "dhcp";
     case "ospf": return p.type === "ipv4" && p.payload.type === "ospf";
-    case "rip": return p.type === "ipv4" && p.payload.type === "rip";
-    case "udp": return p.type === "ipv4" && (p.payload.type === "dns" || p.payload.type === "dhcp" || p.payload.type === "rip");
+    case "rip": return p.type === "ipv4" && applicationOf(p).type === "rip";
+    case "udp": return p.type === "ipv4" && p.payload.type === "udp";
     default: return false;
   }
 }
@@ -120,7 +121,7 @@ type Comparator = "==" | "!=" | "<" | ">" | "<=" | ">=" | "contains";
 class FilterError extends Error {}
 const fail = (message: string): never => { throw new FilterError(message); };
 
-const NUMERIC_FIELDS = new Set(["tcp.port", "tcp.srcport", "tcp.dstport", "ip.ttl", "frame.no", "no", "frame.step", "step"]);
+const NUMERIC_FIELDS = new Set(["tcp.port", "tcp.srcport", "tcp.dstport", "udp.port", "udp.srcport", "udp.dstport", "ip.ttl", "frame.no", "no", "frame.step", "step"]);
 const IP_FIELDS = new Set(["ip.addr", "ip.src", "ip.dst"]);
 const MAC_FIELDS = new Set(["eth.addr", "eth.src", "eth.dst"]);
 const STR_FIELDS = new Set(["device", "dev"]);
@@ -201,13 +202,13 @@ const numScratch: [number, number] = [0, 0];
 function numValues(row: FilterRow, field: string): number {
   if (field === "frame.no" || field === "no") { numScratch[0] = row.no; return 1; }
   if (field === "frame.step" || field === "step") { numScratch[0] = row.step; return 1; }
-  if (row.macsec) return 0;   // inner ttl / TCP ports are encrypted on the wire — not matchable (R97)
+  if (row.macsec) return 0;   // inner ttl / ports are encrypted on the wire — not matchable (R97)
   const p = row.frame.payload;
   if (field === "ip.ttl") { if (p.type !== "ipv4") return 0; numScratch[0] = p.ttl; return 1; }
-  // tcp ports
-  if (p.type !== "ipv4" || p.payload.type !== "tcp") return 0;
-  if (field === "tcp.srcport") { numScratch[0] = p.payload.srcPort; return 1; }
-  if (field === "tcp.dstport") { numScratch[0] = p.payload.dstPort; return 1; }
+  // tcp.* and udp.* ports: each protocol's field matches its own packets only
+  if (p.type !== "ipv4" || (p.payload.type !== "tcp" && p.payload.type !== "udp") || !field.startsWith(p.payload.type)) return 0;
+  if (field.endsWith(".srcport")) { numScratch[0] = p.payload.srcPort; return 1; }
+  if (field.endsWith(".dstport")) { numScratch[0] = p.payload.dstPort; return 1; }
   numScratch[0] = p.payload.srcPort;
   numScratch[1] = p.payload.dstPort;
   return 2;

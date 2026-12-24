@@ -499,7 +499,7 @@ describe("bench: dns", () => {
     state.devices = [srv];
     const query: any = {
       id: "f1", srcMac: "02:00:00:00:00:0A", dstMac: "02:00:00:00:00:53", etherType: 0x0800, vlanTag: null,
-      payload: { type: "ipv4", srcIp: "192.168.1.10", dstIp: "192.168.1.53", ttl: 64, protocol: 17, payload: { type: "dns", op: "query", id: 7, name: "host49.corp", address: null } },
+      payload: { type: "ipv4", srcIp: "192.168.1.10", dstIp: "192.168.1.53", ttl: 64, protocol: 17, payload: { type: "udp", srcPort: 41000, dstPort: 53, body: { type: "dns", op: "query", id: 7, name: "host49.corp", address: null } } },
     };
     results.push(bench("processAtServer — DNS, 50 records", () => {
       processAtServer(srv, query, "pc");

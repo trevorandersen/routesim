@@ -18,6 +18,7 @@
  */
 import type { CaptureEntry, EthernetFrame, ExplainLine, SimLogEntry } from "./types";
 import { packetColumns } from "./frame";
+import { applicationOf } from "./transport/wire";
 
 // One frame on one wire, with the reasons its sender gave for sending it.
 export interface ExplainHop {
@@ -169,7 +170,7 @@ export function originReason(frame: EthernetFrame, waiting?: EthernetFrame | nul
   }
   if (p.type === "arp") return `Announcing that ${p.senderIp} is at ${p.senderMac}`;
   if (p.type === "ipv4") {
-    const inner = p.payload;
+    const inner = applicationOf(p);
     if (inner.type === "dhcp") return "No address yet — broadcasting a DHCP Discover to find a server";
     if (inner.type === "dns") return `Must resolve ${inner.name} before it can reach it — asking its nameserver ${p.dstIp}`;
     if (inner.type === "rip") return `RIP starts on this interface (a network statement covers it) — multicasting a Request to ${p.dstIp} to ask the RIP routers on the segment for their routing tables`;

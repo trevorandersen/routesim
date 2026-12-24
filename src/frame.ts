@@ -1,5 +1,6 @@
 import type { EthernetFrame, ArpPayload, Ipv4Payload, IcmpPayload, IcmpOriginal, DhcpPayload, TcpPayload, TcpFlags, HttpInfo, DnsPayload, Dot11Payload, Dot11Subtype, Dot1xPayload, Dot1xSubtype, BpduPayload, OspfPayload, OspfLsaHeader, OspfLsa, RipPayload, RipEntry } from "./types";
 import { intToIpv4 } from "./utils";
+import { udpDatagram, applicationOf, DNS_PORT, DHCP_CLIENT_PORT, DHCP_SERVER_PORT, RIP_PORT } from "./transport/wire";
 
 let frameCounter = 0;
 function nextFrameId(): string {
@@ -101,19 +102,6 @@ export function createIcmpEchoReply(
   };
 }
 
-// The embedded-original summary an ICMP error carries — derived from the
-// offending datagram at the point of failure (post-NAT, exactly as a real
-// router copies the in-flight header). A NAT router on the return path uses it
-// to match the error to a translation (natRestoreInbound), which is what makes
-// traceroute work from behind NAT.
-export function icmpOriginalOf(ipv4: Ipv4Payload): IcmpOriginal | undefined {
-  const p = ipv4.payload;
-  if (p.type === "icmp") return { srcIp: ipv4.srcIp, dstIp: ipv4.dstIp, proto: "icmp", flowId: p.sequence };
-  if (p.type === "tcp") return { srcIp: ipv4.srcIp, dstIp: ipv4.dstIp, proto: "tcp", flowId: p.srcPort };
-  if (p.type === "dns") return { srcIp: ipv4.srcIp, dstIp: ipv4.dstIp, proto: "udp", flowId: p.id };
-  return undefined;
-}
-
 // ICMP Time-Exceeded (type 11) — sent by a router when a packet's TTL hits 0.
 // This is the mechanism traceroute relies on to discover each hop.
 export function createIcmpTimeExceeded(
@@ -142,7 +130,7 @@ export function createIcmpDestUnreachable(
   vlanTag: number | null = null,
   original?: IcmpOriginal
 ): EthernetFrame {
-  const icmp: IcmpPayload = { type: "icmp", icmpType: 3, sequence: 0, ...(original ? { original } : {}) };
+  const icmp: IcmpPayload = { type: "icmp", icmpType: 3, code: 3, sequence: 0, ...(original ? { original } : {}) };
   const ipv4: Ipv4Payload = { type: "ipv4", srcIp, dstIp, ttl, protocol: 1, payload: icmp };
   return { id: nextFrameId(), srcMac, dstMac, etherType: 0x0800, vlanTag, payload: ipv4 };
 }
@@ -191,19 +179,22 @@ export function createHttpResponse(
   return { id: nextFrameId(), srcMac, dstMac, etherType: 0x0800, vlanTag, payload: ipv4 };
 }
 
-// DNS over UDP/53 (protocol 17). One question per query; the response carries
-// the A-record address or null (NXDOMAIN). The id doubles as the PAT flow id.
+// DNS over UDP/53. One question per query; the response carries the A-record
+// address or null (NXDOMAIN). The query leaves the client's own (ephemeral)
+// port for 53 and the answer comes back from 53 to it.
 let dnsIdCounter = 0;
+const UNASSIGNED_CLIENT_PORT = 40000;   // for a frame built outside a run (tests, benchmarks); a run passes the port it drew
 
 export function createDnsQuery(
   srcMac: string, dstMac: string,
   srcIp: string, dstIp: string,
   name: string,
   id: number = ++dnsIdCounter,
-  ttl = 64, vlanTag: number | null = null
+  ttl = 64, vlanTag: number | null = null,
+  srcPort: number = UNASSIGNED_CLIENT_PORT
 ): EthernetFrame {
   const dns: DnsPayload = { type: "dns", op: "query", id, name, address: null };
-  const ipv4: Ipv4Payload = { type: "ipv4", srcIp, dstIp, ttl, protocol: 17, payload: dns };
+  const ipv4: Ipv4Payload = { type: "ipv4", srcIp, dstIp, ttl, protocol: 17, payload: udpDatagram(srcPort, DNS_PORT, dns) };
   return { id: nextFrameId(), srcMac, dstMac, etherType: 0x0800, vlanTag, payload: ipv4 };
 }
 
@@ -212,10 +203,11 @@ export function createDnsResponse(
   srcIp: string, dstIp: string,
   name: string, address: string | null,
   id: number,
-  ttl = 64, vlanTag: number | null = null
+  ttl = 64, vlanTag: number | null = null,
+  dstPort: number = UNASSIGNED_CLIENT_PORT
 ): EthernetFrame {
   const dns: DnsPayload = { type: "dns", op: "response", id, name, address };
-  const ipv4: Ipv4Payload = { type: "ipv4", srcIp, dstIp, ttl, protocol: 17, payload: dns };
+  const ipv4: Ipv4Payload = { type: "ipv4", srcIp, dstIp, ttl, protocol: 17, payload: udpDatagram(DNS_PORT, dstPort, dns) };
   return { id: nextFrameId(), srcMac, dstMac, etherType: 0x0800, vlanTag, payload: ipv4 };
 }
 
@@ -230,25 +222,25 @@ export function dhcpXidText(transactionId: string): string {
 
 export function createDhcpDiscover(clientMac: string, transactionId: string, vlanTag: number | null = null): EthernetFrame {
   const dhcp: DhcpPayload = { type: "dhcp", messageType: "discover", transactionId, clientMac };
-  const ipv4: Ipv4Payload = { type: "ipv4", srcIp: "0.0.0.0", dstIp: "255.255.255.255", ttl: 64, protocol: 17, payload: dhcp };
+  const ipv4: Ipv4Payload = { type: "ipv4", srcIp: "0.0.0.0", dstIp: "255.255.255.255", ttl: 64, protocol: 17, payload: udpDatagram(DHCP_CLIENT_PORT, DHCP_SERVER_PORT, dhcp) };
   return { id: nextFrameId(), srcMac: clientMac, dstMac: BROADCAST_MAC, etherType: 0x0800, vlanTag, payload: ipv4 };
 }
 
 export function createDhcpOffer(serverMac: string, serverIp: string, clientMac: string, assignedIp: string, transactionId: string, vlanTag: number | null = null, prefixLength?: number, gatewayIp: string = serverIp, dnsServerIp?: string): EthernetFrame {
   const dhcp: DhcpPayload = { type: "dhcp", messageType: "offer", transactionId, clientMac, assignedIp, prefixLength, gatewayIp, serverIp, ...(dnsServerIp ? { dnsServerIp } : {}) };
-  const ipv4: Ipv4Payload = { type: "ipv4", srcIp: serverIp, dstIp: "255.255.255.255", ttl: 64, protocol: 17, payload: dhcp };
+  const ipv4: Ipv4Payload = { type: "ipv4", srcIp: serverIp, dstIp: "255.255.255.255", ttl: 64, protocol: 17, payload: udpDatagram(DHCP_SERVER_PORT, DHCP_CLIENT_PORT, dhcp) };
   return { id: nextFrameId(), srcMac: serverMac, dstMac: BROADCAST_MAC, etherType: 0x0800, vlanTag, payload: ipv4 };
 }
 
 export function createDhcpRequest(clientMac: string, requestedIp: string, serverIp: string, transactionId: string, vlanTag: number | null = null): EthernetFrame {
   const dhcp: DhcpPayload = { type: "dhcp", messageType: "request", transactionId, clientMac, requestedIp, serverIp };
-  const ipv4: Ipv4Payload = { type: "ipv4", srcIp: "0.0.0.0", dstIp: "255.255.255.255", ttl: 64, protocol: 17, payload: dhcp };
+  const ipv4: Ipv4Payload = { type: "ipv4", srcIp: "0.0.0.0", dstIp: "255.255.255.255", ttl: 64, protocol: 17, payload: udpDatagram(DHCP_CLIENT_PORT, DHCP_SERVER_PORT, dhcp) };
   return { id: nextFrameId(), srcMac: clientMac, dstMac: BROADCAST_MAC, etherType: 0x0800, vlanTag, payload: ipv4 };
 }
 
 export function createDhcpAck(serverMac: string, serverIp: string, clientMac: string, assignedIp: string, transactionId: string, vlanTag: number | null = null, prefixLength?: number, gatewayIp: string = serverIp, dnsServerIp?: string): EthernetFrame {
   const dhcp: DhcpPayload = { type: "dhcp", messageType: "ack", transactionId, clientMac, assignedIp, prefixLength, gatewayIp, serverIp, ...(dnsServerIp ? { dnsServerIp } : {}) };
-  const ipv4: Ipv4Payload = { type: "ipv4", srcIp: serverIp, dstIp: "255.255.255.255", ttl: 64, protocol: 17, payload: dhcp };
+  const ipv4: Ipv4Payload = { type: "ipv4", srcIp: serverIp, dstIp: "255.255.255.255", ttl: 64, protocol: 17, payload: udpDatagram(DHCP_SERVER_PORT, DHCP_CLIENT_PORT, dhcp) };
   return { id: nextFrameId(), srcMac: serverMac, dstMac: BROADCAST_MAC, etherType: 0x0800, vlanTag, payload: ipv4 };
 }
 
@@ -299,12 +291,12 @@ export function createOspfFrame(srcMac: string, dstMac: string, srcIp: string, d
 /** The RIPv2 routers' group: every RIP router on the segment listens here. */
 export const RIP_GROUP_IP = "224.0.0.9";
 export const RIP_GROUP_MAC = "01:00:5E:00:00:09";
-export const RIP_PORT = 520;
+export { RIP_PORT, icmpOriginalOf } from "./transport/wire";
 
 // A RIP message rides UDP (port 520 both ways) with TTL 1: it is never routed —
 // a router only ever speaks RIP to the routers on its own segment.
 export function createRipFrame(srcMac: string, dstMac: string, srcIp: string, dstIp: string, rip: RipPayload, vlanTag: number | null = null): EthernetFrame {
-  const ipv4: Ipv4Payload = { type: "ipv4", srcIp, dstIp, ttl: 1, protocol: 17, payload: rip };
+  const ipv4: Ipv4Payload = { type: "ipv4", srcIp, dstIp, ttl: 1, protocol: 17, payload: udpDatagram(RIP_PORT, RIP_PORT, rip) };
   return { id: nextFrameId(), srcMac, dstMac, etherType: 0x0800, vlanTag, payload: ipv4 };
 }
 
@@ -469,7 +461,7 @@ export function packetColumns(frame: EthernetFrame): PacketColumns {
   const ipv4 = frame.payload; // narrowed to Ipv4Payload after the arp/dot11/bpdu branches return
   const src = ipv4.srcIp;
   const dst = ipv4.dstIp;
-  const p = ipv4.payload;
+  const p = applicationOf(ipv4);
   if (p.type === "icmp") {
     if (p.icmpType === 8) return { src, dst, protocol: "ICMP", info: `Echo (ping) request  seq=${p.sequence}, ttl=${ipv4.ttl}`, tone: "icmp" };
     if (p.icmpType === 0) return { src, dst, protocol: "ICMP", info: `Echo (ping) reply  seq=${p.sequence}, ttl=${ipv4.ttl}`, tone: "icmp-reply" };
@@ -514,29 +506,28 @@ export function frameLabel(frame: EthernetFrame): string {
   } else if (frame.payload.type === "bpdu") {
     label = frame.payload.flavour === "tcn" ? "STP TCN" : "BPDU";
   } else {
-    const ipv4 = frame.payload; // narrowed to Ipv4Payload after the arp branch returns
-    if (ipv4.payload.type === "dhcp") {
-      const dhcp = ipv4.payload as DhcpPayload;
+    const p = applicationOf(frame.payload);   // narrowed to Ipv4Payload after the arp branch returns
+    if (p.type === "dhcp") {
       const labels: Record<string, string> = { discover: "DHCP Disc", offer: "DHCP Offer", request: "DHCP Req", ack: "DHCP ACK" };
-      label = labels[dhcp.messageType] || "DHCP";
-    } else if (ipv4.payload.type === "tcp") {
-      if (ipv4.payload.http) {
-        label = ipv4.payload.http.kind === "request" ? "HTTP GET" : `HTTP ${ipv4.payload.http.status}`;
+      label = labels[p.messageType] || "DHCP";
+    } else if (p.type === "tcp") {
+      if (p.http) {
+        label = p.http.kind === "request" ? "HTTP GET" : `HTTP ${p.http.status}`;
       } else {
         const labels: Record<string, string> = { "syn": "TCP SYN", "syn-ack": "TCP SYN-ACK", "ack": "TCP ACK", "rst": "TCP RST" };
-        label = labels[ipv4.payload.flags] || "TCP";
+        label = labels[p.flags] || "TCP";
       }
-    } else if (ipv4.payload.type === "dns") {
-      label = ipv4.payload.op === "query" ? "DNS Query"
-        : ipv4.payload.address ? "DNS Answer" : "DNS NXDOMAIN";
-    } else if (ipv4.payload.type === "ospf") {
-      label = OSPF_SHORT_NAMES[ipv4.payload.packet];
-    } else if (ipv4.payload.type === "rip") {
-      label = ipv4.payload.command === "request" ? "RIP Request" : "RIP Response";
-    } else if (ipv4.payload.type === "icmp") {
-      label = ipv4.payload.icmpType === 8 ? "ICMP Echo"
-        : ipv4.payload.icmpType === 11 ? "ICMP TTL Exceeded"
-        : ipv4.payload.icmpType === 3 ? "ICMP Unreachable"
+    } else if (p.type === "dns") {
+      label = p.op === "query" ? "DNS Query"
+        : p.address ? "DNS Answer" : "DNS NXDOMAIN";
+    } else if (p.type === "ospf") {
+      label = OSPF_SHORT_NAMES[p.packet];
+    } else if (p.type === "rip") {
+      label = p.command === "request" ? "RIP Request" : "RIP Response";
+    } else if (p.type === "icmp") {
+      label = p.icmpType === 8 ? "ICMP Echo"
+        : p.icmpType === 11 ? "ICMP TTL Exceeded"
+        : p.icmpType === 3 ? "ICMP Unreachable"
         : "ICMP Reply";
     } else {
       label = "Frame";
@@ -568,20 +559,20 @@ export function frameColor(frame: EthernetFrame): string {
     return bad ? "#ef4444" : "#d946ef"; // fuchsia (wired 802.1X), red on reject/failure
   }
   if (frame.payload.type === "bpdu") return "#818cf8";   // indigo (spanning-tree BPDU)
-  const ipv4 = frame.payload; // narrowed to Ipv4Payload after the arp/dot11/bpdu branches return
-  if (ipv4.payload.type === "dhcp") return "#a78bfa";    // violet
-  if (ipv4.payload.type === "ospf") return "#f472b6";    // pink (OSPF)
-  if (ipv4.payload.type === "rip") return "#c08457";     // tan (RIP)
-  if (ipv4.payload.type === "dns") return ipv4.payload.op === "response" && !ipv4.payload.address ? "#ef4444" : "#22d3ee"; // cyan (NXDOMAIN red)
-  if (ipv4.payload.type === "tcp") {
-    if (ipv4.payload.http) {
-      const bad = ipv4.payload.http.kind === "response" && (ipv4.payload.http.status == null || ipv4.payload.http.status >= 400);
+  const p = applicationOf(frame.payload);   // narrowed to Ipv4Payload after the arp/dot11/bpdu branches return
+  if (p.type === "dhcp") return "#a78bfa";    // violet
+  if (p.type === "ospf") return "#f472b6";    // pink (OSPF)
+  if (p.type === "rip") return "#c08457";     // tan (RIP)
+  if (p.type === "dns") return p.op === "response" && !p.address ? "#ef4444" : "#22d3ee"; // cyan (NXDOMAIN red)
+  if (p.type === "tcp") {
+    if (p.http) {
+      const bad = p.http.kind === "response" && (p.http.status == null || p.http.status >= 400);
       return bad ? "#ef4444" : "#a3e635"; // lime (HTTP); red on a 4xx/5xx
     }
-    return ipv4.payload.flags === "rst" ? "#ef4444" : "#fb923c"; // orange (RST red)
+    return p.flags === "rst" ? "#ef4444" : "#fb923c"; // orange (RST red)
   }
-  if (ipv4.payload.type === "icmp" && ipv4.payload.icmpType === 8) return "#3b82f6"; // blue
-  if (ipv4.payload.type === "icmp" && (ipv4.payload.icmpType === 11 || ipv4.payload.icmpType === 3)) return "#ef4444"; // red (TTL exceeded / unreachable)
+  if (p.type === "icmp" && p.icmpType === 8) return "#3b82f6"; // blue
+  if (p.type === "icmp" && (p.icmpType === 11 || p.icmpType === 3)) return "#ef4444"; // red (TTL exceeded / unreachable)
   return "#22c55e";                                        // green
 }
 
@@ -609,7 +600,8 @@ function calloutFieldMap(frame: EthernetFrame): Record<string, string> {
   if (p.type === "arp") { f.senderIp = p.senderIp; f.senderMac = p.senderMac; f.targetIp = p.targetIp; }
   else if (p.type === "ipv4") {
     f.srcIp = p.srcIp; f.dstIp = p.dstIp; f.ttl = String(p.ttl);
-    const inner = p.payload;
+    const inner = applicationOf(p);
+    if (p.payload.type === "udp") { f.srcPort = String(p.payload.srcPort); f.dstPort = String(p.payload.dstPort); }
     if (inner?.type === "tcp") { f.srcPort = String(inner.srcPort); f.dstPort = String(inner.dstPort); f.flags = inner.flags; }
     else if (inner?.type === "dns") { f.dnsName = inner.name; }
   }
@@ -633,7 +625,7 @@ export function frameCalloutLines(frame: EthernetFrame, prevFrame?: EthernetFram
     // while is-at carries the new answer (the MAC).
     else lines.push([{ t: p.senderIp, changed: chg("senderIp"), echoed: true }, { t: " is-at " }, { t: shortMac(p.senderMac), changed: chg("senderMac") }]);
   } else if (p.type === "ipv4") {
-    const inner = p.payload;
+    const inner = applicationOf(p);
     // A reply returns to whoever asked: its destination echoes the request's
     // source. Marked on the clear response types so the conversation is legible.
     const isReply = (inner?.type === "icmp" && inner.icmpType === 0)
@@ -649,6 +641,8 @@ export function frameCalloutLines(frame: EthernetFrame, prevFrame?: EthernetFram
       const echoed = inner.op === "response";
       const line: CalloutToken[] = [{ t: "dns " }, { t: inner.name, echoed }];
       if (inner.address) line.push({ t: ` = ${inner.address}` });
+      // The datagram's ports, so a NAT router's rewrite shows on the way through.
+      line.push({ t: ` :${p.payload.dstPort}`, changed: chg("dstPort"), echoed }, { t: ` ←:${p.payload.srcPort}`, changed: chg("srcPort"), echoed });
       lines.push(line);
     } else if (inner?.type === "dhcp") {
       lines.push([{ t: `dhcp ${inner.messageType}` }]);

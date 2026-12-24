@@ -105,8 +105,8 @@ function buildIfaceNames(router: Device): Map<string, string> {
   for (const iface of routerInterfacesWithNames(router, true)) {
     const key = ifaceKey(iface.peerId, iface.config?.vlanTag);
     if (!names.has(key)) names.set(key, iface.name);
-    // A port carrying sub-interfaces lists only those; its untagged base is
-    // still an interface a frame can arrive on, named without the ".tag".
+    // A port carrying sub-interfaces lists its untagged base only when that has
+    // something set; a frame can arrive on it either way, named without the ".tag".
     const dot = iface.name.indexOf(".");
     if (dot > 0 && !names.has(iface.peerId)) names.set(iface.peerId, iface.name.slice(0, dot));
   }

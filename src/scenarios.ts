@@ -641,7 +641,9 @@ function evaluate(check: ScenarioCheck): boolean {
     const tag = check.vlan ?? null;
     const iface = routerInterfaceOn(router, peer, tag);
     if (iface === "not-cabled") return because(`No cable joins ${router.name} and ${peer.name}.`);
-    if (!iface) return because(`${router.name} has no VLAN ${tag} sub-interface on its cable to ${peer.name}.`);
+    if (!iface) return because(tag == null
+      ? `${router.name}'s port to ${peer.name} has no address of its own, only sub-interfaces; the goal needs ${check.ip} on the port itself (untagged).`
+      : `${router.name} has no VLAN ${tag} sub-interface on its cable to ${peer.name}.`);
     const which = `${router.name}'s ${tag == null ? "interface" : `VLAN ${tag} sub-interface`} to ${peer.name}`;
     const has = iface.config.ipv4Address;
     if (has !== check.ip) return because(`${which} has ${has ? `the address ${has}` : "no address"}; the goal needs ${check.ip}.`);

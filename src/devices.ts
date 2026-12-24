@@ -2232,7 +2232,16 @@ export function routerInterfacesWithNames(router: Device, cabledOnly = false): N
     const baseName = entry.type === "serial" ? `Serial${index}` : `Ethernet${index}`;
     const hasSubInterfaces = entry.configs.some((c) => c.vlanTag != null);
     if (hasSubInterfaces) {
-      // Show sub-interfaces (Ethernet1.10, Ethernet1.20, etc.)
+      // The port's own (untagged) interface first, when something is set on it:
+      // it goes on carrying untagged traffic beside its sub-interfaces. It used
+      // to be left out of this list — and so out of the route table, RIP, OSPF
+      // and the script export — the moment a sub-interface was added (review
+      // F1). With nothing set on it, it is only the port the sub-interfaces are
+      // on, and stays unlisted. Then the sub-interfaces (Ethernet1.10, …).
+      const parent = entry.configs.find((c) => c.vlanTag == null);
+      if (parent && (parent.ipv4Address || parent.natRole || parent.ospfCost)) {
+        occupied.push({ name: baseName, type: entry.type, peer: entry.peer, peerId: entry.peerId, config: parent, link: entry.link });
+      }
       for (const config of entry.configs) {
         if (config.vlanTag == null) continue;
         occupied.push({

@@ -907,7 +907,8 @@ function routerShowCommand(router: Device, lower: string): boolean {
 }
 
 // Resolve a name the listing does not carry: `EthernetN` as the BASE of an
-// interface whose sub-interfaces are what the view lists, or `EthernetN.V` as a
+// interface with nothing set on it, whose sub-interfaces are all the view
+// lists, or `EthernetN.V` as a
 // sub-interface that does not exist yet (created here — IOS/FRR create a
 // sub-interface by naming it). Returns the selection, or null.
 function routerBaseOrNewSubInterface(router: Device, name: string): { peerId: string; vlanTag: number | null } | null {
@@ -940,7 +941,7 @@ function routerInterfaceCommand(router: Device, command: string, lower: string):
     if (!iface) {
       // Not a listed name. Two cases IOS/FRR handle that the listing alone
       // cannot: `Ethernet1` is the BASE of an interface that already has
-      // sub-interfaces (the view lists only those), and `Ethernet1.20` is a
+      // sub-interfaces and nothing set on itself (the view lists only those), and `Ethernet1.20` is a
       // sub-interface that does not exist yet — naming it creates it.
       const sub = interfaceMatch[1].match(/^(.+?)\.(\d+)$/);
       const uncabledBase = sub ? routerInterfaceByName(router, sub[1]) : null;

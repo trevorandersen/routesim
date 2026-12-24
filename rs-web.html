@@ -19717,6 +19717,12 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       ]
     },
     checks: [
+      // The membership itself: one new VLAN separates the teams as well as two do,
+      // with the other team left on the default VLAN 1 (review F5).
+      { kind: "vlan", switch: "MSW-1", host: "PC-S1", vlan: 10, label: "PC-S1 is on VLAN 10" },
+      { kind: "vlan", switch: "MSW-1", host: "PC-S2", vlan: 10, label: "PC-S2 is on VLAN 10" },
+      { kind: "vlan", switch: "MSW-1", host: "PC-E1", vlan: 20, label: "PC-E1 is on VLAN 20" },
+      { kind: "vlan", switch: "MSW-1", host: "PC-E2", vlan: 20, label: "PC-E2 is on VLAN 20" },
       { kind: "ping", from: "PC-S1", to: "PC-S2", label: "Sales can reach Sales" },
       { kind: "ping", from: "PC-E1", to: "PC-E2", label: "Engineering can reach Engineering" },
       { kind: "ping-fail", from: "PC-S1", to: "PC-E1", blockedBy: "MSW-1", label: "Sales cannot reach Engineering" },

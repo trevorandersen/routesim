@@ -1,0 +1,16 @@
+# VLAN segmentation  ·  scenario id: vlan-segmentation
+# Counterexample: make VLAN 10 for Sales and leave Engineering where it was
+#
+# The teams are kept apart, and each still reaches itself: a port nobody assigns
+# is in the default VLAN 1, which is not VLAN 10 either. But VLAN 20 does not
+# exist, and any other unassigned port on the switch would land in with
+# Engineering.
+#
+# must fail: PC-E1 is on VLAN 20
+# must fail: PC-E2 is on VLAN 20
+
+scenario load vlan-segmentation
+vlan MSW-1 add 10
+port MSW-1 Ethernet1 vlan 10
+port MSW-1 Ethernet2 vlan 10
+scenario check

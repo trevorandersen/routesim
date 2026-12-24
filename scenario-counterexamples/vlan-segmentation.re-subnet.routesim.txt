@@ -4,6 +4,10 @@
 # Moving Engineering to another subnet stops the teams reaching each other —
 # at the hosts, where either PC's owner can undo it. No VLAN exists.
 #
+# must fail: PC-S1 is on VLAN 10
+# must fail: PC-S2 is on VLAN 10
+# must fail: PC-E1 is on VLAN 20
+# must fail: PC-E2 is on VLAN 20
 # must fail: Sales cannot reach Engineering
 # must fail: Engineering cannot reach Sales
 

@@ -157,7 +157,7 @@ The curriculum is a progression from L2 basics to routing, services, security, a
 | id | Name | Level | Tags | Goal |
 |----|------|-------|------|------|
 | `connect-lan` | Connect a LAN | Basic | `switching` | Link PC-A and PC-B to Switch-1 (both pre-addressed in `192.168.1.0/24`), then ping PC-B from PC-A. |
-| `vlan-segmentation` | VLAN segmentation | Intermediate | `switching`, `vlans` | Put Sales on VLAN 10 and Engineering on VLAN 20 so the teams are isolated (`ping-fail` checks prove isolation). |
+| `vlan-segmentation` | VLAN segmentation | Intermediate | `switching`, `vlans` | Put Sales on VLAN 10 and Engineering on VLAN 20 so the teams are isolated (`vlan` checks the four memberships, `ping-fail` checks prove isolation). |
 | `router-on-a-stick` | Router on a stick | Intermediate | `vlans`, `routing` | Add dot1q sub-interfaces (192.168.10.1 / 192.168.20.1) so the VLANs route to each other over the trunk. |
 | `static-routes` | Static routes | Basic | `routing` | Add a static route on each of two routers so the offices reach each other over the serial link. |
 | `dhcp-service` | DHCP service | Basic | `dhcp` | Cable PC-A → SW-1 → R1 and obtain a lease from R1's 192.168.50.0/24 pool. |
@@ -212,13 +212,14 @@ Three rules came out of that:
 - **A delivery goal's label says only what a delivery goal checks** (release review W1): "PC-1 can reach PC-2", never "… through the authenticated port" — that label showed green beside a port forced open. The mechanism has a goal of its own, with its own label, and `tests/mechanism-goals.test.ts` holds the built-in labels to this.
 - **The generic goals stay generic.** `ping`, `route` and `config` mean what they always did, so an imported exercise is graded as before; the stricter questions are opt-in (`nextHop`, `keying`) or goals of their own (`interface`, `vlan`, `nat`, `stp`), added where a lesson calls for them. The one change every exercise gets is V1: a goal that names a device is about that device.
 
-The built-in exercises were gone through for this: each row is an exercise a shortcut used to complete, the shortcut, and the goal that now refuses it. `vlan-segmentation` and `firewall-guard` already refused theirs (`blockedBy`) and gained only the counterexample.
+The built-in exercises were gone through for this: each row is an exercise a shortcut used to complete, the shortcut, and the goal that now refuses it. `firewall-guard` already refused its own (`blockedBy`) and gained only the counterexample.
 
 | Exercise | Used to be completed by | Goal added |
 |---|---|---|
 | `secure-access` | removing the MACsec keys, then forcing the port open or authenticating in plaintext; or typing a matching pre-shared key into both ends before the login (release review V8) | `dot1x` PC-1 on SW-1; `macsec` PC-1 ↔ SW-1 with `keying: "derived"` |
 | `macsec-link` | removing SW-1's key, or relaxing it to should-secure | `macsec` SW-1 ↔ SW-2 |
 | `spanning-tree` | shutting or unplugging one side of the triangle — before or after enabling spanning tree — or powering a switch off (release review V5) | `config` `spanningTree == true` on each bridge (the setting), and `stp` over the ring SW-1, SW-2, SW-3 (live bridges, intact triangle, a port blocked) |
+| `vlan-segmentation` | re-subnetting one team (already refused, by `blockedBy`); making VLAN 10 only and leaving Engineering on the default VLAN 1 (review F5) | `vlan` for each of the four PCs: 10, 10, 20, 20 |
 | `static-routes` | running RIP | `route … via static` on each router |
 | `rip-convergence`, `ospf-single-area` | static routes | `route … via rip` / `via ospf` on the two end routers |
 | `ospf-single-area` | leaving R2 out of OSPF, so the only path is the slow direct link (release review V7); giving a powered-off R2 the next-hop addresses (review F3) | `route … via ospf` with `nextHop` R2 on the two end routers: the low-cost path is the one chosen |

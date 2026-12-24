@@ -323,7 +323,7 @@ describe("isolation checks pass only for the taught reason (blockedBy)", () => {
     expect(run("ip PC-E1 192.168.2.21/24\nip PC-E2 192.168.2.22/24")).toEqual([]);
     const r = check("vlan-segmentation");
     expect(r.passed).toBe(false);
-    const notes = r.checks.filter(c => !c.passed).map(c => c.note);
+    const notes = r.checks.filter(c => !c.passed && c.label.includes("cannot reach")).map(c => c.note);
     expect(notes.length).toBe(2);
     for (const note of notes) { expect(note).toContain("not by MSW-1"); expect(note).toContain("VLANs"); }
   });

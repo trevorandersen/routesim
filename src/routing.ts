@@ -14,7 +14,7 @@
  */
 import type { Device, RouteEntry, RouterInterface, NamedRouterIface, RipRoute } from "./types";
 import { state } from "./state";
-import { routerInterfacesWithNames } from "./devices";
+import { getDevice, routerInterfacesWithNames } from "./devices";
 import { normaliseStaticRoutes } from "./normalise";
 import { routerIfacesShareSegment } from "./simulation";
 import { prefixOf, internetGatewayIp, parseIpv4, cidrOf, cidrText, cachedCidr, cidrHas } from "./utils";
@@ -102,7 +102,7 @@ export function buildRoutingTable(router: Device): RouteEntry[] {
     for (const or of router.config.ospf.learnedRoutes) {
       if (seen.has(or.network)) continue;
       seen.add(or.network);
-      table.push({ network: or.network, cidr: cachedCidr(or.network), nextHop: or.nextHop, interface: or.interface, type: "O", metric: or.metric, ospfKind: or.kind });
+      table.push({ network: or.network, cidr: cachedCidr(or.network), nextHop: or.nextHop, interface: or.interface, type: "O", metric: or.metric, ospfKind: or.kind, neighbourId: or.neighbourId });
     }
   }
 
@@ -111,7 +111,7 @@ export function buildRoutingTable(router: Device): RouteEntry[] {
     for (const rr of router.config.rip.learnedRoutes) {
       if (seen.has(rr.network)) continue;
       seen.add(rr.network);
-      table.push({ network: rr.network, cidr: cachedCidr(rr.network), nextHop: rr.nextHop, interface: rr.interface, type: "R", metric: rr.metric });
+      table.push({ network: rr.network, cidr: cachedCidr(rr.network), nextHop: rr.nextHop, interface: rr.interface, type: "R", metric: rr.metric, neighbourId: rr.neighbourId });
     }
   }
 
@@ -159,6 +159,36 @@ function longestMatch(table: RouteEntry[], addr: number, connectedOnly: boolean)
 export function routeTowards(router: Device, dstIp: string): RouteEntry | null {
   const dst = parseIpv4(dstIp);
   return dst === null ? null : longestMatch(buildRoutingTable(router), dst, false);
+}
+
+// Do these two interfaces hear each other? A cable straight between two routers
+// is its own segment; anything else is a bridged segment.
+export function onOneSegment(a: NamedRouterIface, b: NamedRouterIface): boolean {
+  if (a.peer?.type === "router" || b.peer?.type === "router") {
+    return Boolean(a.link) && a.link === b.link
+      && (a.config.vlanTag ?? null) === (b.config.vlanTag ?? null);
+  }
+  return routerIfacesShareSegment(a, b);
+}
+
+// WHICH device a route's next hop is — null for a connected route, or when no
+// running router (or internet cloud) is there. A learned route carries the
+// neighbour it was learned from. A static route names only an address, so its
+// neighbour is the running router holding that address on the segment the route
+// leaves by — not any device that has the address written on an interface
+// somewhere (review F3: a powered-off router was credited with a path OSPF had
+// taken through another one).
+export function routeNeighbour(router: Device, route: RouteEntry): Device | null {
+  if (route.neighbourId) return getDevice(route.neighbourId) ?? null;
+  const hop = route.nextHop ? parseIpv4(route.nextHop) : null;
+  if (hop === null || route.inactive) return null;
+  const mine = routerInterfacesWithNames(router, true);
+  const via = longestMatch(buildRoutingTable(router), hop, true);
+  const out = via && mine.find(i => i.peerId === via.peerId && (i.config.vlanTag ?? null) === (via.vlanTag ?? null));
+  if (!out) return null;
+  if (out.peer?.type === "internet") return internetDefaultGateway([out])?.gateway === route.nextHop && !out.peer.poweredOff ? out.peer : null;
+  return state.devices.find(d => d.type === "router" && d !== router && !d.hidden && !d.poweredOff
+    && routerInterfacesWithNames(d, true).some(i => i.config.ipv4Address === route.nextHop && isLiveInterface(i) && onOneSegment(out, i))) ?? null;
 }
 
 export function routingLookup(router: Device, dstIp: string, prebuilt?: RouteEntry[]): { egressIface: RouterInterface; nextHopIp: string } | null {
@@ -284,7 +314,7 @@ function buildRipAdvertisements(view: RipRouterView, learnedRoutes: RipRoute[]):
 
 function applyRipUpdates(
   neighbor: RipRouterView, neighborIface: NamedRouterIface,
-  advertisements: RipAdvertisement[], egressIfaceName: string, egressIfaceIp: string
+  advertisements: RipAdvertisement[], egressIfaceName: string, egressIfaceIp: string, senderId: string
 ): { changed: boolean; exchanged: number } {
   let changed = false;
   let exchanged = 0;
@@ -310,6 +340,7 @@ function applyRipUpdates(
         existing.metric = ad.metric;
         existing.nextHop = egressIfaceIp;
         existing.interface = neighborIface.name;
+        existing.neighbourId = senderId;
         changed = true;
         exchanged++;
       }
@@ -322,7 +353,8 @@ function applyRipUpdates(
         network: ad.network,
         nextHop: egressIfaceIp,
         interface: neighborIface.name,
-        metric: ad.metric
+        metric: ad.metric,
+        neighbourId: senderId
       };
       neighborRip.learnedRoutes.push(learned);
       neighbor.learnedByNetwork.set(ad.network, learned);
@@ -484,7 +516,7 @@ export function runRipConvergence(): { iterations: number; routesExchanged: numb
           if (!ripListensOn(neighborView, facing)) continue;
           const neighborIface = facing.iface;
 
-          const result = applyRipUpdates(neighborView, neighborIface, advertisements, iface.name, iface.config.ipv4Address!);
+          const result = applyRipUpdates(neighborView, neighborIface, advertisements, iface.name, iface.config.ipv4Address!, router.id);
           if (result.changed) changed = true;
           totalExchanged += result.exchanged;
         }

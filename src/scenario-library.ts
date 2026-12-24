@@ -207,7 +207,7 @@ const ospfSingleArea: Scenario = {
   level: "basic",
   tags: ["routing"],
   name: "OSPF: link-state routing",
-  objective: "Three routers in a triangle, no routes between the end LANs. Enable OSPF on R1, R2 and R3 (router ospf, then a network statement in area 0 for each connected network) so PC-A and PC-C can reach each other. The direct R1-R3 link is slow (2 Mbit/s), so with all three routers in area 0 OSPF sends the traffic the low-cost way, through R2: afterwards, show ip route on R1 shows it, and show ip ospf neighbor who it learned the map from.",
+  objective: "Three routers in a triangle, no routes between the end LANs. Enable OSPF on R1, R2 and R3 (router ospf, then a network statement for each connected network, all in one area — area 0 is the usual choice) so PC-A and PC-C can reach each other. The direct R1-R3 link is slow (2 Mbit/s), so with all three routers in the same area OSPF sends the traffic the low-cost way, through R2: afterwards, show ip route on R1 shows it, and show ip ospf neighbor who it learned the map from.",
   topology: {
     version: 1,
     devices: [

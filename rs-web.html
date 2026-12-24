@@ -9197,14 +9197,14 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       for (const or of router.config.ospf.learnedRoutes) {
         if (seen.has(or.network)) continue;
         seen.add(or.network);
-        table.push({ network: or.network, cidr: cachedCidr(or.network), nextHop: or.nextHop, interface: or.interface, type: "O", metric: or.metric, ospfKind: or.kind });
+        table.push({ network: or.network, cidr: cachedCidr(or.network), nextHop: or.nextHop, interface: or.interface, type: "O", metric: or.metric, ospfKind: or.kind, neighbourId: or.neighbourId });
       }
     }
     if (router.config?.rip?.enabled && Array.isArray(router.config.rip.learnedRoutes)) {
       for (const rr of router.config.rip.learnedRoutes) {
         if (seen.has(rr.network)) continue;
         seen.add(rr.network);
-        table.push({ network: rr.network, cidr: cachedCidr(rr.network), nextHop: rr.nextHop, interface: rr.interface, type: "R", metric: rr.metric });
+        table.push({ network: rr.network, cidr: cachedCidr(rr.network), nextHop: rr.nextHop, interface: rr.interface, type: "R", metric: rr.metric, neighbourId: rr.neighbourId });
       }
     }
     table.sort((a, b) => a.metric - b.metric);
@@ -9236,6 +9236,23 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   function routeTowards(router, dstIp) {
     const dst = parseIpv4(dstIp);
     return dst === null ? null : longestMatch(buildRoutingTable(router), dst, false);
+  }
+  function onOneSegment(a, b) {
+    if (a.peer?.type === "router" || b.peer?.type === "router") {
+      return Boolean(a.link) && a.link === b.link && (a.config.vlanTag ?? null) === (b.config.vlanTag ?? null);
+    }
+    return routerIfacesShareSegment(a, b);
+  }
+  function routeNeighbour(router, route) {
+    if (route.neighbourId) return getDevice(route.neighbourId) ?? null;
+    const hop = route.nextHop ? parseIpv4(route.nextHop) : null;
+    if (hop === null || route.inactive) return null;
+    const mine = routerInterfacesWithNames(router, true);
+    const via = longestMatch(buildRoutingTable(router), hop, true);
+    const out = via && mine.find((i) => i.peerId === via.peerId && (i.config.vlanTag ?? null) === (via.vlanTag ?? null));
+    if (!out) return null;
+    if (out.peer?.type === "internet") return internetDefaultGateway([out])?.gateway === route.nextHop && !out.peer.poweredOff ? out.peer : null;
+    return state.devices.find((d) => d.type === "router" && d !== router && !d.hidden && !d.poweredOff && routerInterfacesWithNames(d, true).some((i) => i.config.ipv4Address === route.nextHop && isLiveInterface(i) && onOneSegment(out, i))) ?? null;
   }
   function routingLookup(router, dstIp, prebuilt) {
     const table = prebuilt ?? buildRoutingTable(router);
@@ -9288,7 +9305,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     if (view.defaultAd) advertisements.push(view.defaultAd);
     return advertisements;
   }
-  function applyRipUpdates(neighbor, neighborIface, advertisements, egressIfaceName, egressIfaceIp) {
+  function applyRipUpdates(neighbor, neighborIface, advertisements, egressIfaceName, egressIfaceIp, senderId) {
     let changed = false;
     let exchanged = 0;
     const neighborRip = neighbor.device.config.rip;
@@ -9302,6 +9319,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
           existing.metric = ad.metric;
           existing.nextHop = egressIfaceIp;
           existing.interface = neighborIface.name;
+          existing.neighbourId = senderId;
           changed = true;
           exchanged++;
         }
@@ -9312,7 +9330,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
           network: ad.network,
           nextHop: egressIfaceIp,
           interface: neighborIface.name,
-          metric: ad.metric
+          metric: ad.metric,
+          neighbourId: senderId
         };
         neighborRip.learnedRoutes.push(learned);
         neighbor.learnedByNetwork.set(ad.network, learned);
@@ -9411,7 +9430,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
           for (const { view: neighborView, facing } of neighboursOn(router, mine)) {
             if (!ripListensOn(neighborView, facing)) continue;
             const neighborIface = facing.iface;
-            const result = applyRipUpdates(neighborView, neighborIface, advertisements, iface.name, iface.config.ipv4Address);
+            const result = applyRipUpdates(neighborView, neighborIface, advertisements, iface.name, iface.config.ipv4Address, router.id);
             if (result.changed) changed = true;
             totalExchanged += result.exchanged;
           }
@@ -9496,12 +9515,6 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       neighbours: []
     };
   }
-  function onOneSegment(a, b) {
-    if (a.peer?.type === "router" || b.peer?.type === "router") {
-      return Boolean(a.link) && a.link === b.link && (a.config.vlanTag ?? null) === (b.config.vlanTag ?? null);
-    }
-    return routerIfacesShareSegment(a, b);
-  }
   function ospfAdjacencyBlock(a, ai, b, bi) {
     if (ai.area === null) return `no network statement on ${a.device.name} covers ${ai.name} (${ai.ip})`;
     if (bi.area === null) return `no network statement on ${b.device.name} covers its ${bi.name} (${bi.ip})`;
@@ -9556,7 +9569,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         const d = dist[u] + nb.via.cost;
         if (d < dist[v]) {
           dist[v] = d;
-          hop[v] = u === src ? { nextHop: nb.facing.ip, iface: nb.via.name } : hop[u];
+          hop[v] = u === src ? { nextHop: nb.facing.ip, iface: nb.via.name, neighbourId: nb.router.device.id } : hop[u];
         }
       }
     }
@@ -9691,6 +9704,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
           interface: c.hop.iface,
           cost: c.cost,
           kind: c.kind,
+          neighbourId: c.hop.neighbourId,
           metric: c.kind === "external" ? OSPF_DEFAULT_ROUTE_METRIC : c.cost
         });
       }
@@ -19848,7 +19862,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     level: "basic",
     tags: ["routing"],
     name: "OSPF: link-state routing",
-    objective: "Three routers in a triangle, no routes between the end LANs. Enable OSPF on R1, R2 and R3 (router ospf, then a network statement in area 0 for each connected network) so PC-A and PC-C can reach each other. The direct R1-R3 link is slow (2 Mbit/s), so with all three routers in area 0 OSPF sends the traffic the low-cost way, through R2: afterwards, show ip route on R1 shows it, and show ip ospf neighbor who it learned the map from.",
+    objective: "Three routers in a triangle, no routes between the end LANs. Enable OSPF on R1, R2 and R3 (router ospf, then a network statement for each connected network, all in one area \u2014 area 0 is the usual choice) so PC-A and PC-C can reach each other. The direct R1-R3 link is slow (2 Mbit/s), so with all three routers in the same area OSPF sends the traffic the low-cost way, through R2: afterwards, show ip route on R1 shows it, and show ip ospf neighbor who it learned the map from.",
     topology: {
       version: 1,
       devices: [
@@ -21102,11 +21116,10 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       const found = `${route.network}${route.nextHop ? ` via ${route.nextHop}` : ""}`;
       if (route.type !== want) return because(`${router.name} reaches ${whom} by ${ROUTE_WORDS[route.type]} (${found}); the goal needs ${ROUTE_WORDS[want]}.`);
       if (check.nextHop === void 0) return true;
-      const holds = (d, address) => d.config?.ipv4Address === address || (d.config?.interfaces ?? []).some((i) => i.ipv4Address === address);
-      if (route.nextHop && (through2 ? holds(through2, route.nextHop) : route.nextHop === check.nextHop)) return true;
+      const neighbour = routeNeighbour(router, route);
+      if (through2 ? neighbour?.id === through2.id : route.nextHop === check.nextHop) return true;
       const wanted = through2?.name ?? check.nextHop;
-      const actual = route.nextHop ? state.devices.find((d) => holds(d, route.nextHop)) : void 0;
-      return because(route.nextHop ? `${router.name} reaches ${whom} by ${ROUTE_WORDS[route.type]} through ${actual?.name ?? route.nextHop} (${found}); the goal needs the route to go through ${wanted}.` : `${router.name} reaches ${whom} by ${ROUTE_WORDS[route.type]} (${found}), which goes through no neighbour; the goal needs the route to go through ${wanted}.`);
+      return because(route.nextHop ? `${router.name} reaches ${whom} by ${ROUTE_WORDS[route.type]} through ${neighbour?.name ?? route.nextHop} (${found}); the goal needs the route to go through ${wanted}.` : `${router.name} reaches ${whom} by ${ROUTE_WORDS[route.type]} (${found}), which goes through no neighbour; the goal needs the route to go through ${wanted}.`);
     }
     if (check.kind === "nat") {
       const from = resolve(check.from);

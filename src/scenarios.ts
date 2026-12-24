@@ -8,7 +8,7 @@ import type { Device, DeviceConfig, Link, FrameHistoryEntry, NetworkLevel, Route
 import { state, sync } from "./state";
 import { getDevice, isPhysicalLink, dot1xSession, macsecSession, switchAccessVlan, routerInterfaceOn, type MacsecKeying } from "./devices";
 import { stpRingFault } from "./stp";
-import { routeTowards, runRipConvergence, isLiveInterface } from "./routing";
+import { routeTowards, routeNeighbour, runRipConvergence, isLiveInterface } from "./routing";
 import { runOspfConvergence } from "./ospf";
 import { parseIpv4 } from "./utils";
 import { applyConfig } from "./config";
@@ -586,13 +586,13 @@ function evaluate(check: ScenarioCheck): boolean {
     const found = `${route.network}${route.nextHop ? ` via ${route.nextHop}` : ""}`;
     if (route.type !== want) return because(`${router.name} reaches ${whom} by ${ROUTE_WORDS[route.type]} (${found}); the goal needs ${ROUTE_WORDS[want]}.`);
     if (check.nextHop === undefined) return true;
-    // Which way: the next hop must be an address of the neighbour named.
-    const holds = (d: Device, address: string) => d.config?.ipv4Address === address || (d.config?.interfaces ?? []).some((i: { ipv4Address?: string }) => i.ipv4Address === address);
-    if (route.nextHop && (through ? holds(through, route.nextHop) : route.nextHop === check.nextHop)) return true;
+    // Which way. A goal that names a device asks which device the next hop IS
+    // (routeNeighbour); one that gives an address compares addresses.
+    const neighbour = routeNeighbour(router, route);
+    if (through ? neighbour?.id === through.id : route.nextHop === check.nextHop) return true;
     const wanted = through?.name ?? check.nextHop;
-    const actual = route.nextHop ? state.devices.find(d => holds(d, route.nextHop)) : undefined;
     return because(route.nextHop
-      ? `${router.name} reaches ${whom} by ${ROUTE_WORDS[route.type]} through ${actual?.name ?? route.nextHop} (${found}); the goal needs the route to go through ${wanted}.`
+      ? `${router.name} reaches ${whom} by ${ROUTE_WORDS[route.type]} through ${neighbour?.name ?? route.nextHop} (${found}); the goal needs the route to go through ${wanted}.`
       : `${router.name} reaches ${whom} by ${ROUTE_WORDS[route.type]} (${found}), which goes through no neighbour; the goal needs the route to go through ${wanted}.`);
   }
   if (check.kind === "nat") {

@@ -40,8 +40,7 @@
 import type { Device, NamedRouterIface, OspfRoute, OspfRouteKind, OspfLsa, OspfLsaHeader } from "./types";
 import { state } from "./state";
 import { routerInterfacesWithNames } from "./devices";
-import { routerIfacesShareSegment } from "./simulation";
-import { internetDefaultGateway, isLiveInterface } from "./routing";
+import { internetDefaultGateway, isLiveInterface, onOneSegment } from "./routing";
 import { prefixOf, parseIpv4, intToIpv4, cidrOf, cidrText, cachedCidr, cidrHas } from "./utils";
 
 /** Cost = reference bandwidth / link bandwidth (FRR's default reference). */
@@ -160,16 +159,6 @@ function buildOspfRouter(device: Device, index: number): OspfRouter {
   };
 }
 
-// Do these two interfaces hear each other's hellos? A cable straight between
-// two routers is its own segment; anything else is a bridged segment.
-function onOneSegment(a: NamedRouterIface, b: NamedRouterIface): boolean {
-  if (a.peer?.type === "router" || b.peer?.type === "router") {
-    return Boolean(a.link) && a.link === b.link
-      && (a.config.vlanTag ?? null) === (b.config.vlanTag ?? null);
-  }
-  return routerIfacesShareSegment(a, b);
-}
-
 // Why two interfaces on one segment are not neighbours — null when they are.
 export function ospfAdjacencyBlock(a: OspfRouter, ai: OspfIface, b: OspfRouter, bi: OspfIface): string | null {
   if (ai.area === null) return `no network statement on ${a.device.name} covers ${ai.name} (${ai.ip})`;
@@ -213,7 +202,7 @@ export function buildOspfTopology(): OspfTopology {
 
 // ─── Shortest paths ──────────────────────────────────────────────────────────
 
-interface Hop { nextHop: string; iface: string }
+interface Hop { nextHop: string; iface: string; neighbourId: string }
 interface Candidate { cost: number; hop: Hop; kind: OspfRouteKind }
 
 // Dijkstra from `src` over one area's adjacencies. Dense arrays indexed by
@@ -238,7 +227,7 @@ function shortestPaths(routers: OspfRouter[], area: number, src: number): { dist
       const d = dist[u] + nb.via.cost;
       if (d < dist[v]) {
         dist[v] = d;
-        hop[v] = u === src ? { nextHop: nb.facing.ip, iface: nb.via.name } : hop[u];
+        hop[v] = u === src ? { nextHop: nb.facing.ip, iface: nb.via.name, neighbourId: nb.router.device.id } : hop[u];
       }
     }
   }
@@ -410,7 +399,7 @@ function converge(summaries: OspfSummary[] | null): { routers: OspfRouter[]; adj
       if (router.connectedNets.has(network)) continue;
       if (network === DEFAULT_NET && router.isEdge) continue;
       learned.push({
-        network, nextHop: c.hop.nextHop, interface: c.hop.iface, cost: c.cost, kind: c.kind,
+        network, nextHop: c.hop.nextHop, interface: c.hop.iface, cost: c.cost, kind: c.kind, neighbourId: c.hop.neighbourId,
         metric: c.kind === "external" ? OSPF_DEFAULT_ROUTE_METRIC : c.cost,
       });
     }

@@ -1,6 +1,6 @@
 # OSPF: link-state routing  ·  scenario id: ospf-single-area
 #
-# Three routers in a triangle, no routes between the end LANs. Enable OSPF on R1, R2 and R3 (router ospf, then a network statement in area 0 for each connected network) so PC-A and PC-C can reach each other.
+# Three routers in a triangle, no routes between the end LANs. Enable OSPF on R1, R2 and R3 (router ospf, then a network statement for each connected network, all in one area — area 0 is the usual choice) so PC-A and PC-C can reach each other.
 #
 # Loads the scenario, applies the solution, and checks the goal. Paste into
 # the command console (the >_ toolbar button) or run with routesim.run(...).

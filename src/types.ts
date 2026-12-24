@@ -209,6 +209,7 @@ export interface RouteEntry {
   type: "C" | "S" | "R" | "O"; // Connected, Static, RIP, OSPF
   ospfKind?: OspfRouteKind;    // an OSPF route's kind: intra-area, inter-area (IA) or external (E2)
   metric: number;        // 0=connected, 1=static, 2+=RIP
+  neighbourId?: string;  // a learned route: the router it was learned from — who the next hop IS, as the protocol knows it (an address may be held by any device)
   inactive?: boolean;    // a static whose next hop is unreachable: listed, but never used to forward (R18)
 }
 
@@ -222,6 +223,7 @@ export interface RipRoute {
   nextHop: string;
   interface?: string;
   metric: number;
+  neighbourId?: string;  // the router whose update this is (RouteEntry.neighbourId)
 }
 
 export interface RipConfig {
@@ -248,6 +250,7 @@ export interface OspfRoute {
   cost: number;          // the path cost SPF chose by
   metric: number;        // what the routing table shows: the cost, or an external route's fixed metric
   kind: OspfRouteKind;
+  neighbourId?: string;  // the first router on the path SPF chose (RouteEntry.neighbourId)
 }
 
 export interface OspfConfig {

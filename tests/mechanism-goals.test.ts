@@ -430,6 +430,45 @@ describe("a `route` goal with `nextHop`: which neighbour the chosen route goes t
     expect(grade(THROUGH_R2).why).toEqual(["R1 reaches PC-C (192.168.3.10) by a route learnt by OSPF through R3 (192.168.3.0/24 via 10.0.13.3); the goal needs the route to go through R2."]);
   });
 
+  // Review F3: the next hop was matched against every address written on R2.
+  it("a powered-off R2 holding the next-hop address is not the way the traffic goes", () => {
+    const wanted = unmet(...R1, ...R3, "interface R2 R1 ip 10.0.13.3/24", "interface R2 R3 ip 10.0.13.1/24", "power R2 off");
+    expect(wanted).toEqual(FAST);
+    expect(grade(THROUGH_R2).why).toEqual(["R1 reaches PC-C (192.168.3.10) by a route learnt by OSPF through R3 (192.168.3.0/24 via 10.0.13.3); the goal needs the route to go through R2."]);
+    expect(grade({ ...THROUGH_R2, nextHop: "R3" }).passed).toBe(true);
+    expect(grade({ ...THROUGH_R2, nextHop: "10.0.13.3" }).passed).toBe(true);      // a goal about the address is about the address
+  });
+
+  it("nor is a running R2 that has the address on another cable", () => {
+    expect(unmet(...R1, ...R3, "interface R2 R1 ip 10.0.13.3/24", "interface R2 R3 ip 10.0.13.1/24")).toEqual(FAST);
+  });
+
+  it("a static route's neighbour is the running router at that address on the segment it leaves by", () => {
+    const via = (nextHop: string) => grade({ kind: "route", router: "R1", to: "PC-C", via: "static", nextHop });
+    exec("scenario load ospf-single-area");
+    script("route R1 192.168.3.0/24 10.0.13.3");
+    expect([via("R3").passed, via("R2").passed, via("10.0.13.3").passed]).toEqual([true, false, true]);
+    script("interface R2 R1 ip 10.0.13.3/24", "power R3 off");
+    expect(via("R2").why).toEqual(["R1 reaches PC-C (192.168.3.10) by a static route through 10.0.13.3 (192.168.3.0/24 via 10.0.13.3); the goal needs the route to go through R2."]);
+    expect(via("R3").passed).toBe(false);
+  });
+
+  it("a RIP route's neighbour is the router it was learnt from, and an internet default goes through the cloud", () => {
+    script("clear", "add router R1", "add router R2", "add switch S", "link R1 S", "link R2 S", "add computer B", "link R2 B", "ip B 10.2.0.2/24",
+      "interface R1 S ip 10.0.0.1/24", "interface R2 S ip 10.0.0.2/24", "interface R2 B ip 10.2.0.1/24");
+    for (const r of ["R1", "R2"]) script(`cli ${r} enable`, `cli ${r} configure terminal`, `cli ${r} router rip`, `cli ${r} network 10.0.0.0/8`, `cli ${r} end`);
+    const by = (via: string, nextHop: string, to = "B") => grade({ kind: "route", router: "R1", to, via, nextHop }).passed;
+    expect([by("rip", "R2"), by("rip", "10.0.0.2"), by("rip", "S")]).toEqual([true, true, false]);
+    script("add internet ISP", "link R1 ISP", "interface R1 ISP ip 203.0.113.2/24");
+    expect([by("static", "ISP", "8.8.8.8"), by("static", "R2", "8.8.8.8")]).toEqual([true, false]);
+  });
+
+  it("any one area will do: the exercise is about a single area, not its number", () => {
+    const inArea1 = (lines: string[]) => lines.map(l => l.replace("area 0", "area 1"));
+    expect(unmet(...inArea1([...R1, ...R2, ...R3]))).toEqual([]);
+    expect(unmet(...R1, ...inArea1(R2), ...R3)).toEqual(FAST);
+  });
+
   it("the kind is still asked first, and a connected route goes through nobody", () => {
     exec("scenario load ospf-single-area");
     expect(grade(THROUGH_R2).why).toEqual(["R1 has no route to PC-C (192.168.3.10); the goal needs a route learnt by OSPF."]);

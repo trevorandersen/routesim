@@ -1,0 +1,28 @@
+# OSPF: link-state routing  ·  scenario id: ospf-single-area
+# Counterexample: give R2 the next-hop addresses, and switch it off
+#
+# R2 runs no OSPF and has no power; the end routers use the slow direct link,
+# and the next hops they show (10.0.13.3 and 10.0.13.1) are each other. R2 only
+# has those addresses written on its interfaces, so the traffic does not go
+# through it.
+#
+# must fail: R1 sends traffic for PC-C's LAN through R2, the low-cost path
+# must fail: R3 sends traffic for PC-A's LAN through R2, the low-cost path
+
+scenario load ospf-single-area
+cli R1 enable
+cli R1 configure terminal
+cli R1 router ospf
+cli R1 network 192.168.1.0/24 area 0
+cli R1 network 10.0.12.0/24 area 0
+cli R1 network 10.0.13.0/24 area 0
+cli R3 enable
+cli R3 configure terminal
+cli R3 router ospf
+cli R3 network 10.0.23.0/24 area 0
+cli R3 network 10.0.13.0/24 area 0
+cli R3 network 192.168.3.0/24 area 0
+interface R2 R1 ip 10.0.13.3/24
+interface R2 R3 ip 10.0.13.1/24
+power R2 off
+scenario check

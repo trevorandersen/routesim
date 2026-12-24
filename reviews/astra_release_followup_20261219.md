@@ -146,4 +146,4 @@ Every finding was reproduced on `58ce16d` before it was fixed.
 | F3 | A `route` goal's `nextHop` credited a powered-off router that merely holds the next-hop address | Fixed | `83b1af9` |
 | F4 | A translated DNS lookup earned `nat` credit for a connection that was not translated | Fixed | `7a1674c` |
 | F5 | `vlan-segmentation` completed with Engineering left on VLAN 1 | Fixed | `5e06d3c` |
-| F6 | A ring counted one switch twice; a `vlan` goal accepted a switch as its own host; two router-on-a-stick labels name VLANs a ping does not check | Open | |
+| F6 | A ring counted one switch twice; a `vlan` goal accepted a switch as its own host; two router-on-a-stick labels name VLANs a ping does not check | Fixed | `d620173` |

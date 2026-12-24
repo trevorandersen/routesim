@@ -608,12 +608,17 @@ function evaluate(check: ScenarioCheck): boolean {
     if (typeof setup === "string") return refusedFlow(from, to.text, mode, port, setup);
     const r = run(setup, from.id, to.text, mode, port, CHECK_PURPOSE);
     if (flowOutcome(to, r) !== "through") return false;
-    // Both halves, by this router, for this source, in this run.
-    const own = from.config?.ipv4Address;
-    const did = (kind: "translated" | "restored") => (r.nat ?? []).some(e => e.routerId === router.id && e.kind === kind && e.insideIp === own);
+    // Both halves, by this router, of THIS connection: its protocol, its source
+    // and the address that answered it. A run may hold another flow — the DNS
+    // lookup that found the address — and that one being translated says nothing
+    // about this one (review F4). The restore must be of the same translation.
+    const mine = (r.nat ?? []).filter(e => e.routerId === router.id && e.insideIp === from.config?.ipv4Address);
+    const out = mine.filter(e => e.kind === "translated" && e.protocol === (port == null ? "icmp" : "tcp") && e.destIp === r.responderIp);
     const there = to.device?.name ?? to.text;
-    if (!did("translated")) return because(`${from.name} reached ${there}, but not through ${router.name}'s NAT: ${router.name} translated nothing in this connection. The goal needs ${router.name} to rewrite ${from.name}'s source address to its own outside address.`);
-    return did("restored") || because(`${router.name} translated ${from.name}'s packets on the way out, but the replies did not come back through it to be restored.`);
+    const lookup = mine.some(e => e.protocol === "udp") ? ` (it translated only the DNS lookup for ${there})` : "";
+    if (!out.length) return because(`${from.name} reached ${there}, but not through ${router.name}'s NAT: ${router.name} translated nothing in this connection${lookup}. The goal needs ${router.name} to rewrite ${from.name}'s source address to its own outside address.`);
+    const restored = mine.some(e => e.kind === "restored" && out.some(o => o.protocol === e.protocol && o.outsideIp === e.outsideIp && o.outsidePort === e.outsidePort && o.destIp === e.destIp));
+    return restored || because(`${router.name} translated ${from.name}'s packets on the way out, but the replies did not come back through it to be restored.`);
   }
   if (check.kind === "stp") {
     const ring: Device[] = [];

@@ -11179,7 +11179,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     return p;
   }
   function touchNat(device, entry, kind) {
-    state.simulation.natEvents.push({ routerId: device.id, kind, protocol: entry.protocol, insideIp: entry.insideIp, outsideIp: entry.outsideIp, destIp: entry.destIp });
+    state.simulation.natEvents.push({ routerId: device.id, kind, protocol: entry.protocol, insideIp: entry.insideIp, insidePort: entry.insidePort, outsideIp: entry.outsideIp, outsidePort: entry.outsidePort, destIp: entry.destIp });
     entry.lastStep = state.simulation.stepIndex;
     if (state.configuringId === device.id) sync().syncPanel();
   }
@@ -21135,11 +21135,13 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       if (typeof setup === "string") return refusedFlow(from, to.text, mode, port, setup);
       const r = run(setup, from.id, to.text, mode, port, CHECK_PURPOSE);
       if (flowOutcome(to, r) !== "through") return false;
-      const own = from.config?.ipv4Address;
-      const did = (kind) => (r.nat ?? []).some((e) => e.routerId === router.id && e.kind === kind && e.insideIp === own);
+      const mine = (r.nat ?? []).filter((e) => e.routerId === router.id && e.insideIp === from.config?.ipv4Address);
+      const out = mine.filter((e) => e.kind === "translated" && e.protocol === (port == null ? "icmp" : "tcp") && e.destIp === r.responderIp);
       const there = to.device?.name ?? to.text;
-      if (!did("translated")) return because(`${from.name} reached ${there}, but not through ${router.name}'s NAT: ${router.name} translated nothing in this connection. The goal needs ${router.name} to rewrite ${from.name}'s source address to its own outside address.`);
-      return did("restored") || because(`${router.name} translated ${from.name}'s packets on the way out, but the replies did not come back through it to be restored.`);
+      const lookup = mine.some((e) => e.protocol === "udp") ? ` (it translated only the DNS lookup for ${there})` : "";
+      if (!out.length) return because(`${from.name} reached ${there}, but not through ${router.name}'s NAT: ${router.name} translated nothing in this connection${lookup}. The goal needs ${router.name} to rewrite ${from.name}'s source address to its own outside address.`);
+      const restored = mine.some((e) => e.kind === "restored" && out.some((o) => o.protocol === e.protocol && o.outsideIp === e.outsideIp && o.outsidePort === e.outsidePort && o.destIp === e.destIp));
+      return restored || because(`${router.name} translated ${from.name}'s packets on the way out, but the replies did not come back through it to be restored.`);
     }
     if (check.kind === "stp") {
       const ring = [];

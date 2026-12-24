@@ -413,7 +413,9 @@ export interface NatEvent {
   kind: "translated" | "restored";
   protocol: NatEntry["protocol"];
   insideIp: string;
+  insidePort: number;    // with outsidePort: which translation this is — a TCP port, or the ICMP / DNS flow id
   outsideIp: string;
+  outsidePort: number;
   destIp: string;
 }
 

@@ -45,7 +45,8 @@ describe("the engine reports the translations a run made", () => {
     expect(ping()).toMatchObject({ success: true, nat: [{ ...out, protocol: "icmp" }, { ...back, protocol: "icmp" }] });
     const tcp = connect();
     expect(tcp.success).toBe(true);
-    expect(tcp.nat![0]).toEqual({ ...out, protocol: "tcp" });
+    const entry = dev("R1").config.natTranslations!.find(t => t.protocol === "tcp")!;
+    expect(tcp.nat![0]).toEqual({ ...out, protocol: "tcp", insidePort: entry.insidePort, outsidePort: entry.outsidePort } as never);
     expect(tcp.nat!.some(e => e.kind === "restored" && e.protocol === "tcp")).toBe(true);
   });
 
@@ -123,5 +124,40 @@ describe("nat-gateway needs R1's translation (V3)", () => {
   it("the partial solution plus the shortcut: R1 configured and cabled, PC-A beside the server", () => {
     script(...NAT, ...BESIDE);
     expect(unmet()).toEqual([LABEL]);
+  });
+});
+
+// Review F4: the evidence was matched by router, source and direction alone, so
+// the DNS lookup before the graded connection could supply it.
+describe("a `nat` goal is about the graded connection, not the lookup before it", () => {
+  // A and B on R's inside network, D outside. A's resolver is given per case.
+  const lan = (...rest: string[]) => {
+    resetState();
+    script("add switch S", "add computer A", "add server B", "add router R", "add server D", "link A S", "link B S", "link R S", "link R D",
+      "ip A 10.0.0.1/24", "ip B 10.0.0.2/24", "gateway A 10.0.0.254", "gateway B 10.0.0.254", "interface R S ip 10.0.0.254/24", "interface R D ip 203.0.113.2/24", "ip D 203.0.113.53/24",
+      "cli R enable", "cli R configure terminal", "cli R interface Ethernet1", "cli R ip nat inside", "cli R exit", "cli R interface Ethernet2", "cli R ip nat outside", "cli R end", ...rest);
+    state.options.instantDns = false;
+  };
+  const both = (to: string) => [80, undefined].map(port => grade({ kind: "nat", from: "A", to, port, router: "R" }));
+
+  it("a translated lookup, then a direct connection: not translated", () => {
+    lan("nameserver A 203.0.113.53", "cli D echo address=/local.test/10.0.0.2 >> /etc/dnsmasq.conf");
+    for (const g of both("local.test")) {
+      expect(g.passed).toBe(false);
+      expect(g.why).toEqual(["A reached local.test, but not through R's NAT: R translated nothing in this connection (it translated only the DNS lookup for local.test). The goal needs R to rewrite A's source address to its own outside address."]);
+    }
+    for (const to of ["B", "10.0.0.2"]) expect(both(to).map(g => g.passed)).toEqual([false, false]);
+  });
+
+  it("a direct lookup, then a translated connection: translated", () => {
+    lan("nameserver A 10.0.0.2", "cli B echo address=/outside.test/203.0.113.53 >> /etc/dnsmasq.conf");
+    expect(both("outside.test").map(g => g.passed)).toEqual([true, true]);
+  });
+
+  it("both translated: the connection's own translation counts", () => {
+    lan("nameserver A 203.0.113.53", "cli D echo address=/outside.test/203.0.113.53 >> /etc/dnsmasq.conf");
+    expect(both("outside.test").map(g => g.passed)).toEqual([true, true]);
+    state.options.instantDns = true;
+    expect(both("203.0.113.53").map(g => g.passed)).toEqual([true, true]);
   });
 });

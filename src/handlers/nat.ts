@@ -30,7 +30,7 @@ function allocNatId(translations: NatEntry[]): number {
 // And record the fact for the run (sim.natEvents): the table keeps entries from
 // earlier runs, so it cannot say what THIS run's traffic went through.
 function touchNat(device: Device, entry: NatEntry, kind: NatEvent["kind"]): void {
-  state.simulation.natEvents.push({ routerId: device.id, kind, protocol: entry.protocol, insideIp: entry.insideIp, outsideIp: entry.outsideIp, destIp: entry.destIp });
+  state.simulation.natEvents.push({ routerId: device.id, kind, protocol: entry.protocol, insideIp: entry.insideIp, insidePort: entry.insidePort, outsideIp: entry.outsideIp, outsidePort: entry.outsidePort, destIp: entry.destIp });
   entry.lastStep = state.simulation.stepIndex;
   if (state.configuringId === device.id) sync().syncPanel();
 }

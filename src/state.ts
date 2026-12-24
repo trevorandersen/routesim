@@ -109,6 +109,7 @@ export function freshSimulationState(): AppState["simulation"] {
     pingResponderIp: null,
     answeredBy: null,
     responderId: null,
+    refusedBy: null,
     pingTimeExceeded: false,
     pingUnreachableFrom: null,
     tcpSuccess: false,

@@ -975,12 +975,14 @@ export interface SimulationState {
   pingResponderIp: string | null;   // who answered (echo reply, or a router's TTL-exceeded)
   // WHICH device answered the flow, as distinct from the address it answered
   // from: `answeredBy` is the device that last sent an answer to the flow's
-  // request (an Echo Reply, a SYN-ACK, an HTTP response); `responderId` is that
-  // device once the origin has accepted the answer — null until the flow
-  // succeeds. The origin itself, for an address of its own. A goal that names a
+  // request (an Echo Reply, a SYN-ACK, a RST from its own closed port, an HTTP
+  // response); `responderId` is that device once the origin has accepted the
+  // answer — null until the flow succeeds — and `refusedBy` that device once the
+  // origin has been refused (null when a firewall's REJECT did the refusing). The origin itself, for an address of its own. A goal that names a
   // device compares this (scenarios.ts): an address can be held by anyone.
   answeredBy: string | null;
   responderId: string | null;
+  refusedBy: string | null;
   pingTimeExceeded: boolean;         // the last answer was an ICMP Time-Exceeded
   pingUnreachableFrom: string | null; // who answered with an ICMP Destination Unreachable (a REJECT), if anyone
   tcpSuccess: boolean;               // three-way handshake completed (mode "tcp"/"http")

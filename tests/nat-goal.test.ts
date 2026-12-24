@@ -92,7 +92,7 @@ describe("a `nat` goal", () => {
 
   it("it is about the named destination too: PC-A answering for the server's address is not it", () => {
     script(...NAT, "power ISP-SRV off", "ip PC-A 203.0.113.10/24");
-    expect(grade(GOAL).why).toEqual(["PC-A answered itself: it holds ISP-SRV's address (203.0.113.10), so nothing was sent to ISP-SRV. The goal is about ISP-SRV."]);
+    expect(grade(GOAL).why).toEqual(["PC-A holds ISP-SRV's address (203.0.113.10) itself, so nothing is sent to ISP-SRV. The goal is about ISP-SRV."]);
   });
 
   it("grading leaves no translation behind", () => {

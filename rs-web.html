@@ -4387,6 +4387,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       pingResponderIp: null,
       answeredBy: null,
       responderId: null,
+      refusedBy: null,
       pingTimeExceeded: false,
       pingUnreachableFrom: null,
       tcpSuccess: false,
@@ -10689,6 +10690,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
             );
           } else {
             logStep(device, "sim-drop", `TCP SYN on closed port ${tcp.dstPort} \u2014 sending RST`);
+            sim.answeredBy = device.id;
             emitHostReply(
               device,
               config,
@@ -10715,6 +10717,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         } else if (tcp.flags === "rst") {
           if (device.id === sim.originDeviceId) {
             sim.tcpRefused = true;
+            sim.refusedBy = sim.answeredBy;
             logStep(device, "sim-drop", `TCP RST from ${ipv4.srcIp}:${tcp.srcPort} \u2014 connection refused`);
           }
         } else if (tcp.flags === "ack" && tcp.http?.kind === "request") {
@@ -10833,6 +10836,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const to = port ?? 80;
     if (Array.isArray(config.openPorts) && !config.openPorts.includes(to)) {
       sim.tcpRefused = true;
+      sim.refusedBy = device.id;
       logStep(device, "sim-drop", `${own}, and port ${to} on it is closed \u2014 connection refused by ${device.name} itself, nothing is sent on the wire`);
       return [];
     }
@@ -12005,6 +12009,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         out.push({ frame: createIcmpEchoReply(cloudMac, frame.srcMac, ipv4.dstIp, ipv4.srcIp, 64, null, inner.sequence), toDeviceId: fromDeviceId });
       } else if (inner.type === "tcp" && inner.flags === "syn" || inner.type === "dns" && inner.op === "query") {
         logStep(device, "sim-drop", inner.type === "tcp" ? `TCP SYN to ${ipv4.dstIp}:${inner.dstPort} \u2014 the internet gateway answers ping only, no service listens there; sending RST` : `DNS query to ${ipv4.dstIp} \u2014 the internet gateway answers ping only, it runs no DNS service (UDP/53 closed); sending ICMP Port Unreachable`);
+        state.simulation.answeredBy = device.id;
         const resp = rejectResponse(frame, ipv4, cloudMac, ipv4.dstIp, null, fromDeviceId);
         if (resp) out.push(resp);
       } else {
@@ -12243,6 +12248,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         outgoing.push({ frame: reply, toDeviceId: fromDeviceId });
       } else if (inner.type === "tcp" && inner.flags === "syn" || inner.type === "dns" && inner.op === "query") {
         logStep(device, "sim-drop", inner.type === "tcp" ? `TCP SYN to ${ipv4.dstIp}:${inner.dstPort} \u2014 no service listens on this port of the router, sending RST` : `DNS query to ${ipv4.dstIp} \u2014 the router runs no DNS service (UDP/53 closed), sending ICMP Port Unreachable`);
+        state.simulation.answeredBy = device.id;
         const resp = rejectResponse(frame, ipv4, ingressIface.macAddress, selfIface.ipv4Address, ingressIface.vlanTag ?? null, fromDeviceId);
         if (resp) outgoing.push(resp);
       } else {
@@ -12470,6 +12476,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     sim.pingResponderIp = null;
     sim.answeredBy = null;
     sim.responderId = null;
+    sim.refusedBy = null;
     sim.pingTimeExceeded = false;
     sim.pingUnreachableFrom = null;
     sim.tcpSuccess = false;
@@ -12710,6 +12717,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       ttl: sim.pingTtl,
       responderIp: sim.pingResponderIp,
       responderId: sim.responderId,
+      refusedBy: sim.refusedBy,
       nat: sim.natEvents,
       timeExceeded: sim.pingTimeExceeded,
       unreachableFrom: sim.pingUnreachableFrom,
@@ -21014,12 +21022,13 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       const verdict = configVerdict(d, check.field, check.equals);
       return verdict.met || because(verdict.reason);
     }
-    if (check.kind === "ping") return pingSucceeds(check.from, check.to);
-    if (check.kind === "tcp") return tcpSucceeds(check.from, check.to, check.port);
+    if (check.kind === "ping") return pingFlow(check.from, check.to) === "through";
+    if (check.kind === "tcp") return tcpFlow(check.from, check.to, check.port) === "through";
     if (check.kind === "http") {
       const from = resolve(check.from);
       if (!from) return because(missing(check.from));
-      const target = flowTarget(check.to);
+      const target = flowTarget(from, check.to);
+      if (target.fault) return because(target.fault);
       const to = target.text;
       const setup = buildHttpEvents(from, to, 80, check.path || "/");
       if (typeof setup === "string") return refusedFlow(from, to, "http", 80, setup);
@@ -21028,7 +21037,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       if (!good && !checkWhy.length) {
         checkWhy = [r.httpStatus != null ? `The server answered ${r.httpStatus}${check.status != null ? `; the goal needs ${check.status}` : ""}.` : `${from.name} reached port 80 but no web service answered the GET.`];
       }
-      return good && answeredByNamed(from, target, r);
+      return flowOutcome(target, r, good) === "through";
     }
     if (check.kind === "dns") {
       const from = resolve(check.from);
@@ -21105,13 +21114,14 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       if (!from) return because(missing(check.from));
       if (!router) return because(missing(check.router));
       if (router.type !== "router") return because(`${router.name} is not a router, so it translates nothing.`);
-      const to = flowTarget(check.to);
+      const to = flowTarget(from, check.to);
+      if (to.fault) return because(to.fault);
       const port = check.port ?? null;
       const mode = port == null ? "ping" : "tcp";
       const setup = port == null ? buildPingEvents(from, to.text) : buildConnectEvents(from, to.text, port);
       if (typeof setup === "string") return refusedFlow(from, to.text, mode, port, setup);
       const r = run(setup, from.id, to.text, mode, port, CHECK_PURPOSE);
-      if (!r.success || !answeredByNamed(from, to, r)) return false;
+      if (flowOutcome(to, r) !== "through") return false;
       const own = from.config?.ipv4Address;
       const did = (kind) => (r.nat ?? []).some((e) => e.routerId === router.id && e.kind === kind && e.insideIp === own);
       const there = to.device?.name ?? to.text;
@@ -21183,7 +21193,9 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     if (check.kind === "alert") {
       const from = resolve(check.from);
       if (!from) return false;
-      const to = resolve(check.to)?.config?.ipv4Address || check.to;
+      const target = flowTarget(from, check.to);
+      if (target.fault) return because(target.fault);
+      const to = target.text;
       for (const d of state.devices) if (d.type === "ids") d.config.alerts = [];
       if (from.type === "attacker") {
         const setup = buildScanEvents(from, check.to);
@@ -21201,38 +21213,57 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     }
     return false;
   }
-  function flowTarget(ref2) {
+  function flowTarget(from, ref2) {
     const device = resolve(ref2);
-    const ip = device?.config?.ipv4Address;
-    return device && ip ? { text: ip, device } : { text: ref2, device: null };
+    if (!device) return { text: ref2, device: null };
+    const ip = device.config?.ipv4Address;
+    if (!ip) return { text: ref2, device, ...isHost(device.type) ? { fault: `${device.name} has no IP address, so nothing can be sent to it. The goal is about ${device.name}.` } : {} };
+    return { text: ip, device, ...device.id !== from.id && from.config?.ipv4Address === ip ? { fault: `${from.name} holds ${device.name}'s address (${ip}) itself, so nothing is sent to ${device.name}. The goal is about ${device.name}.` } : {} };
   }
-  var misdirected = false;
-  function answeredByNamed(from, to, r) {
-    const named = to.device;
-    if (!named || r.responderId === named.id) return true;
-    const who = r.responderId ? getDevice(r.responderId) : void 0;
+  function missed(why) {
     checkHint = null;
-    misdirected = true;
-    return because(who?.id === from.id ? `${from.name} answered itself: it holds ${named.name}'s address (${to.text}), so nothing was sent to ${named.name}. The goal is about ${named.name}.` : `${who?.name ?? "Another device"} answered for ${to.text}, not ${named.name}: the goal is about ${named.name}.`);
+    because(why);
+    return "missed";
   }
-  function pingSucceeds(fromRef, toRef) {
+  function flowOutcome(to, r, met = r.success) {
+    const spoke = met ? r.responderId : r.refusedBy;
+    if (to.device && spoke !== to.device.id && (met || spoke)) {
+      const who = spoke ? getDevice(spoke)?.name : void 0;
+      return missed(`${who ?? "Another device"} ${met ? "answered" : "refused the connection"} for ${r.resolvedIp ?? to.text}, not ${to.device.name}: the goal is about ${to.device.name}.`);
+    }
+    return met ? "through" : "stopped";
+  }
+  function pingFlow(fromRef, toRef) {
     const from = resolve(fromRef);
-    if (!from) return because(missing(fromRef));
-    const to = flowTarget(toRef);
+    if (!from) {
+      because(missing(fromRef));
+      return "stopped";
+    }
+    const to = flowTarget(from, toRef);
+    if (to.fault) return missed(to.fault);
     const setup = buildPingEvents(from, to.text);
-    if (typeof setup === "string") return refusedFlow(from, to.text, "ping", null, setup);
-    const r = run(setup, from.id, to.text, "ping", null, CHECK_PURPOSE);
-    return r.success && answeredByNamed(from, to, r);
+    if (typeof setup === "string") {
+      refusedFlow(from, to.text, "ping", null, setup);
+      return "stopped";
+    }
+    return flowOutcome(to, run(setup, from.id, to.text, "ping", null, CHECK_PURPOSE));
   }
-  function tcpSucceeds(fromRef, toRef, port) {
+  function tcpFlow(fromRef, toRef, port) {
     const from = resolve(fromRef);
-    if (!from) return because(missing(fromRef));
-    const to = flowTarget(toRef);
+    if (!from) {
+      because(missing(fromRef));
+      return "stopped";
+    }
+    const to = flowTarget(from, toRef);
+    if (to.fault) return missed(to.fault);
     const setup = buildConnectEvents(from, to.text, port);
-    if (typeof setup === "string") return refusedFlow(from, to.text, "tcp", port, setup);
+    if (typeof setup === "string") {
+      refusedFlow(from, to.text, "tcp", port, setup);
+      return "stopped";
+    }
     const r = run(setup, from.id, to.text, "tcp", port, CHECK_PURPOSE);
     if (!r.success && r.refused && !checkWhy.length) checkWhy = [`${to.text} refused the connection: nothing listens on port ${port} there (it answered RST).`];
-    return r.success && answeredByNamed(from, to, r);
+    return flowOutcome(to, r);
   }
   function removePolicy(guard) {
     const config = guard.config;
@@ -21254,7 +21285,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     for (const d of state.devices) if (d.config) d.config = JSON.parse(JSON.stringify(d.config));
     try {
       const removed = removePolicy(guard);
-      return { succeeds: removed !== null && flow(), removed };
+      return { succeeds: removed !== null && flow() === "through", removed };
     } finally {
       state.devices.forEach((d, i) => {
         d.config = savedConfigs[i];
@@ -21266,10 +21297,9 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     }
   }
   function evaluateIsolation(blockedBy, flow) {
-    misdirected = false;
-    const through2 = flow();
-    if (!through2 && misdirected) return { passed: false, note: `${checkWhy[0]} Nothing was sent to it, so this does not show that the flow is blocked.` };
-    if (through2) {
+    const outcome = flow();
+    if (outcome === "missed") return { passed: false, note: `${checkWhy[0]} This does not show that the flow is blocked.` };
+    if (outcome === "through") {
       const guard2 = blockedBy ? resolve(blockedBy) : void 0;
       return { passed: false, why: ["The flow got through: nothing on its path drops it yet."], ...guard2 ? { hint: `Nothing on ${guard2.name} stops this flow yet.` } : {} };
     }
@@ -21286,10 +21316,10 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   }
   function evaluateCheck(check) {
     if (check.kind === "ping-fail") {
-      return { label: check.label, ...evaluateIsolation(check.blockedBy, () => pingSucceeds(check.from, check.to)) };
+      return { label: check.label, ...evaluateIsolation(check.blockedBy, () => pingFlow(check.from, check.to)) };
     }
     if (check.kind === "tcp-fail") {
-      return { label: check.label, ...evaluateIsolation(check.blockedBy, () => tcpSucceeds(check.from, check.to, check.port)) };
+      return { label: check.label, ...evaluateIsolation(check.blockedBy, () => tcpFlow(check.from, check.to, check.port)) };
     }
     checkWhy = [];
     checkHint = null;

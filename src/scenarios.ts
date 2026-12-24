@@ -502,12 +502,13 @@ function evaluate(check: ScenarioCheck): boolean {
     const verdict = configVerdict(d, check.field, check.equals);
     return verdict.met || because(verdict.reason);
   }
-  if (check.kind === "ping") return pingSucceeds(check.from, check.to);
-  if (check.kind === "tcp") return tcpSucceeds(check.from, check.to, check.port);
+  if (check.kind === "ping") return pingFlow(check.from, check.to) === "through";
+  if (check.kind === "tcp") return tcpFlow(check.from, check.to, check.port) === "through";
   if (check.kind === "http") {
     const from = resolve(check.from);
     if (!from) return because(missing(check.from));
-    const target = flowTarget(check.to);
+    const target = flowTarget(from, check.to);
+    if (target.fault) return because(target.fault);
     const to = target.text;
     const setup = buildHttpEvents(from, to, 80, check.path || "/");
     if (typeof setup === "string") return refusedFlow(from, to, "http", 80, setup);
@@ -517,7 +518,7 @@ function evaluate(check: ScenarioCheck): boolean {
       checkWhy = [r.httpStatus != null ? `The server answered ${r.httpStatus}${check.status != null ? `; the goal needs ${check.status}` : ""}.`
         : `${from.name} reached port 80 but no web service answered the GET.`];
     }
-    return good && answeredByNamed(from, target, r);
+    return flowOutcome(target, r, good) === "through";
   }
   if (check.kind === "dns") {
     const from = resolve(check.from);
@@ -599,13 +600,14 @@ function evaluate(check: ScenarioCheck): boolean {
     if (!from) return because(missing(check.from));
     if (!router) return because(missing(check.router));
     if (router.type !== "router") return because(`${router.name} is not a router, so it translates nothing.`);
-    const to = flowTarget(check.to);
+    const to = flowTarget(from, check.to);
+    if (to.fault) return because(to.fault);
     const port = check.port ?? null;
     const mode = port == null ? "ping" : "tcp";
     const setup = port == null ? buildPingEvents(from, to.text) : buildConnectEvents(from, to.text, port);
     if (typeof setup === "string") return refusedFlow(from, to.text, mode, port, setup);
     const r = run(setup, from.id, to.text, mode, port, CHECK_PURPOSE);
-    if (!r.success || !answeredByNamed(from, to, r)) return false;
+    if (flowOutcome(to, r) !== "through") return false;
     // Both halves, by this router, for this source, in this run.
     const own = from.config?.ipv4Address;
     const did = (kind: "translated" | "restored") => (r.nat ?? []).some(e => e.routerId === router.id && e.kind === kind && e.insideIp === own);
@@ -666,7 +668,9 @@ function evaluate(check: ScenarioCheck): boolean {
   if (check.kind === "alert") {
     const from = resolve(check.from);
     if (!from) return false;
-    const to = resolve(check.to)?.config?.ipv4Address || check.to;
+    const target = flowTarget(from, check.to);
+    if (target.fault) return because(target.fault);
+    const to = target.text;
     // Clear prior alerts so the check only sees this flow's detections.
     for (const d of state.devices) if (d.type === "ids") (d.config).alerts = [];
     // A Red Team source launches its port scan against the target — the burst of
@@ -695,54 +699,70 @@ function evaluate(check: ScenarioCheck): boolean {
 
 // Where a goal's flow is going, as its author wrote it. A DEVICE: the flow is
 // sent to the address it has now, and the goal is about that device — only its
-// own answer meets it. Or text: an address or a DNS name, and the goal is about
-// whoever holds or resolves to it. (A device with no address of its own — a
-// router, an unaddressed host — is looked up by name, like any other name.)
+// own answer meets it, or refuses it. Or text: an address or a DNS name, and the
+// goal is about whoever holds or resolves to it.
 //
-// The grader used to keep only the address, so a named goal was met by anything
-// that answered for it: the client given the server's address answers itself in
-// zero steps, with the server powered off (release review V1).
-interface FlowTarget { text: string; device: Device | null }
-function flowTarget(ref: string): FlowTarget {
+// The device is kept whether or not it has an address. Without one a host cannot
+// be sent anything, and that is `fault`; falling back to its NAME sent the flow
+// to whatever a DNS record of the same name pointed at, which then answered for
+// it (review F2). A router has no single address, so its name is still looked
+// up — but the answer must be the router's.
+//
+// `fault` is also the source holding the device's address: whatever it does with
+// it — answer, or refuse itself — nothing is sent to the device named (release
+// review V1).
+interface FlowTarget { text: string; device: Device | null; fault?: string }
+function flowTarget(from: Device, ref: string): FlowTarget {
   const device = resolve(ref);
-  const ip = device?.config?.ipv4Address;
-  return device && ip ? { text: ip, device } : { text: ref, device: null };
-}
-// A flow that succeeded: was it answered by the device the goal names? The
-// engine says who answered (SimResult.responderId — the origin, for an address
-// of its own); the simulator's verdict on the ADDRESS is right either way, and
-// is what a goal that names an address still gets.
-let misdirected = false;   // the last flow was answered, by a device other than the one its goal names
-function answeredByNamed(from: Device, to: FlowTarget, r: SimResult): boolean {
-  const named = to.device;
-  if (!named || r.responderId === named.id) return true;
-  const who = r.responderId ? getDevice(r.responderId) : undefined;
-  checkHint = null;
-  misdirected = true;
-  return because(who?.id === from.id
-    ? `${from.name} answered itself: it holds ${named.name}'s address (${to.text}), so nothing was sent to ${named.name}. The goal is about ${named.name}.`
-    : `${who?.name ?? "Another device"} answered for ${to.text}, not ${named.name}: the goal is about ${named.name}.`);
+  if (!device) return { text: ref, device: null };
+  const ip = device.config?.ipv4Address;
+  if (!ip) return { text: ref, device, ...(isHost(device.type) ? { fault: `${device.name} has no IP address, so nothing can be sent to it. The goal is about ${device.name}.` } : {}) };
+  return { text: ip, device, ...(device.id !== from.id && from.config?.ipv4Address === ip
+    ? { fault: `${from.name} holds ${device.name}'s address (${ip}) itself, so nothing is sent to ${device.name}. The goal is about ${device.name}.` } : {}) };
 }
 
-function pingSucceeds(fromRef: string, toRef: string): boolean {
+// What a goal's flow showed about the target it names. `missed` is neither
+// outcome — the flow never put the question to that device — so it meets no
+// delivery goal and is no evidence of a block either.
+type FlowOutcome = "through" | "stopped" | "missed";
+function missed(why: string): "missed" {
+  checkHint = null;   // a likely cause of the flow's failure is beside the point: it asked the wrong device
+  because(why);
+  return "missed";
+}
+// A flow that ended with an answer or a refusal: was it the named device's? The
+// engine says whose it was (SimResult.responderId, .refusedBy); the simulator's
+// verdict on the ADDRESS is right either way, and is what a goal that names an
+// address still gets.
+function flowOutcome(to: FlowTarget, r: SimResult, met = r.success): FlowOutcome {
+  const spoke = met ? r.responderId : r.refusedBy;
+  if (to.device && spoke !== to.device.id && (met || spoke)) {
+    const who = spoke ? getDevice(spoke)?.name : undefined;
+    return missed(`${who ?? "Another device"} ${met ? "answered" : "refused the connection"} for ${r.resolvedIp ?? to.text}, not ${to.device.name}: the goal is about ${to.device.name}.`);
+  }
+  return met ? "through" : "stopped";
+}
+
+function pingFlow(fromRef: string, toRef: string): FlowOutcome {
   const from = resolve(fromRef);
-  if (!from) return because(missing(fromRef));
-  const to = flowTarget(toRef);
+  if (!from) { because(missing(fromRef)); return "stopped"; }
+  const to = flowTarget(from, toRef);
+  if (to.fault) return missed(to.fault);
   const setup = buildPingEvents(from, to.text);
-  if (typeof setup === "string") return refusedFlow(from, to.text, "ping", null, setup);
-  const r = run(setup, from.id, to.text, "ping", null, CHECK_PURPOSE);
-  return r.success && answeredByNamed(from, to, r);
+  if (typeof setup === "string") { refusedFlow(from, to.text, "ping", null, setup); return "stopped"; }
+  return flowOutcome(to, run(setup, from.id, to.text, "ping", null, CHECK_PURPOSE));
 }
 
-function tcpSucceeds(fromRef: string, toRef: string, port: number): boolean {
+function tcpFlow(fromRef: string, toRef: string, port: number): FlowOutcome {
   const from = resolve(fromRef);
-  if (!from) return because(missing(fromRef));
-  const to = flowTarget(toRef);
+  if (!from) { because(missing(fromRef)); return "stopped"; }
+  const to = flowTarget(from, toRef);
+  if (to.fault) return missed(to.fault);
   const setup = buildConnectEvents(from, to.text, port);
-  if (typeof setup === "string") return refusedFlow(from, to.text, "tcp", port, setup);
+  if (typeof setup === "string") { refusedFlow(from, to.text, "tcp", port, setup); return "stopped"; }
   const r = run(setup, from.id, to.text, "tcp", port, CHECK_PURPOSE);
   if (!r.success && r.refused && !checkWhy.length) checkWhy = [`${to.text} refused the connection: nothing listens on port ${port} there (it answered RST).`];
-  return r.success && answeredByNamed(from, to, r);
+  return flowOutcome(to, r);
 }
 
 // Take a device's traffic policy out of the way, in place, and name what was
@@ -767,13 +787,13 @@ function removePolicy(guard: Device): string | null {
 // back afterwards, so nothing the what-if run learns (ARP caches, MAC tables,
 // conntrack-visible NAT entries, IDS alerts) or changes (the removed policy)
 // survives it. The link flags a run can set are restored too.
-function wouldSucceedWithout(guard: Device, flow: () => boolean): { succeeds: boolean; removed: string | null } {
+function wouldSucceedWithout(guard: Device, flow: () => FlowOutcome): { succeeds: boolean; removed: string | null } {
   const savedConfigs = state.devices.map(d => d.config);
   const savedLinks = state.links.map(l => ({ stpBlocked: l.stpBlocked, dot1xAuthorized: l.dot1xAuthorized }));
   for (const d of state.devices) if (d.config) d.config = JSON.parse(JSON.stringify(d.config));
   try {
     const removed = removePolicy(guard);
-    return { succeeds: removed !== null && flow(), removed };
+    return { succeeds: removed !== null && flow() === "through", removed };
   } finally {
     state.devices.forEach((d, i) => { d.config = savedConfigs[i]; });
     state.links.forEach((l, i) => { l.stpBlocked = savedLinks[i].stpBlocked; l.dot1xAuthorized = savedLinks[i].dot1xAuthorized; });
@@ -787,14 +807,13 @@ function wouldSucceedWithout(guard: Device, flow: () => boolean): { succeeds: bo
 // moved to another subnet, an address that no longer exists) stays dead in the
 // what-if, so it does not pass — and the note says so, since the label alone
 // ("Telnet is blocked") would read as satisfied.
-function evaluateIsolation(blockedBy: string | undefined, flow: () => boolean): { passed: boolean; note?: string; why?: string[]; hint?: string } {
-  misdirected = false;
-  const through = flow();
-  // Answered, but by someone else (the source holds the target's address):
-  // nothing was sent to the device the goal names, so the run is no evidence
-  // that anything blocks the way to it (release review V1).
-  if (!through && misdirected) return { passed: false, note: `${checkWhy[0]} Nothing was sent to it, so this does not show that the flow is blocked.` };
-  if (through) {
+function evaluateIsolation(blockedBy: string | undefined, flow: () => FlowOutcome): { passed: boolean; note?: string; why?: string[]; hint?: string } {
+  const outcome = flow();
+  // The flow was never put to the device the goal names (it has no address, the
+  // source holds its address, or another device answered or refused for it), so
+  // the run is no evidence that anything blocks the way to it (V1, F2).
+  if (outcome === "missed") return { passed: false, note: `${checkWhy[0]} This does not show that the flow is blocked.` };
+  if (outcome === "through") {
     const guard = blockedBy ? resolve(blockedBy) : undefined;
     return { passed: false, why: ["The flow got through: nothing on its path drops it yet."], ...(guard ? { hint: `Nothing on ${guard.name} stops this flow yet.` } : {}) };
   }
@@ -812,10 +831,10 @@ function evaluateIsolation(blockedBy: string | undefined, flow: () => boolean): 
 
 function evaluateCheck(check: ScenarioCheck): CheckResult {
   if (check.kind === "ping-fail") {
-    return { label: check.label, ...evaluateIsolation(check.blockedBy, () => pingSucceeds(check.from, check.to)) };
+    return { label: check.label, ...evaluateIsolation(check.blockedBy, () => pingFlow(check.from, check.to)) };
   }
   if (check.kind === "tcp-fail") {
-    return { label: check.label, ...evaluateIsolation(check.blockedBy, () => tcpSucceeds(check.from, check.to, check.port)) };
+    return { label: check.label, ...evaluateIsolation(check.blockedBy, () => tcpFlow(check.from, check.to, check.port)) };
   }
   checkWhy = [];
   checkHint = null;

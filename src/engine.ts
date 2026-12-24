@@ -262,6 +262,7 @@ function resetRunState(setup: PingSetup, originDeviceId: string, targetIp: strin
   sim.pingResponderIp = null;
   sim.answeredBy = null;
   sim.responderId = null;
+  sim.refusedBy = null;
   sim.pingTimeExceeded = false;
   sim.pingUnreachableFrom = null;
   sim.tcpSuccess = false;
@@ -483,6 +484,7 @@ export interface SimResult {
   ttl?: number;
   responderIp?: string | null;   // who answered (echo reply or a router's TTL-exceeded)
   responderId?: string | null;   // the DEVICE whose answer completed a ping, connect or HTTP flow (the origin, for its own address); null when none did
+  refusedBy?: string | null;     // the DEVICE whose closed port refused the connection; null when nothing did, or a filter on the way answered in its place
   timeExceeded?: boolean;        // the answer was an ICMP Time-Exceeded
   unreachableFrom?: string | null; // who sent an ICMP Destination Unreachable (a REJECT), if anyone
   resolvedIp?: string | null;    // DNS answer (mode "dns" or a by-name ping/tcp/http flow)
@@ -569,6 +571,7 @@ function drainHeadless(mode: SimMode): SimResult {
     ttl: sim.pingTtl,
     responderIp: sim.pingResponderIp,
     responderId: sim.responderId,
+    refusedBy: sim.refusedBy,
     nat: sim.natEvents,
     timeExceeded: sim.pingTimeExceeded,
     unreachableFrom: sim.pingUnreachableFrom,

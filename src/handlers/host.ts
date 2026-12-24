@@ -166,6 +166,7 @@ export function processAtComputer(device: Device, frame: EthernetFrame, fromDevi
             fromDeviceId, outgoing, frame.vlanTag);
         } else {
           logStep(device, "sim-drop", `TCP SYN on closed port ${tcp.dstPort} — sending RST`);
+          sim.answeredBy = device.id;
           emitHostReply(device, config, hostReplyPath(config, ipv4.srcIp, frame.srcMac),
             dstMac => createTcpSegment(config.macAddress || "", dstMac, config.ipv4Address || "", ipv4.srcIp, tcp.dstPort, tcp.srcPort, "rst", 64, frame.vlanTag),
             fromDeviceId, outgoing, frame.vlanTag);
@@ -187,6 +188,7 @@ export function processAtComputer(device: Device, frame: EthernetFrame, fromDevi
       } else if (tcp.flags === "rst") {
         if (device.id === sim.originDeviceId) {
           sim.tcpRefused = true;
+          sim.refusedBy = sim.answeredBy;
           logStep(device, "sim-drop", `TCP RST from ${ipv4.srcIp}:${tcp.srcPort} — connection refused`);
         }
       } else if (tcp.flags === "ack" && tcp.http?.kind === "request") {
@@ -341,6 +343,7 @@ export function answerOwnAddress(device: Device, flow: "ping" | "tcp" | "http" |
   const to = port ?? 80;
   if (Array.isArray(config.openPorts) && !config.openPorts.includes(to)) {
     sim.tcpRefused = true;
+    sim.refusedBy = device.id;
     logStep(device, "sim-drop", `${own}, and port ${to} on it is closed — connection refused by ${device.name} itself, nothing is sent on the wire`);
     return [];
   }

@@ -112,6 +112,7 @@ export function processAtInternet(device: Device, frame: EthernetFrame, fromDevi
       logStep(device, "sim-drop", inner.type === "tcp"
         ? `TCP SYN to ${ipv4.dstIp}:${inner.dstPort} — the internet gateway answers ping only, no service listens there; sending RST`
         : `DNS query to ${ipv4.dstIp} — the internet gateway answers ping only, it runs no DNS service (UDP/53 closed); sending ICMP Port Unreachable`);
+      state.simulation.answeredBy = device.id;
       const resp = rejectResponse(frame, ipv4, cloudMac, ipv4.dstIp, null, fromDeviceId);
       if (resp) out.push(resp);
     } else {
@@ -421,6 +422,7 @@ function routeIpv4Frame(device: Device, frame: EthernetFrame, ifaces: RouterInte
       logStep(device, "sim-drop", inner.type === "tcp"
         ? `TCP SYN to ${ipv4.dstIp}:${inner.dstPort} — no service listens on this port of the router, sending RST`
         : `DNS query to ${ipv4.dstIp} — the router runs no DNS service (UDP/53 closed), sending ICMP Port Unreachable`);
+      state.simulation.answeredBy = device.id;
       const resp = rejectResponse(frame, ipv4, ingressIface.macAddress, selfIface.ipv4Address, ingressIface.vlanTag ?? null, fromDeviceId);
       if (resp) outgoing.push(resp);
     } else {

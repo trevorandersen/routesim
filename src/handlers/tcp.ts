@@ -6,7 +6,7 @@
  *
  * Handlers never import engine.ts. See docs/src/tcp.md.
  */
-import type { Device, DeviceConfig, EthernetFrame, IcmpOriginal, Ipv4Payload, TcpNoteOnWire, TcpPayload } from "../types";
+import type { Device, DeviceConfig, EthernetFrame, IcmpOriginal, Ipv4Payload, TcpNoteOnWire, TcpPayload, TerminalLine } from "../types";
 import { state } from "../state";
 import { getDevice } from "../devices";
 import { hostRoute } from "../utils";
@@ -18,8 +18,9 @@ import { abandon, connect, departed, flush, has, isLive, isOpen, stopTimer, time
 import type { Address, Connection, Reaction, Segment, SentSegment, TcpEvent, TcpNote } from "../transport/tcp";
 import { deliver, newEndpoint, nextId } from "../transport/endpoint";
 import type { Endpoint } from "../transport/endpoint";
-import { Probe, Sender, WebClient, serviceOn } from "../services/tcp-apps";
+import { NcServer, Probe, Sender, WebClient, serviceOn } from "../services/tcp-apps";
 import type { Stream, TcpApp } from "../services/tcp-apps";
+import { acceptsTcp, listenerOn, showInShell } from "../listeners";
 import { findConnection } from "../tcp-run";
 import type { TcpRun } from "../tcp-run";
 import { logStep, hostHasReturnRoute, hostReplyPath, learnOnLinkArp, holdForArp } from "./shared";
@@ -201,7 +202,20 @@ export function segmentLeft(device: Device, frame: EthernetFrame): void {
 
 // ─── In ──────────────────────────────────────────────────────────────────────
 
-const listens = (config: DeviceConfig, port: number) => !Array.isArray(config.openPorts) || config.openPorts.includes(port);
+const listens = (device: Device, port: number) => !!listenerOn(device.id, "tcp", port) || acceptsTcp(device, port);
+
+// The program that takes a new connection: the `nc -l` on that port, if there
+// is one. What it shows goes to its own shell, on one line that grows.
+function programFor(device: Device, port: number, connection: string): TcpApp {
+  const listener = listenerOn(device.id, "tcp", port);
+  if (!listener) return serviceOn(port, device.config, device.name);
+  const live = !state.simulation.headless;
+  let line: TerminalLine | null = null;
+  return new NcServer({
+    accepted: () => { if (live && !listener.keep) listener.client = connection; },
+    show: received => { if (live) line = showInShell(device.id, received, line); },
+  });
+}
 
 interface Taken { connection: Connection | null; why?: "closed" | "unknown" | "full"; segments: SentSegment[] }
 
@@ -209,10 +223,10 @@ function take(device: Device, local: Address, remote: Address, s: Segment, note:
   const run = state.simulation.tcp, endpoint = endpointOf(device);
   let c: Connection | undefined = endpoint.connections.find(o => isOpen(o) && o.local.port === local.port && o.local.ip === local.ip && o.remote.port === remote.port && o.remote.ip === remote.ip);
   const out = reactionFor(device, () => c);
-  const got = deliver(endpoint, local, remote, s, now(), { listens: port => listens(device.config, port), iss: () => simRandomInt(0, 0x100000000) }, out);
+  const got = deliver(endpoint, local, remote, s, now(), { listens: port => listens(device, port), iss: () => simRandomInt(0, 0x100000000) }, out);
   if (got.to === "nobody") return { connection: null, why: got.why, segments: got.reset ? [got.reset] : [] };
   c = got.connection;
-  if (got.to === "new") run.apps.set(c.id, serviceOn(local.port, device.config, device.name));
+  if (got.to === "new") run.apps.set(c.id, programFor(device, local.port, c.id));
   if (note?.conn) run.peers.set(c.id, note.conn);
   return { connection: c, segments: settle(device, c, out) };
 }
@@ -294,8 +308,8 @@ function clientProgram(flow: TcpFlow, run: TcpRun, ip: string): TcpApp {
 /** Open the connection this run is about. Returns the frames that start it. */
 export function openConnection(device: Device, ip: string, port: number, flow: TcpFlow): EthernetFrame[] {
   const sim = state.simulation, run = sim.tcp, own = device.config.ipv4Address || "";
-  let srcPort = ephemeralPort();
-  if (srcPort === port) srcPort = srcPort > 1024 ? srcPort - 1 : srcPort + 1;   // a port cannot call itself
+  let srcPort = run.plan.srcPort ?? ephemeralPort();
+  if (srcPort === port && run.plan.srcPort == null) srcPort = srcPort > 1024 ? srcPort - 1 : srcPort + 1;   // a port cannot call itself
   const endpoint = endpointOf(device);
   const c = connect(nextId(endpoint), { ip: own, port: srcPort }, { ip, port }, simRandomInt(0, 0x100000000), run.plan.mss);
   endpoint.connections.push(c);

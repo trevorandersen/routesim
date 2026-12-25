@@ -25,8 +25,11 @@ import { processAtFirewall } from "./handlers/firewall";
 import { generateApipaAddress, assignApipa } from "./handlers/dhcp";
 import { dropLostConnections, openConnection, tcpTimerExpired, timerIsLive } from "./handlers/tcp";
 import type { TcpFlow } from "./handlers/tcp";
+import { sendDatagram } from "./handlers/udp";
 import { RunClock, linkDelay } from "./run-clock";
 import type { Due } from "./run-clock";
+import { datagramReport, portRefused } from "./udp-run";
+import { endServedListeners } from "./listeners";
 import { isToBeLost, neverSent, newTcpRun, outcomeOf, startTcpRun, streamReport, tcpProblems, tcpWaiting } from "./tcp-run";
 import type { TcpOutcome } from "./tcp-run";
 import { answerOwnAddress, attackCtx, processAtComputer, processAtServer } from "./handlers/host";
@@ -106,6 +109,7 @@ function runNoun(mode: SimMode): string {
     case "tcp": return "a TCP connect";
     case "http": return "an HTTP request";
     case "stream": return "a TCP transfer";
+    case "udp": return "a UDP datagram";
     case "dns": return "a DNS lookup";
     case "associate": return "a WiFi association";
     case "dot1x": return "an 802.1X login";
@@ -190,9 +194,9 @@ function beginRun(setup: PingSetup, originDeviceId: string, targetIp: string, mo
   // (reviews D14, R5). A host that is its own NAMESERVER has its answer just as
   // early, and the flow the lookup was for then opens the run.
   const self = setup.loopback ? getDevice(originDeviceId) : undefined;
-  if (self) openWith(setup, self, answerOwnAddress(self, setup.dns ? "dns" : tcpFlowOf(mode) ?? "ping", targetPort));
+  if (self) openWith(setup, self, answerOwnAddress(self, setup.dns ? "dns" : mode === "udp" ? "udp" : tcpFlowOf(mode) ?? "ping", targetPort));
   const opener = setup.open ? getDevice(originDeviceId) : undefined;
-  if (opener) openWith(setup, opener, openConnection(opener, setup.open!.ip, setup.open!.port, tcpFlowOf(mode) ?? "tcp"));
+  if (opener) openWith(setup, opener, setup.udp ? sendDatagram(opener, setup.open!.ip) : openConnection(opener, setup.open!.ip, setup.open!.port, tcpFlowOf(mode) ?? "tcp"));
   holdBackPoweredOffSenders(setup);
   if (setup.stp) {
     sim.stpRun = new StpRun(readTopology(), { admit: admitOnLink, record: recordDelivery }, setup.stp.replay ? topologyBefore() : null);
@@ -275,6 +279,7 @@ function resetRunState(setup: PingSetup, originDeviceId: string, targetIp: strin
   sim.transits = [];
   sim.pendingArp = { ...setup.pendingArp };
   sim.tcp = startTcpRun(setup.plan);
+  sim.udp = setup.udp ? { ...setup.udp, readBy: null } : null;
   sim.clock = tcpFlowOf(mode) ? new RunClock() : null;
   sim.stepIndex = 0;
   sim.originDeviceId = originDeviceId;
@@ -345,6 +350,7 @@ function runLabel(mode: SimMode, target: string): string {
     case "dhcp": return "Requesting DHCP lease...";
     case "tcp": return `Opening TCP connection to ${target}:${sim.tcpTargetPort ?? "?"}...`;
     case "stream": return `Sending ${sim.tcp.plan.text?.length ?? 0} bytes to ${target}:${sim.tcpTargetPort ?? "?"} over TCP...`;
+    case "udp": return `Sending ${sim.udp?.data.length ?? 0} bytes to ${target}:${sim.udp?.dstPort ?? "?"} in one UDP datagram...`;
     case "http": return `Requesting http://${target}${sim.httpPath}...`;
     case "dns": return `Resolving ${target}...`;
     case "associate": return `Associating to ${target || "WiFi"}...`;
@@ -372,6 +378,7 @@ function runSucceeded(mode: SimMode): boolean {
       const transfer = outcomeOf(sim.tcp, 0)?.transfer;
       return !!transfer?.complete && transfer.echoed !== false;
     }
+    case "udp": return sim.udp?.readBy != null;
     case "dns": return sim.dnsResolvedIp != null;
     case "associate": return sim.wifiAssociated;
     case "dot1x": return sim.dot1xAuthorized;
@@ -401,7 +408,8 @@ export function startSimulation(setup: PingSetup, originDeviceId: string, target
   // source. Every later hop already animates this way (a completed transit
   // creates the next arrive event). Headless runs drain the events directly.
   if (seedFirstLeg(setup)) sim.stepIndex++; // the source emitting is step 1
-  state.terminal.lines.push({ kind: "sim", text: runLabel(mode, setup.dns ? setup.dns.name : targetIp) });
+  // In the sender's own shell, where its result will be too: the one in front may be the receiver's.
+  appendSessionLine(sessionFor(originDeviceId) ?? state.terminal, { kind: "sim", text: runLabel(mode, setup.dns ? setup.dns.name : targetIp) });
   // Surface the hop-by-hop log: open the dock on the Sim Log pane if nothing
   // is showing; if the dock is already open, leave the user's tab alone (the
   // Sim Log tab badge counts entries as they arrive).
@@ -460,7 +468,9 @@ export function stopSimulation(): void {
   sim.transits = [];
   sim.pendingArp = {};
   sim.tcp = newTcpRun();
+  sim.udp = null;
   sim.clock = null;
+  endServedListeners();
   endStpRun();
   bootQueue = [];          // stop also cancels any in-flight network-boot chain
   pendingBootRun = false;
@@ -533,7 +543,7 @@ export function stepOnce(): void {
 
 export interface SimResult {
   success: boolean;
-  refused?: boolean;             // TCP connect answered with RST (port closed)
+  refused?: boolean;             // TCP connect answered with RST, or a UDP datagram with ICMP Port Unreachable (port closed)
   ttl?: number;
   responderIp?: string | null;   // who answered (echo reply or a router's TTL-exceeded)
   responderId?: string | null;   // the DEVICE whose answer completed a ping, connect or HTTP flow (the origin, for its own address); null when none did
@@ -627,7 +637,7 @@ function drainHeadless(mode: SimMode): SimResult {
 
   return {
     success: runSucceeded(mode),
-    refused: sim.tcpRefused,
+    refused: sim.tcpRefused || portRefused(sim),
     ttl: sim.pingTtl,
     responderIp: sim.pingResponderIp,
     responderId: sim.responderId,
@@ -1393,6 +1403,7 @@ function captureLabel(): string {
     case "tcp": verb = `tcp:${sim.tcpTargetPort ?? "?"}`; mark = sim.tcpSuccess ? " ✓" : " ✗"; break;
     case "http": verb = "http"; mark = sim.httpSuccess ? " ✓" : " ✗"; break;
     case "stream": verb = `stream:${sim.tcpTargetPort ?? "?"}`; mark = runSucceeded("stream") ? " ✓" : " ✗"; break;
+    case "udp": verb = `udp:${sim.udp?.dstPort ?? "?"}`; mark = sim.udp?.readBy ? " ✓" : " ✗"; break;
     case "dns": verb = "dns"; mark = sim.dnsResolvedIp ? " ✓" : " ✗"; break;
     case "associate": verb = "wifi"; mark = sim.wifiAssociated ? " ✓" : " ✗"; break;
     case "dot1x": verb = "802.1x"; mark = sim.dot1xAuthorized ? " ✓" : " ✗"; break;
@@ -1597,7 +1608,7 @@ function runPostMortem(succeeded: boolean): string[] {
 }
 
 // The flows a likely-cause hint knows how to probe (hints.ts).
-const HINT_KINDS: Partial<Record<SimMode, FailedFlow["kind"]>> = { ping: "ping", tcp: "tcp", stream: "tcp", http: "http", dns: "dns", dhcp: "dhcp" };
+const HINT_KINDS: Partial<Record<SimMode, FailedFlow["kind"]>> = { ping: "ping", tcp: "tcp", stream: "tcp", udp: "udp", http: "http", dns: "dns", dhcp: "dhcp" };
 
 function finishSimulation(): void {
   const sim = state.simulation;
@@ -1728,6 +1739,12 @@ function finishSimulation(): void {
       out(succeeded ? "" : "error", lines.join("\n"));
       dom.modeLabel.textContent = lines[0];
     }
+  } else if (sim.mode === "udp") {
+    if (!sim.headless) {
+      const lines = datagramReport(sim);
+      out(succeeded ? "" : "error", lines.join("\n"));
+      dom.modeLabel.textContent = lines[lines.length - 1];
+    }
   } else if (sim.mode === "http") {
     if (!sim.headless) {
       const target = sim.dnsName || sim.pingTargetIp || "?";
@@ -1775,7 +1792,7 @@ function finishSimulation(): void {
   if (!sim.headless && sim.tcp.outcome?.notLost.length) out("muted", neverSent(sim.tcp.outcome.notLost));
   // The post-mortem's reasons follow a failed flow's result in the origin's
   // terminal (a storm already printed its own explanation above).
-  const flowMode = sim.mode === "ping" || tcpFlowOf(sim.mode) != null || sim.mode === "dns";
+  const flowMode = sim.mode === "ping" || tcpFlowOf(sim.mode) != null || sim.mode === "udp" || sim.mode === "dns";
   if (!sim.headless && flowMode && !succeeded && !sim.stormDetected && sim.diagnosis.length) {
     out("error", sim.diagnosis.join("\n"));
   }
@@ -1785,7 +1802,7 @@ function finishSimulation(): void {
   const hintOrigin = getDevice(sim.originDeviceId);
   if (!sim.headless && hintKind && hintOrigin && !succeeded) {
     const cause = runHint(hintOrigin, sim.dnsName || sim.pingTargetIp || "", hintKind, sim.tcpTargetPort ?? null,
-      { log: sim.log, diagnosis: sim.diagnosis, resolvedIp: sim.dnsResolvedIp, refused: sim.tcpRefused, storm: sim.stormDetected });
+      { log: sim.log, diagnosis: sim.diagnosis, resolvedIp: sim.dnsResolvedIp, refused: sim.tcpRefused || portRefused(sim), storm: sim.stormDetected });
     if (cause) out("hint", hintLine(cause));
   }
 
@@ -1795,6 +1812,7 @@ function finishSimulation(): void {
   sim.events = [];
   sim.transits = [];
   sim.pendingArp = {};
+  endServedListeners();
   sim.clock = null;   // (its connections stay to be looked at, until the next run)
   sim.status = "done";
   // Headless runs don't touch the DOM/terminal — the caller renders the result.

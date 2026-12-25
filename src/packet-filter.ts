@@ -52,6 +52,7 @@ export const PROTOCOL_CHIPS: { label: string; token: string }[] = [
   { label: "ICMP", token: "icmp" },
   { label: "TCP", token: "tcp" },
   { label: "HTTP", token: "http" },
+  { label: "UDP", token: "udp" },
   { label: "DNS", token: "dns" },
   { label: "DHCP", token: "dhcp" },
   { label: "OSPF", token: "ospf" },

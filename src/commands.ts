@@ -23,11 +23,13 @@ import { explainCapture, explanationText, storyEnd } from "./explain";
 import type { SimResult } from "./engine";
 import { refusalHint, runHint, hintLine } from "./hints";
 import type { FailedFlow } from "./hints";
-import { buildPingEvents, buildDhcpEvents, buildConnectEvents, buildStreamEvents, buildResolveEvents, buildHttpEvents, parseHttpTarget, buildAssociationEvents, buildDot1xEvents, buildStpEvents, associatedAp, findPingTarget } from "./simulation";
+import { buildPingEvents, buildDhcpEvents, buildConnectEvents, buildStreamEvents, buildDatagramEvents, buildResolveEvents, buildHttpEvents, parseHttpTarget, buildAssociationEvents, buildDot1xEvents, buildStpEvents, associatedAp, findPingTarget } from "./simulation";
 import { buildScanEvents, buildSweepEvents, buildArpSpoofEvents, buildAttackEvents } from "./security/offensive/attacks";
 import { DEFAULT_BRIDGE_PRIORITY } from "./stp";
 import { stpOutcomeLines } from "./stp-run";
-import { neverSent, readPlan, socketsText, streamReport } from "./tcp-run";
+import { neverSent, readPlan, streamReport } from "./tcp-run";
+import { socketsText } from "./sockets";
+import { datagramReport } from "./udp-run";
 import {
   setHostIp, setHostGateway, setHostDns, setRouterInterfaceIp, addSwitchVlan, removeSwitchVlan,
   setSwitchPortVlan, setSwitchPortMode, setSwitchTrunkNative, modifySwitchTrunkAllowed, setSwitchMirror, setSwitchStp, addIdsRule,
@@ -517,11 +519,26 @@ function cmdStream(args: string[]): CommandResult {
   return ok(`TCP stream ${src.name} → ${dst}:${port} started: ${plan.text!.length} bytes.`);
 }
 
+const UDP_USAGE = "<src> <dst> <port> <text>";
+
+function cmdUdp(args: string[]): CommandResult {
+  const src = resolveDevice(args[0]);
+  if (typeof src === "string") return err(src);
+  const [, dst, portText, text] = args;
+  if (!dst || !portText || text == null || args.length > 4) return err(`udp: expected "udp ${UDP_USAGE}" (put text with spaces in quotes).`);
+  const busy = animatedRunBlockReason(); if (busy) return err(busy);
+  const port = Number(portText);
+  const setup = buildDatagramEvents(src, dst, port, text);
+  if (typeof setup === "string") return refused(src, setup, dst, "udp", port);
+  startSimulation(setup, src.id, targetIpFor(dst), "udp", port);
+  return ok(`UDP datagram ${src.name} → ${dst}:${port} started: ${setup.udp!.data.length} bytes.`);
+}
+
 function cmdSockets(args: string[]): CommandResult {
   const host = resolveDevice(args[0]);
   if (typeof host === "string") return err(host);
   if (!isHost(host.type)) return err(`sockets: ${host.name} is not a host.`);
-  return ok(...socketsText(state.simulation.tcp, host).split("\n"));
+  return ok(...socketsText(host).split("\n"));
 }
 
 function cmdHttp(args: string[]): CommandResult {
@@ -1038,6 +1055,20 @@ function cmdRun(args: string[]): CommandResult {
     out.output.splice(1, 0, ...rest);
     return out;
   }
+  if (mode === "udp") {
+    const src = resolveDevice(args[1]);
+    if (typeof src === "string") return err(src);
+    const [, , dst, portText, text] = args;
+    if (!dst || !portText || text == null || args.length > 5) return err(`run udp: expected "run udp ${UDP_USAGE}" (put text with spaces in quotes).`);
+    const port = Number(portText);
+    const setup = buildDatagramEvents(src, dst, port, text);
+    if (typeof setup === "string") return refused(src, setup, dst, "udp", port);
+    const r = runSimulationHeadless(setup, src.id, targetIpFor(dst), "udp", port, purpose, RUN_TRACE);
+    const [first, ...rest] = datagramReport(state.simulation);
+    const out = runOutput(r, `udp ${dst}:${port}: ${first} — ${r.steps} steps`, { from: src, target: dst, kind: "udp", port });
+    out.output.splice(1, 0, ...rest);
+    return out;
+  }
   if (mode === "http") {
     const src = resolveDevice(args[1]);
     if (typeof src === "string") return err(src);
@@ -1457,7 +1488,7 @@ const COMMANDS: Record<string, Handler> = {
   ip: cmdIp, gateway: cmdGateway, nameserver: cmdNameserver, mac: cmdMac, ssid: cmdSsid, interface: cmdInterface, route: cmdRoute,
   supplicant: cmdSupplicant, portauth: cmdPortAuth, radius: cmdRadius, ports: cmdPorts, dot1x: cmdDot1x, macsec: cmdMacsec,
   vlan: cmdVlan, port: cmdPort, managed: cmdManaged, role: cmdRole, rulelang: cmdRuleLang, stp: cmdStp, ospf: cmdOspf, rip: cmdRip, mirror: cmdMirror, web: cmdWeb, idsrule: cmdIdsRule, attack: cmdAttack, redteam: cmdRedteam, cli: cmdCli,
-  ping: cmdPing, dhcp: cmdDhcp, connect: cmdConnect, http: cmdHttp, stream: cmdStream, sockets: cmdSockets, associate: cmdAssociate, run: cmdRun, traceroute: cmdTraceroute, tracert: cmdTraceroute,
+  ping: cmdPing, dhcp: cmdDhcp, connect: cmdConnect, http: cmdHttp, stream: cmdStream, udp: cmdUdp, sockets: cmdSockets, associate: cmdAssociate, run: cmdRun, traceroute: cmdTraceroute, tracert: cmdTraceroute,
   play: cmdPlay, pause: cmdPause, step: cmdStep,
   stop: cmdStop, speed: cmdSpeed, seed: cmdSeed, why: cmdWhy,
   topology: cmdTopology, save: cmdSave, load: cmdLoad, undo: cmdUndo, redo: cmdRedo, export: cmdExport,
@@ -1502,10 +1533,11 @@ const HELP: Record<string, string> = {
   cli: "cli <device> <raw CLI command>",
   ping: "ping <src> <dst> (animated)", dhcp: "dhcp <host> (animated)", connect: `connect <src> <dst> <port> ${LOSE_USAGE} (animated TCP handshake; lose drops a named segment once: syn, syn-ack, ack — or every time, with :all)`,
   stream: `stream ${STREAM_USAGE} (animated: connect, send the text, close. Port 7 echoes it back)`,
-  sockets: "sockets <host> (the ports it listens on, and its TCP connections in this run or the last)",
+  udp: `udp ${UDP_USAGE} (animated: the text as one UDP datagram. "cli <dst> nc -u -l <port>" listens for it)`,
+  sockets: "sockets <host> (the ports it has open, and its TCP connections in this run or the last)",
   http: `http <src> <host>[:port][/path] [path] ${LOSE_USAGE} (animated HTTP GET over a TCP connection)`,
   associate: "associate <laptop> (animate the 802.11 join: probe/auth/assoc + WPA2 if secured)",
-  run: "run ping <src> <dst> | run connect <src> <dst> <port> | run stream <src> <dst> <port> <text> | run http <src> <host> | run resolve <src> <name> | run dhcp <host> | run associate <laptop> | run dot1x <host> | run stp [replay] | run ospf [router] | run rip [router] (headless, returns result)",
+  run: "run ping <src> <dst> | run connect <src> <dst> <port> | run stream <src> <dst> <port> <text> | run udp <src> <dst> <port> <text> | run http <src> <host> | run resolve <src> <name> | run dhcp <host> | run associate <laptop> | run dot1x <host> | run stp [replay] | run ospf [router] | run rip [router] (headless, returns result)",
   traceroute: "traceroute <src> <dst> (hop-by-hop via TTL)",
   play: "resume", pause: "pause", step: "advance one hop", stop: "stop", speed: "speed <ms-per-hop>",
   seed: "seed [<n>|off] — pin the run's random seed for reproducible ports/ids (default: clock)",

@@ -6,12 +6,13 @@ import type { Device, MutationResult } from "../types";
 import { state, sync, pushUndo } from "../state";
 import { isValidIpv4, isValidMac, normaliseMacAddress, parseIpv4Token, prefixOf, setPrefix } from "../utils";
 import { normaliseArpTable, ensureConfig } from "../normalise";
-import { buildPingEvents, buildDhcpEvents, buildConnectEvents, buildStreamEvents, buildResolveEvents, buildHttpEvents, parseHttpTarget, findPingTarget, hostnameToIp } from "../simulation";
+import { buildPingEvents, buildDhcpEvents, buildResolveEvents, buildHttpEvents, parseHttpTarget, findPingTarget, hostnameToIp } from "../simulation";
 import { startSimulation, runTraceroute, animatedRunBlockReason, STORM_DIAGNOSIS } from "../engine";
 import { applyHostname, setMacAddress, assignIpv4 } from "../devices";
 import { isHost } from "../device-registry";
 import { terminalLine } from "./core";
-import { readPlan, socketsText } from "../tcp-run";
+import { readNc, runJobCommand } from "./nc";
+import { socketsText } from "../sockets";
 import { refusalHint, hintLine } from "../hints";
 import type { FailedFlow } from "../hints";
 
@@ -208,8 +209,9 @@ export function runHostTerminalCommand(host: Device, command: string): void {
     return;
   }
 
-  if (/^(ss|netstat)(\s+-[a-z]+)?$/.test(lower)) {
-    terminalLine("", socketsText(state.simulation.tcp, host));
+  const sockets = lower.match(/^(?:ss|netstat)(?:\s+-([a-z]+))?$/);
+  if (sockets) {
+    terminalLine("", socketsText(host, sockets[1]));
     return;
   }
 
@@ -339,30 +341,18 @@ export function runHostTerminalCommand(host: Device, command: string): void {
     return;
   }
 
-  const ncMatch = command.match(/^nc\s+(?:-z\s+)?(\S+)\s+(\d+)$/i);
-  if (ncMatch) {
-    if (refuseIfRunning()) return;
-    const port = Number(ncMatch[2]);
-    const result = buildConnectEvents(host, ncMatch[1], port);
-    if (typeof result === "string") {
-      refuseFlow(host, result, ncMatch[1], "tcp", port);
-    } else {
-      startSimulation(result, host.id, resolvePingTargetIp(ncMatch[1]), "tcp", port);
-    }
-    return;
-  }
+  if (runJobCommand(host, command)) return;
 
-  // echo <text> | nc <host> <port> — connect, send the text, close.
-  const pipeMatch = command.match(/^echo\s+(?:-n\s+)?(?:"([^"]*)"|'([^']*)'|(.*?))\s*\|\s*nc\s+(?:-N\s+)?(\S+)\s+(\d+)$/);
-  if (pipeMatch) {
-    const [, double, single, bare, target, portText] = pipeMatch;
-    const plan = readPlan({ text: double ?? single ?? bare });
-    if (typeof plan === "string") { terminalLine("error", plan); return; }
-    if (refuseIfRunning()) return;
-    const port = Number(portText);
-    const result = buildStreamEvents(host, target, port, plan);
-    if (typeof result === "string") refuseFlow(host, result, target, "tcp", port);
-    else startSimulation(result, host.id, resolvePingTargetIp(target), "stream", port);
+  // nc …, or echo <text> | nc … (nc.ts)
+  const ncMatch = command.match(/^(?:echo\s+(?:-n\s+)?(?:"([^"]*)"|'([^']*)'|(.*?))\s*(\|)\s*)?nc(?:\s+(.*))?$/i);
+  if (ncMatch) {
+    const [, double, single, bare, pipe, args] = ncMatch;
+    const flow = readNc(host, args ?? "", command, pipe ? double ?? single ?? bare : null);
+    if (typeof flow === "string") terminalLine("error", flow);
+    if (flow == null || typeof flow === "string" || refuseIfRunning()) return;
+    const { setup, target, port, mode } = flow();
+    if (typeof setup === "string") refuseFlow(host, setup, target, mode === "udp" ? "udp" : "tcp", port);
+    else startSimulation(setup, host.id, resolvePingTargetIp(target), mode, port);
     return;
   }
 
@@ -450,8 +440,12 @@ export function hostHelpLines(): string[] {
     "  nslookup <name>               (DNS lookup)",
     "  nc -z <name|ipv4> <port>      (TCP connection test)",
     "  echo <text> | nc <name|ipv4> <port>  (send text over TCP; port 7 echoes it)",
+    "  echo <text> | nc -u <name|ipv4> <port>  (send text as one UDP datagram)",
+    "  nc -l [-u] [-k] <port> [&]    (open a TCP port, or with -u a UDP one, and show what arrives; Ctrl+C closes it)",
+    "  jobs                          (the listeners started with &)",
+    "  kill %<job>                   (close one of them)",
     "  curl http://<name|ipv4>[:port][/path]  (HTTP GET)",
-    "  ss -tan                       (listening ports and TCP connections)",
+    "  ss -tan                       (open ports and TCP connections; -u for UDP, -l for open ports only)",
     "  dhcp",
     "  clear"
   ];

@@ -116,7 +116,8 @@ Param keys and boolean values are case-insensitive. Adding a setting is a one-ro
 | `connect <src> <dst> <port> [lose <pieces>]` | Start an **animated** TCP connection: the three-way handshake, and whatever has to be sent again. `lose ack` loses a segment on purpose ([the pieces](src/tcp.md#using-it)). |
 | `http <src> <host>[:port][/path] [path] [lose <pieces>]` | Start an **animated** HTTP GET over a TCP connection. |
 | `stream <src> <dst> <port> <text> [mss <bytes>] [lose <pieces>]` | Start an **animated** transfer: connect, send the text, close. Port 7 echoes it back. `mss` sets how many bytes one segment carries. |
-| `sockets <host>` | The ports a host listens on and its TCP connections in the last run, as that host sees them. |
+| `udp <src> <dst> <port> <text>` | Start an **animated** UDP send: the text as one datagram. `cli <dst> nc -u -l <port>` listens for it ([netcat.md](src/netcat.md)). |
+| `sockets <host>` | The ports a host has open, the program behind each, and its TCP connections in the last run, as that host sees them. |
 | `associate <laptop>` | Animate the **802.11 join** to the laptop's access point: probe / open-system auth / association, plus the WPA2 4-way key handshake when the AP is secured. |
 | `dot1x <host>` | Animate the **802.1X** port authentication: EAPOL-Start → EAP-Identity → RADIUS Access-Request → Accept/Reject → EAP-Success/Failure. An `auto` port carries no data until it succeeds. |
 | `stp` | Animate the **spanning-tree** exchange from cold: every switch claims to be the root, and changes its mind as BPDUs reach it ([stp.md](src/stp.md#watching-it)). |
@@ -130,6 +131,7 @@ Param keys and boolean values are case-insensitive. Adding a setting is a one-ro
 | `run connect <src> <dst> <port> [lose <pieces>]` | **Headless** TCP connect → open / refused (RST) / timed out / open at one end only. `ok` only when both ends hold it to be open; `data.tcp` has the two ends. |
 | `run http <src> <host>[:port][/path] [path] [lose <pieces>]` | **Headless** HTTP GET over a TCP connection → the status and page title / no response / refused / timed out. |
 | `run stream <src> <dst> <port> <text> [mss <bytes>] [lose <pieces>]` | **Headless** transfer → bytes delivered, whether they were echoed, the time taken, retransmissions, and the state of each end. |
+| `run udp <src> <dst> <port> <text>` | **Headless** UDP send → which program received it, refused (ICMP Port Unreachable), or lost with no word to the sender. An `nc -l` finds its port open but shows nothing: a headless run only observes. |
 | `run associate <laptop>` | **Headless** 802.11 association → joined / did-not-complete + frame count. |
 | `run dot1x <host>` | **Headless** 802.1X authentication → authorised / failed + frame count. |
 | `run stp [replay]` | The same **headless** → whether it converged and when, the root, the blocked ports and the BPDU count; or why the switches never agreed. |

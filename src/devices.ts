@@ -4,6 +4,7 @@ import { dom } from "./dom";
 import { deviceSize, defaultDeviceConfig, ensureConfig, normaliseRouterInterfaces, normalisePortVlans, normalisePortModes, normaliseTrunkAllowedVlans, suspendedSwitchSettings } from "./normalise";
 import { clampPortCount, clampApPortCount, clampRouterPortCount, escapeHtml, randomMac, isValidHostname, MAX_PHYSICAL_PORT, deriveMac, normaliseMacAddress, clampFirewallPortCount, defaultBridgeMac, bridgeMacOf, prefixOf } from "./utils";
 import { quoteArg } from "./tokenize";
+import { closeListenersOf } from "./listeners";
 import { DEVICE_SPECS, USER_ADDABLE_TYPES, freshNameCounters, hasSingleNic, isHost, isDot1xSupplicant, defaultPortCount, isContainer, GROUP_MAX_SIZE } from "./device-registry";
 import { physicalAdjacency, reach, visibleOwner, projectCables, pairKey } from "./topology";
 
@@ -1006,7 +1007,7 @@ export function setDevicePower(device: Device, on: boolean): MutationResult {
     const changing = groupMembers(device).filter(member => !member.poweredOff !== on);
     if (!changing.length) return { ok: true, message: `Every workstation in ${device.name} is already powered ${on ? "on" : "off"}.`, warnings: [] };
     pushUndo();
-    for (const member of changing) member.poweredOff = !on;
+    for (const member of changing) { member.poweredOff = !on; closeListenersOf(member.id); }
     sync().recomputeStp();
     sync().syncPanel();
     sync().syncTerminal();
@@ -1015,6 +1016,7 @@ export function setDevicePower(device: Device, on: boolean): MutationResult {
   if (!device.poweredOff === on) return { ok: true, message: `${device.name} is already powered ${on ? "on" : "off"}.`, warnings: [] };
   pushUndo();
   device.poweredOff = !on;
+  closeListenersOf(device.id);
   sync().recomputeStp();
   sync().syncPanel();
   sync().syncTerminal();

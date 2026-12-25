@@ -1,6 +1,6 @@
 import type { EthernetFrame, ArpPayload, Ipv4Payload, IcmpPayload, IcmpOriginal, DhcpPayload, TcpPayload, TcpFlags, HttpInfo, DnsPayload, Dot11Payload, Dot11Subtype, Dot1xPayload, Dot1xSubtype, ConfigBpdu, OspfPayload, OspfLsaHeader, OspfLsa, RipPayload, RipEntry } from "./types";
 import { intToIpv4 } from "./utils";
-import { udpDatagram, applicationOf, DNS_PORT, DHCP_CLIENT_PORT, DHCP_SERVER_PORT, RIP_PORT, tcpFlagText } from "./transport/wire";
+import { udpDatagram, applicationOf, transportTuple, DNS_PORT, DHCP_CLIENT_PORT, DHCP_SERVER_PORT, RIP_PORT, tcpFlagText } from "./transport/wire";
 import { httpIn } from "./services/http";
 
 let frameCounter = 0;
@@ -158,6 +158,18 @@ export function createTcpSegment(
 ): EthernetFrame {
   const tcp: TcpPayload = { type: "tcp", srcPort, dstPort, flags, seq: 0, ack: 0, window: 8192, data: "", ...rest };
   const ipv4: Ipv4Payload = { type: "ipv4", srcIp, dstIp, ttl, protocol: 6, payload: tcp };
+  return { id: nextFrameId(), srcMac, dstMac, etherType: 0x0800, vlanTag, payload: ipv4 };
+}
+
+/** One UDP datagram of plain data (`nc -u`). */
+export function createUdpDatagram(
+  srcMac: string, dstMac: string,
+  srcIp: string, dstIp: string,
+  srcPort: number, dstPort: number,
+  data: string,
+  ttl = 64, vlanTag: number | null = null
+): EthernetFrame {
+  const ipv4: Ipv4Payload = { type: "ipv4", srcIp, dstIp, ttl, protocol: 17, payload: udpDatagram(srcPort, dstPort, { type: "bytes", data }) };
   return { id: nextFrameId(), srcMac, dstMac, etherType: 0x0800, vlanTag, payload: ipv4 };
 }
 
@@ -477,6 +489,10 @@ export function packetColumns(frame: EthernetFrame): PacketColumns {
     const names: Record<string, string> = { discover: "DHCP Discover", offer: "DHCP Offer", request: "DHCP Request", ack: "DHCP ACK" };
     return { src, dst, protocol: "DHCP", info: `${names[p.messageType] || "DHCP"} - Transaction ID ${dhcpXidText(p.transactionId)}`, tone: "dhcp" };
   }
+  if (p.type === "bytes") {
+    const ports = transportTuple(ipv4);
+    return { src, dst, protocol: "UDP", info: `${ports?.srcPort} → ${ports?.dstPort} Len=${p.data.length}`, tone: "udp" };
+  }
   if (p.type === "ospf") return { src, dst, protocol: "OSPF", info: ospfInfo(p), tone: "ospf" };
   if (p.type === "rip") return { src, dst, protocol: "RIPv2", info: ripInfo(p), tone: "rip" };
   return { src, dst, protocol: "IPv4", info: "", tone: "" };
@@ -508,6 +524,8 @@ export function frameLabel(frame: EthernetFrame): string {
       label = OSPF_SHORT_NAMES[p.packet];
     } else if (p.type === "rip") {
       label = p.command === "request" ? "RIP Request" : "RIP Response";
+    } else if (p.type === "bytes") {
+      label = "UDP data";
     } else if (p.type === "icmp") {
       label = p.icmpType === 8 ? "ICMP Echo"
         : p.icmpType === 11 ? "ICMP TTL Exceeded"
@@ -530,7 +548,7 @@ export function frameLabel(frame: EthernetFrame): string {
 // name in the list, so the mapping is self-documenting.
 const TONE_GLYPH: Record<string, string> = {
   arp: "A", icmp: "I", "icmp-reply": "I", tcp: "T", http: "H",
-  dns: "N", dhcp: "D", stp: "S", dot11: "W", dot1x: "X", macsec: "K", ospf: "O", rip: "R", bad: "✕",
+  dns: "N", dhcp: "D", stp: "S", dot11: "W", dot1x: "X", macsec: "K", ospf: "O", rip: "R", udp: "U", bad: "✕",
 };
 export function toneGlyph(tone: string): string { return TONE_GLYPH[tone] ?? "•"; }
 export function frameGlyph(frame: EthernetFrame): string { return toneGlyph(packetColumns(frame).tone); }
@@ -547,6 +565,7 @@ export function frameColor(frame: EthernetFrame): string {
   if (p.type === "dhcp") return "#a78bfa";    // violet
   if (p.type === "ospf") return "#f472b6";    // pink (OSPF)
   if (p.type === "rip") return "#c08457";     // tan (RIP)
+  if (p.type === "bytes") return "#94a3b8";  // slate (plain UDP data)
   if (p.type === "dns") return p.op === "response" && !p.address ? "#ef4444" : "#22d3ee"; // cyan (NXDOMAIN red)
   if (p.type === "tcp") {
     const http = httpIn(p.data);
@@ -626,6 +645,8 @@ export function frameCalloutLines(frame: EthernetFrame, prevFrame?: EthernetFram
       // The datagram's ports, so a NAT router's rewrite shows on the way through.
       line.push({ t: ` :${p.payload.dstPort}`, changed: chg("dstPort"), echoed }, { t: ` ←:${p.payload.srcPort}`, changed: chg("srcPort"), echoed });
       lines.push(line);
+    } else if (inner?.type === "bytes") {
+      lines.push([{ t: `UDP +${inner.data.length} ` }, { t: `:${p.payload.dstPort}`, changed: chg("dstPort") }, { t: ` ←:${p.payload.srcPort}`, changed: chg("srcPort") }]);
     } else if (inner?.type === "dhcp") {
       lines.push([{ t: `dhcp ${inner.messageType}` }]);
     } else if (inner?.type === "ospf") {

@@ -11,7 +11,7 @@ import { getDevice, linkedPortsFor } from "../devices";
 import { normaliseDhcpLeases } from "../normalise";
 import { sameSubnet, prefixOf, normaliseMacAddress, deriveMac, internetGatewayIp } from "../utils";
 import { createArpRequest, createArpReply, createIcmpEchoReply, createIcmpTimeExceeded, icmpOriginalOf, createDhcpOffer, createDhcpAck, BROADCAST_MAC, frameLabel } from "../frame";
-import { applicationOf } from "../transport/wire";
+import { applicationOf, transportTuple } from "../transport/wire";
 import { recordArpPoison } from "../security/offensive/engine-logic";
 import { routingLookup, buildRoutingTable } from "../routing";
 import { logStep, noteArpDrop, isGroupMac, learnRouterArp, ifaceName, holdForArp } from "./shared";
@@ -109,9 +109,10 @@ export function processAtInternet(device: Device, frame: EthernetFrame, fromDevi
       logStep(device, "sim-icmp", `Received ICMP Echo Request for the internet gateway (${ipv4.dstIp}) — sending Reply`);
       state.simulation.answeredBy = device.id;
       out.push({ frame: createIcmpEchoReply(cloudMac, frame.srcMac, ipv4.dstIp, ipv4.srcIp, 64, null, inner.sequence), toDeviceId: fromDeviceId });
-    } else if ((inner.type === "tcp" && inner.flags === "syn") || (inner.type === "dns" && inner.op === "query")) {
+    } else if ((inner.type === "tcp" && inner.flags === "syn") || (inner.type === "dns" && inner.op === "query") || inner.type === "bytes") {
       logStep(device, "sim-drop", inner.type === "tcp"
         ? `TCP SYN to ${ipv4.dstIp}:${inner.dstPort} — the internet gateway answers ping only, no service listens there; sending RST`
+        : inner.type === "bytes" ? `UDP data to ${ipv4.dstIp}:${transportTuple(ipv4)?.dstPort} — the internet gateway answers ping only, no service listens there; sending ICMP Port Unreachable`
         : `DNS query to ${ipv4.dstIp} — the internet gateway answers ping only, it runs no DNS service (UDP/53 closed); sending ICMP Port Unreachable`);
       const resp = rejectResponse(frame, ipv4, cloudMac, ipv4.dstIp, null, fromDeviceId, device.id);
       if (resp) out.push(resp);
@@ -416,12 +417,13 @@ function routeIpv4Frame(device: Device, frame: EthernetFrame, ifaces: RouterInte
         64, ingressIface.vlanTag ?? null, inner.sequence
       );
       outgoing.push({ frame: reply, toDeviceId: fromDeviceId });
-    } else if ((inner.type === "tcp" && inner.flags === "syn") || (inner.type === "dns" && inner.op === "query")) {
+    } else if ((inner.type === "tcp" && inner.flags === "syn") || (inner.type === "dns" && inner.op === "query") || inner.type === "bytes") {
       // INPUT accepted it, but nothing on the router listens — answer the way a
       // real kernel does (TCP RST / ICMP Port Unreachable), so `nc` reads
       // "refused" rather than timing out like a DROP would.
       logStep(device, "sim-drop", inner.type === "tcp"
         ? `TCP SYN to ${ipv4.dstIp}:${inner.dstPort} — no service listens on this port of the router, sending RST`
+        : inner.type === "bytes" ? `UDP data to ${ipv4.dstIp}:${transportTuple(ipv4)?.dstPort} — no service listens on this port of the router, sending ICMP Port Unreachable`
         : `DNS query to ${ipv4.dstIp} — the router runs no DNS service (UDP/53 closed), sending ICMP Port Unreachable`);
       const resp = rejectResponse(frame, ipv4, ingressIface.macAddress, selfIface.ipv4Address, ingressIface.vlanTag ?? null, fromDeviceId, device.id);
       if (resp) outgoing.push(resp);

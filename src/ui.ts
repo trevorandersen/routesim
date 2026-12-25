@@ -9,7 +9,7 @@ import { clearCssColorCache, escapeHtml, mutationText } from "./utils";
 import { syncPanel, syncOptionControls, syncNetworkPanel, setNetworkPanel, setInspectorWidth, startInspectorResize, moveInspectorResize, stopInspectorResize } from "./inspector";
 import {
   openTerminalFor, syncTerminal, submitTerminalCommand, handleTerminalKeydown, terminalLine, canOpenTerminal,
-  toggleDockTab, closeDock, handleDockTabClick, startDockResize, moveDockResize, stopDockResize,
+  toggleDockTab, closeDock, handleDockTabClick, startDockResize, moveDockResize, stopDockResize, interruptListener
 } from "./terminal";
 import { openConsole, consoleLine, submitConsoleCommand, handleConsoleKeydown } from "./console";
 import { clearedText } from "./commands";
@@ -137,17 +137,20 @@ function closeScenarioMenu(): void {
 
 // Ctrl+C in a terminal/console cancels a running (or paused) simulation, like a
 // shell sending SIGINT — echoes ^C and stops. Only intercepts when there's a sim
-// to interrupt (so an idle terminal's Ctrl+C, and Mac's Cmd+C copy, are untouched).
+// to interrupt (so an idle terminal's Ctrl+C, and Mac's Cmd+C copy, are untouched),
+// or, with no run, an `nc -l` that has this terminal to itself.
 function interruptSimOnCtrlC(event: KeyboardEvent, pane: "terminal" | "console"): boolean {
   if (event.key !== "c" || !event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return false;
   const status = state.simulation.status;
-  if (status !== "running" && status !== "paused") return false;
+  const run = status === "running" || status === "paused";
+  if (!run && !(pane === "terminal" && interruptListener())) return false;
   event.preventDefault();
   const input = pane === "terminal" ? dom.terminalInput : dom.consoleInput;
   const echo = `${input.value}^C`;
   input.value = "";
   if (pane === "terminal") terminalLine("", echo); else consoleLine("error", echo);
-  stopSimulation();   // syncTerminal unlocks the input (the lock follows sim.status)
+  if (run) stopSimulation();   // syncTerminal unlocks the input (the lock follows sim.status)
+  else syncTerminal();
   return true;
 }
 

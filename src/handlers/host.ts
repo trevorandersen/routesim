@@ -5,7 +5,7 @@
  * loop, link admission and the `PROCESSORS` map. Handlers never import
  * engine.ts, so the engine stays out of every import cycle. See docs/src/engine.md.
  */
-import type { EthernetFrame, ArpPayload, Ipv4Payload, DhcpPayload, TcpPayload, DnsPayload, DnsQueryRecord, Device, DeviceConfig } from "../types";
+import type { EthernetFrame, ArpPayload, Ipv4Payload, DhcpPayload, TcpPayload, DnsPayload, DnsQueryRecord, Device, DeviceConfig, FollowOn } from "../types";
 import { state } from "../state";
 import { assignIpv4 } from "../devices";
 import { normaliseDhcpLeases } from "../normalise";
@@ -18,7 +18,8 @@ import type { AttackContext } from "../security/offensive/engine-logic";
 import { logStep, hostNicDropsTagged, hostNicDropsForeign, learnArp, learnOnLinkArp, hostReplyPath, emitHostReply, hostHasReturnRoute } from "./shared";
 import type { OutgoingFrame } from "./shared";
 import { openConnection, receiveTcp, segmentLeft, tcpUnreachable } from "./tcp";
-import type { TcpFlow } from "./tcp";
+import { datagramToSelf, receiveDatagram, sendDatagram } from "./udp";
+import { listenerOn } from "../listeners";
 import { allocateServerDhcpIp } from "./dhcp";
 import { handleDot11, handleDot1x } from "./access";
 
@@ -148,7 +149,8 @@ export function processAtComputer(device: Device, frame: EthernetFrame, fromDevi
         // along the path (real ping prints this; the run still reads as failed).
         // Recorded apart from pingResponderIp, which traceroute reads as "the hop".
         const quoted = ipv4.payload.original;
-        const ours = quoted?.proto !== "udp" || (quoted.flowId === sim.dnsQuery?.srcPort && quoted.dstIp === sim.dnsQuery.serverIp);
+        const ours = quoted?.proto !== "udp" || (quoted.flowId === sim.dnsQuery?.srcPort && quoted.dstIp === sim.dnsQuery.serverIp)
+          || (quoted.flowId === sim.udp?.srcPort && quoted.dstIp === sim.pingTargetIp);
         if (device.id === sim.originDeviceId && ours) {
           sim.pingUnreachableFrom = ipv4.srcIp;
           logStep(device, "sim-icmp", `Received ICMP Destination Unreachable from ${ipv4.srcIp}`);
@@ -163,6 +165,10 @@ export function processAtComputer(device: Device, frame: EthernetFrame, fromDevi
       const dns = message;
       if (ipv4.dstIp !== config.ipv4Address) return outgoing; // not for us
       if (dns.op === "query") {
+        if (listenerOn(device.id, "udp", DNS_PORT)) {
+          logStep(device, "sim-udp", `DNS query for ${dns.name} — nc has UDP port ${DNS_PORT}: it takes the query, and cannot answer it`);
+          return outgoing;
+        }
         // A query sent to a host that is not a nameserver (a PC named in
         // resolv.conf by mistake). It used to vanish without a word — a stopped
         // dnsmasq was explained, a plain host was not. Nothing listens on
@@ -185,6 +191,9 @@ export function processAtComputer(device: Device, frame: EthernetFrame, fromDevi
         const followOn = takeDnsAnswer(device, config, dns.name, dns.address, frame.vlanTag);
         if (fromDeviceId) for (const f of followOn) outgoing.push({ frame: f, toDeviceId: fromDeviceId });
       }
+    } else if (message.type === "bytes") {
+      if (ipv4.dstIp !== config.ipv4Address || ipv4.payload.type !== "udp") return outgoing; // not for us
+      receiveDatagram(device, ipv4, ipv4.payload, message.data, frame, fromDeviceId, outgoing);
     } else if (message.type === "dhcp") {
       const dhcp = message;
       // Only process DHCP meant for this client
@@ -261,7 +270,7 @@ function takeDnsAnswer(device: Device, config: DeviceConfig, name: string, addre
   // has begun, so it cannot be refused: its diagnosis states it, in the words
   // the same flow is refused with when the address is typed (originBlocked).
   sim.originBlocked = followOn;
-  logStep(device, "sim-drop", `${followOn} — ${sim.resolveThen === "ping" ? "the ping" : "the connection"} to ${address} is not sent`);
+  logStep(device, "sim-drop", `${followOn} — ${sim.resolveThen === "ping" ? "the ping" : sim.resolveThen === "udp" ? "the datagram" : "the connection"} to ${address} is not sent`);
   return [];
 }
 
@@ -277,7 +286,7 @@ function takeDnsAnswer(device: Device, config: DeviceConfig, name: string, addre
 //
 // Only a lookup can lead on to something that does use the wire: the frames
 // that open the flow it was for are returned, for the caller to send.
-export function answerOwnAddress(device: Device, flow: "ping" | "dns" | TcpFlow, port: number | null): EthernetFrame[] {
+export function answerOwnAddress(device: Device, flow: "dns" | FollowOn, port: number | null): EthernetFrame[] {
   const sim = state.simulation;
   const config = device.config;
   const ip = config.ipv4Address || "";
@@ -303,6 +312,7 @@ export function answerOwnAddress(device: Device, flow: "ping" | "dns" | TcpFlow,
     logStep(device, "sim-icmp", `${own} — answered by ${device.name} itself, nothing is sent on the wire`);
     return [];
   }
+  if (flow === "udp") { datagramToSelf(device); return []; }
   return openConnection(device, ip, port ?? 80, flow);
 }
 
@@ -312,7 +322,7 @@ export function answerOwnAddress(device: Device, flow: "ping" | "dns" | TcpFlow,
 // a gateway outside the host's subnet (consolidation review 1) — with the real
 // frame buffered behind an ARP request when the MAC is unknown. A string is the
 // refusal, worded as the builders word it.
-function buildFollowOnFrames(device: Device, config: DeviceConfig, dstIp: string, then: "ping" | TcpFlow, port: number | null, vlanTag: number | null): EthernetFrame[] | string {
+function buildFollowOnFrames(device: Device, config: DeviceConfig, dstIp: string, then: FollowOn, port: number | null, vlanTag: number | null): EthernetFrame[] | string {
   const sim = state.simulation;
   // The origin host just received a DNS answer addressed to it, so both are set
   // (the `|| ""` is the same fallback the other host handlers use).
@@ -321,6 +331,7 @@ function buildFollowOnFrames(device: Device, config: DeviceConfig, dstIp: string
   const route = hostRoute(config, dstIp);
   if (route.via === "unreachable") return `Network is unreachable (${route.reason})`;
   const nextHopIp = route.via === "local" ? dstIp : route.nextHop;   // "local" is answered before this is asked (takeDnsAnswer)
+  if (then === "udp") return sendDatagram(device, dstIp, vlanTag);
   if (then !== "ping") return openConnection(device, dstIp, port ?? 80, then);
   const make = (dstMac: string) => createIcmpEchoRequest(srcMac, dstMac, srcIp, dstIp, 64, vlanTag);
   const arpEntry = (config.arpTable || []).find((e) => e.ipv4Address === nextHopIp);

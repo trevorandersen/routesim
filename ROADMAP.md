@@ -177,9 +177,11 @@ committed scope — it's a menu for "what next".
 > (2026-12, v0.10.0-alpha).** DNS, DHCP and RIP travel in UDP
 > datagrams with real ports, which NAT, firewalls, sniffing and filters all
 > read. TCP connections keep their own state at each end, send lost segments
-> again and carry byte streams ([docs/src/tcp.md](docs/src/tcp.md)). **Later:**
-> connections left open and typed into, a general UDP command, and scenario
-> goals about a transfer ([docs/src/transport.md](docs/src/transport.md#status)).
+> again and carry byte streams ([docs/src/tcp.md](docs/src/tcp.md)). Since then
+> `nc -l` opens a TCP or UDP port in a terminal and `nc -u` sends a datagram
+> ([docs/src/netcat.md](docs/src/netcat.md)). **Later:** connections left open
+> and typed into, a UDP echo service, and scenario goals about a transfer
+> ([docs/src/transport.md](docs/src/transport.md#status)).
 
 ### Requested features (GitHub issues, 2026-11)
 

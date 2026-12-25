@@ -131,6 +131,7 @@ describe("import graph — the engine is out of the cycles (R106)", () => {
     expect([...reach("transport/endpoint.ts")]).toEqual(["transport/tcp.ts"]);
     expect([...reach("services/tcp-apps.ts")].sort()).toEqual(["services/http.ts", "transport/wire.ts"]);
     expect([...reach("run-clock.ts")]).toEqual(["clock.ts"]);
+    expect([...reach("udp-run.ts")]).toEqual([]);
   });
 
   // If the bridge could reach the network it is part of, a decision could rest on

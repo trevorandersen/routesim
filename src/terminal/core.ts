@@ -9,7 +9,7 @@
  * are the dock's tabs; `state.terminal` always points at the session shown in
  * the terminal pane.
  */
-import type { Device, DeviceType, DockTab, TerminalSession, TerminalLine } from "../types";
+import type { Device, DeviceType, DockTab, NcListener, TerminalSession, TerminalLine } from "../types";
 import { state, sync, freshTerminalSession, sessionFor, appendSessionLine, undoMark, retractEmptyUndo } from "../state";
 import { dom } from "../dom";
 import { escapeHtml } from "../utils";
@@ -23,6 +23,8 @@ import { runFirewallTerminalCommand } from "./firewall";
 import { runIdsTerminalCommand } from "./ids";
 import { runAttackerTerminalCommand } from "./attacker";
 import { completeShellLine, hostShellHelpLines } from "./completion";
+import { foregroundListener } from "../listeners";
+import { interruptListener } from "./nc";
 import { RUN_BUSY, animatedRunBlockReason, takePreemptionNote } from "../engine";
 
 // While true, lines pushed are flagged `injected` — the simulator typed them
@@ -285,6 +287,13 @@ export function runTerminalCommand(rawCommand: string): TerminalCommandResult {
     terminalLine("error", poweredOffNote(host));
     return { ok: false, lines: state.terminal.lines.slice(-1) };
   }
+  // `nc -l` has the shell until Ctrl+C, which the console's `cli` types as ^C.
+  const listener = foregroundListener(state.terminal);
+  if (listener && command.toLowerCase() !== "clear") {
+    if (command === "^C") { interruptListener(); terminalLine("", "^C"); return { ok: true, lines: state.terminal.lines.slice(-1) }; }
+    terminalLine("error", listenerNote(listener));
+    return { ok: false, lines: state.terminal.lines.slice(-1) };
+  }
   if (host.type === "router") reconcileRouterSession(state.terminal, host);   // before the echo, so it shows the real prompt
   terminalLine("command", `${terminalPromptText(host)} ${command}`);
   // A command here can stop another run (a ping preempting a network boot, a
@@ -319,6 +328,8 @@ export function runTerminalCommand(rawCommand: string): TerminalCommandResult {
 function terminalBusy(): boolean {
   return animatedRunBlockReason() !== null && state.terminal.deviceId === state.simulation.originDeviceId;
 }
+
+const listenerNote = (l: NcListener) => `nc has this shell while it listens on ${l.protocol.toUpperCase()} port ${l.port} — Ctrl+C closes it (start it with & to keep the shell free).`;
 
 // The one refusal a powered-off device gives, whether its terminal is being
 // opened or a command is typed into a session opened earlier.
@@ -366,12 +377,13 @@ export function syncTerminal(): void {
   // was set once by the command and cleared again at the end of the same
   // submit. readOnly rather than disabled: a disabled input can't keep focus or
   // see Ctrl+C, which is how the learner interrupts the run.
-  const busy = terminalBusy();
+  const busy = terminalBusy(), listener = foregroundListener(state.terminal);
   dom.terminalInput.disabled = !activeHost;
-  dom.terminalInput.readOnly = busy;
+  dom.terminalInput.readOnly = busy || !!listener;
   dom.terminalInput.placeholder = !activeHost ? "Select a device"
     : activeHost.poweredOff ? `${activeHost.name} is powered off — power it on to use this shell`
     : busy ? `Simulation ${state.simulation.status === "paused" ? "paused" : "running"} — Ctrl+C to stop`
+    : listener ? `Listening on ${listener.protocol.toUpperCase()} port ${listener.port} — Ctrl+C to close it`
     : activeHost.type === "router" ? "?" : "help";
   dom.terminalOutput.innerHTML = state.terminal.lines.length
     ? state.terminal.lines.map(line => (

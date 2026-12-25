@@ -322,8 +322,8 @@ describe("what a learner sees", () => {
     script(`${LAN}\nports B 7,22`);
     run("run connect A B 22");
     expect(exec("sockets B").output.map(l => l.replace(/10\.0\.0\.1:\d+/, "A").split(/\s{2,}/))).toEqual([
-      ["State", "Unacked", "Local", "Peer", "Program"], ["LISTEN", "*:7", "*:*"], ["LISTEN", "*:22", "*:*"],
-      ["ESTABLISHED", "0", "10.0.0.2:22", "A", "no service"]]);
+      ["Proto", "State", "Unacked", "Local", "Peer", "Program"], ["tcp", "LISTEN", "*:7", "*:*", "echo"], ["tcp", "LISTEN", "*:22", "*:*"],
+      ["tcp", "ESTABLISHED", "0", "10.0.0.2:22", "A", "no service"], ["udp", "UNCONN", "*:53", "*:*", "dnsmasq"]]);
     exec("cli A ss -tan");
     const shell = (sessionFor(dev("A").id)?.lines ?? []).map(l => l.text).join("\n");
     expect(shell).toMatch(/ESTABLISHED +0 +10\.0\.0\.1:\d+ +10\.0\.0\.2:22 +nc/);

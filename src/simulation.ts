@@ -1,4 +1,4 @@
-import type { ConnectionPlan, DnsQueryRecord, SimEvent, EthernetFrame, Device, NamedRouterIface, OspfRunState, RipRunState } from "./types";
+import type { ConnectionPlan, DnsQueryRecord, FollowOn, UdpSend, SimEvent, EthernetFrame, Device, NamedRouterIface, OspfRunState, RipRunState } from "./types";
 import { state } from "./state";
 import { getDevice, linkedPortsFor, linksFor, linkAuthorizedForData, linkDataBlockReason, linkName, linkPortName, dot1xLinkInfo, isPhysicalLink, switchPortCarries } from "./devices";
 import { runStpConvergence, readTopology, topologyBefore } from "./stp";
@@ -8,6 +8,7 @@ import { isValidIpv4, sameSubnet, prefixOf, hostRoute, deriveMac, networkOf, pre
 import { createArpRequest, createArpReply, createIcmpEchoRequest, createDhcpDiscover, createDnsQuery, createDot11Frame, createDot1xFrame, BROADCAST_MAC } from "./frame";
 import { simRandomInt, ephemeralPort, seedSimRng } from "./prng";
 import { isHost, isDot1xSupplicant } from "./device-registry";
+import { octets } from "./transport/wire";
 
 export interface PingSetup {
   events: SimEvent[];
@@ -15,13 +16,15 @@ export interface PingSetup {
   // Present when the flow starts with a DNS resolution: the name being
   // resolved and the follow-on flow ("ping"/"tcp"/"http") the origin should
   // launch once the answer arrives (null = bare lookup, e.g. nslookup).
-  dns?: { name: string; then: "ping" | "tcp" | "http" | "stream" | null; port: number | null; query?: DnsQueryRecord };
+  dns?: { name: string; then: FollowOn | null; port: number | null; query?: DnsQueryRecord };
   // The requested path for an HTTP flow (mode "http").
   httpPath?: string;
   // The TCP connection to open as the run starts (openConnection,
   // handlers/tcp.ts, which makes its frames), and how to go about it.
   open?: { ip: string; port: number };
   plan?: ConnectionPlan;
+  // The one datagram of a UDP run (mode "udp"): to `open.ip`, or to what `dns` resolves to.
+  udp?: Pick<UdpSend, "srcPort" | "dstPort" | "data">;
   // The host is reaching its OWN address — as the destination, or (with `dns`)
   // as its nameserver: the builder has no frames to give, and that leg is
   // settled the moment the run starts (answerOwnAddress, handlers/host.ts). A
@@ -319,6 +322,21 @@ export function buildStreamEvents(source: Device, targetText: string, port: numb
   return setup;
 }
 
+/** The most data one datagram carries here: a 1,500-byte packet less its IP and UDP headers. */
+export const MAX_DATAGRAM = 1472;
+
+/** `echo text | nc -u <host> <port>`: the text as one UDP datagram (mode "udp"). */
+export function buildDatagramEvents(source: Device, targetText: string, port: number, text: string, srcPort?: number): PingSetup | string {
+  const data = octets(text);
+  if (data.length > MAX_DATAGRAM) return `nc: ${data.length} bytes do not fit in one datagram (at most ${MAX_DATAGRAM}) — UDP does not cut data into segments, and packets are not fragmented here`;
+  // Everything a connection is refused for before it starts refuses this too.
+  const setup = buildConnectEvents(source, targetText, port);
+  if (typeof setup === "string") return setup;
+  delete setup.plan;
+  if (setup.dns) setup.dns.then = "udp";
+  return { ...setup, udp: { srcPort: srcPort ?? ephemeralPort(), dstPort: port, data } };
+}
+
 /**
  * Builds the initial events for an HTTP request: the TCP three-way handshake to
  * the web port (default 80), after which the client's program sends the GET
@@ -360,7 +378,7 @@ export function buildHttpEvents(source: Device, targetText: string, port = 80, p
  * the answer arrives — "ping"/"tcp" for ping/nc-by-name, null for a bare
  * lookup (nslookup). The engine handles the response (engine.ts).
  */
-export function buildResolveEvents(source: Device, name: string, then: "ping" | "tcp" | "http" | "stream" | null = null, port: number | null = null): PingSetup | string {
+export function buildResolveEvents(source: Device, name: string, then: FollowOn | null = null, port: number | null = null): PingSetup | string {
   const off = originRefusal(source); if (off) return off;   // a powered-off machine sends nothing (review D16)
   seedSimRng();   // reseed the run's PRNG (the DNS transaction id draws from it)
   if (!source.config?.ipv4Address) return `${source.name}: eth0 has no IPv4 address.`;

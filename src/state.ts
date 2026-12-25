@@ -101,6 +101,7 @@ export function freshSimulationState(): AppState["simulation"] {
     transits: [],
     pendingArp: {},
     tcp: newTcpRun(),
+    udp: null,
     clock: null,
     speed: 1000,
     autoPlay: true,

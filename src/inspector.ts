@@ -1207,6 +1207,8 @@ export function renderFramePanel(frame: EthernetFrame): void {
         rows.push(["HTTP response", `HTTP/1.1 ${http.status ?? ""} ${http.statusText || ""}`.trim()]);
         if (http.title) rows.push(["Page title", http.title]);
       }
+    } else if (inner.type === "bytes") {
+      rows.push(["Data", inner.data ? `${inner.data.length} byte${inner.data.length === 1 ? "" : "s"}: ${quoted(inner.data, 60)}` : "none (an empty datagram)"]);
     } else if (inner.type === "dhcp") {
       rows.push(["DHCP message", inner.messageType], ["Transaction id", dhcpXidText(inner.transactionId)], ["Client MAC", inner.clientMac]);
       // What the client asks for (Request) and which server it is talking to

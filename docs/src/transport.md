@@ -10,7 +10,7 @@ What is built, and what is not, is in [Status](#status).
 ## A UDP message is a datagram
 
 ```ts
-UdpDatagram = { type: "udp", srcPort, dstPort, body: DnsPayload | DhcpPayload | RipPayload }
+UdpDatagram = { type: "udp", srcPort, dstPort, body: DnsPayload | DhcpPayload | RipPayload | BytesPayload }
 ```
 
 | Service | Client → server | Server → client |
@@ -63,8 +63,8 @@ The module imports nothing at run time. `tests/architecture.test.ts` holds it to
 | Slice of the design | State |
 |---|---|
 | 1 · UDP vertical slice | Built, as above |
-| 2 · Datagram services | DHCP and RIP carry real ports. A general UDP command, echo and sink services, and UDP goals are not built |
+| 2 · Datagram services | DHCP and RIP carry real ports. `nc -u` sends a datagram and `nc -l -u` takes one ([netcat.md](netcat.md)). A UDP echo service and UDP goals are not built |
 | 3 · Scheduling | Built ([scheduler.md](scheduler.md)). Spanning tree and every TCP run use it, with the ARP and DNS that go before one. Ping, DHCP and a lookup on its own still go hop by hop with no clock |
 | 4 · Stateful TCP | Built ([tcp.md](tcp.md)) |
-| 5 · Streams | Built, as a run: `stream`, `echo … \| nc`. There is no scenario goal about a transfer |
-| 6 · Interactive lab | Not built. A connection lasts as long as its run; none can be left open and typed into |
+| 5 · Streams | Built, as a run: `stream`, `echo … \| nc`, and `nc -l` to receive it. There is no scenario goal about a transfer |
+| 6 · Interactive lab | Not built. A listening port stays open between runs, but a connection lasts as long as its run; none can be typed into |

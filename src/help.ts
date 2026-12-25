@@ -37,7 +37,7 @@ export interface SettingGroup {
 // Ordered roughly by the ribbon tool groups. Titles + icons are pulled from
 // DEVICE_SPECS at render time, so only the description lives here.
 export const DEVICE_DOCS: DeviceDoc[] = [
-  { type: "computer", body: "A general-purpose host with a single NIC. Give it an IP, gateway and DNS from the inspector or its Linux terminal (`ip addr`, `ip route`, `/etc/resolv.conf`), then run `ping`, `arp -n`, `nslookup`, `curl`, `nc`, `ss`, and `traceroute`. In the terminal, Tab completes a command, a file path or a device name (press it twice to list the choices); on an empty line Tab moves on as usual." },
+  { type: "computer", body: "A general-purpose host with a single NIC. Give it an IP, gateway and DNS from the inspector or its Linux terminal (`ip addr`, `ip route`, `/etc/resolv.conf`), then run `ping`, `arp -n`, `nslookup`, `curl`, `nc`, `ss`, and `traceroute`. `nc -l 5000` opens a port and shows what arrives. In the terminal, Tab completes a command, a file path or a device name (press it twice to list the choices); on an empty line Tab moves on as usual." },
   { type: "group", body: "One element standing for a set of client PCs — a room of workstations without a screen full of icons. Each workstation is a real PC with its own address, cable and terminal; the group only draws them as one. Connect the group to a switch and every workstation gets its own cable, drawn as a single line marked with the count. If the switch runs out of free ports the rest stay uncabled, so connect the group to a second switch. Workstations start with no address: Request addresses (DHCP) in the group's panel asks for a lease on each in turn. Change the count there, open any workstation from the list, or ungroup it back into separate PCs." },
   { type: "laptop", body: "A WiFi-only host. Instead of a cable it associates to an access point whose SSID (and password, if secured) matches — otherwise it behaves exactly like a client PC on the wired LAN it reaches through the AP." },
   { type: "kali", body: "A hand-driven pentest workstation. Its terminal is an ordinary Linux shell plus `nmap -sS` (SYN port scan), `nmap -sn` (ping sweep) and `arpspoof` — you launch the attacks yourself, one command at a time. With `sysctl -w net.ipv4.ip_forward=1` it becomes a transparent man-in-the-middle: a poisoned victim's traffic is relayed on to its real destination instead of dropped, so the connection keeps working while you watch it." },
@@ -106,7 +106,7 @@ export const SETTING_GROUPS: SettingGroup[] = [
     items: [
       { id: "sim-play", title: "Play / Pause", body: "Start, or pause and resume, the animated run. From an idle network it first boots any unconfigured cabled hosts (per the Network-boot settings above)." },
       { id: "sim-step", title: "Step", body: "Advance the simulation one hop at a time — watch a single frame move from one device to the next." },
-      { id: "sim-stop", title: "Stop", body: "End the run and reset it to idle. `Ctrl+C` in a device terminal or the console does the same." },
+      { id: "sim-stop", title: "Stop", body: "End the run and reset it to idle. `Ctrl+C` in a device terminal or the console does the same. With no run going, `Ctrl+C` closes the port that `nc -l` holds open in that terminal." },
       { id: "sim-speed", title: "Speed (ms / hop)", body: "How long each hop's animation takes. A link's own latency stretches its frames further, so a WAN link visibly crawls." },
     ],
   },

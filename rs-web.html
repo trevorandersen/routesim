@@ -755,7 +755,7 @@
     }
 
     .dock-pane-log {
-      grid-template-rows: 32px minmax(0, 1fr);
+      grid-template-rows: minmax(32px, auto) minmax(0, 1fr);   /* the toolbar wraps on a narrow screen */
     }
 
     .simlog-toolbar {
@@ -2038,6 +2038,7 @@
     .terminal-line.sim-stp   { color: #a5b4fc; }
     .terminal-line.sim-ospf  { color: #f9a8d4; }
     .terminal-line.sim-rip   { color: #d6a77a; }
+    .terminal-line.sim-udp   { color: #cbd5e1; }
     .terminal-line.sim-ids   { color: #fb7185; }
     .terminal-line.sim-attack { color: #f43f5e; }
 
@@ -2069,6 +2070,7 @@
     .sim-log-line.sim-stp     { color: #a5b4fc; }
     .sim-log-line.sim-ospf    { color: #f9a8d4; }
     .sim-log-line.sim-rip     { color: #d6a77a; }
+    .sim-log-line.sim-udp     { color: #cbd5e1; }
     .sim-log-line.sim-ids     { color: #fb7185; }
     .sim-log-line.sim-attack  { color: #f43f5e; }
 
@@ -2153,6 +2155,7 @@
     .pkt-stp        td { color: #a5b4fc; }
     .pkt-ospf       td { color: #f9a8d4; }
     .pkt-rip        td { color: #d6a77a; }
+    .pkt-udp        td { color: #cbd5e1; }
     .pkt-macsec     td { color: #5eead4; font-style: italic; }
     .pkt-bad        td { color: #f87171; }
     .pkt-row td.pkt-num,
@@ -3201,7 +3204,7 @@ Content-Length: ${content.length}\r
       this.port = port;
     }
     port;
-    name = "no service";
+    name = NO_SERVICE;
     arrived(_data, stream) {
       const got = readMessage(this.received);
       if (got.state === "message" && got.http.kind === "request") stream.say("sim-drop", `HTTP ${got.http.method} ${got.http.path} on port ${this.port} \u2014 no web service (no response)`);
@@ -3279,6 +3282,22 @@ Content-Length: ${content.length}\r
       this.close();
     }
   };
+  var NcServer = class extends Program {
+    constructor(shell) {
+      super();
+      this.shell = shell;
+    }
+    shell;
+    name = "nc";
+    opened() {
+      this.shell.accepted();
+    }
+    arrived(data, stream) {
+      stream.say("sim-tcp", `nc shows ${quoted(data)}`);
+      this.shell.show(this.received);
+    }
+  };
+  var NO_SERVICE = "no service";
   function serviceOn(port, config, device) {
     if (port === HTTP_PORT && config.httpEnabled) return new WebServer(config.httpTitle || `${device} \u2014 RouteSim web server`);
     if (port === ECHO_PORT) return new Echo();
@@ -3810,22 +3829,16 @@ Content-Length: ${content.length}\r
     if (sim.tcpRefused) return [`nc: connect to ${to} (tcp) failed: Connection refused`];
     if (!o || o.connectedAt == null || !o.transfer) return [`nc: connect to ${to} (tcp) failed: Operation timed out`];
     const { transfer: t, client, server } = o, resent = client.resent + (server?.resent ?? 0);
+    const unread = server?.program === NO_SERVICE ? [`Nothing on ${server.device} reads port ${sim.tcpTargetPort}: "nc -l ${sim.tcpTargetPort}" in its terminal would show the text.`] : [];
     return [
       `${t.delivered} of ${count(t.sent, "byte")} delivered to ${server?.device ?? to}${t.echoed ? " and echoed back" : ""} in ${o.elapsed} ms (${count(resent, "retransmission")})`,
-      `At the end: ${client.device} ${stateText(client)}${server ? `, ${server.device} ${stateText(server)}` : ""}`
+      `At the end: ${client.device} ${stateText(client)}${server ? `, ${server.device} ${stateText(server)}` : ""}`,
+      ...unread
     ];
   }
   var ENDINGS = { refused: "refused", reset: "reset by the other end", unreachable: "unreachable", timeout: "gave up: no acknowledgement", stalled: "gave up: no room at the other end", aborted: "lost with its device" };
   var stateText = (end) => end.ending && ENDINGS[end.ending] ? `${end.state} (${ENDINGS[end.ending]})` : end.state;
   var neverSent = (pieces) => `Not lost, because the run never sent ${pieces.length > 1 ? "them" : "it"}: ${pieces.join(", ")}.`;
-  function socketsText(run2, device) {
-    const ports = device.config?.openPorts, rows = [["State", "Unacked", "Local", "Peer", "Program"]];
-    if (!Array.isArray(ports)) rows.push(["LISTEN", "", "*:* (any port)", "*:*", ""]);
-    else for (const port of ports) rows.push(["LISTEN", "", `*:${port}`, "*:*", ""]);
-    for (const end of connectionsOf(run2, device.id)) rows.push([stateText(end), `${end.unacknowledged}`, end.local, end.remote, end.program]);
-    const widths = rows[0].map((_, i) => Math.max(...rows.map((row) => row[i].length)));
-    return rows.map((row) => row.map((cell, i) => cell.padEnd(widths[i])).join("  ").trimEnd()).join("\n");
-  }
   var PIECES = /^(syn|syn-ack|ack|data|fin|server-ack|reply|server-fin)(:([1-9]\d*|all))?$/;
   var MOST_BYTES = 16384;
   var MOST_SEGMENTS = 64;
@@ -5158,6 +5171,7 @@ Content-Length: ${content.length}\r
       transits: [],
       pendingArp: {},
       tcp: newTcpRun(),
+      udp: null,
       clock: null,
       speed: 1e3,
       autoPlay: true,
@@ -6074,6 +6088,56 @@ Content-Length: ${content.length}\r
     return `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
   }
 
+  // src/listeners.ts
+  var listenersOf = (deviceId) => sessionFor(deviceId)?.listeners ?? [];
+  var listenerOn = (deviceId, protocol, port) => listenersOf(deviceId).find((l) => l.protocol === protocol && l.port === port && l.client == null);
+  var foregroundListener = (session) => session.listeners?.find((l) => !l.background);
+  function udpServices(device) {
+    const config = device.config;
+    return [
+      ...device.type === "server" && config?.dnsmasqRunning !== false ? [{ port: DNS_PORT, program: "dnsmasq" }] : [],
+      ...device.type === "server" && config?.dnsmasqRunning !== false && config?.dhcpRangeStart ? [{ port: DHCP_SERVER_PORT, program: "dnsmasq" }] : [],
+      ...config?.ipSource === "dhcp" ? [{ port: DHCP_CLIENT_PORT, program: "dhclient" }] : []
+    ];
+  }
+  var acceptsTcp = (device, port) => !Array.isArray(device.config?.openPorts) || device.config.openPorts.includes(port);
+  function portHolder(device, protocol, port) {
+    if (listenersOf(device.id).some((l) => l.protocol === protocol && l.port === port)) return "nc";
+    if (protocol === "udp") return udpServices(device).find((s) => s.port === port)?.program ?? null;
+    const service = acceptsTcp(device, port) ? serviceOn(port, device.config ?? {}, device.name).name : NO_SERVICE;
+    return service === NO_SERVICE ? null : service;
+  }
+  function addListener(session, wanted) {
+    const listeners = session.listeners ??= [];
+    const listener = { ...wanted, job: Math.max(0, ...listeners.map((l) => l.job)) + 1, client: null };
+    listeners.push(listener);
+    return listener;
+  }
+  function removeListener(session, listener) {
+    session.listeners = session.listeners?.filter((l) => l !== listener);
+  }
+  function closeListenersOf(deviceId) {
+    const session = sessionFor(deviceId);
+    if (session?.listeners?.length) session.listeners = [];
+  }
+  function endServedListeners() {
+    for (const session of state.terminalSessions) {
+      for (const l of session.listeners?.filter((l2) => l2.client != null) ?? []) {
+        removeListener(session, l);
+        if (l.background) appendSessionLine(session, { kind: "muted", text: `[${l.job}]+  Done    ${l.command}` });
+      }
+    }
+  }
+  function showInShell(deviceId, received, line = null) {
+    const session = sessionFor(deviceId);
+    if (!session) return null;
+    const text2 = textOf(received).replace(/\n$/, "");
+    if (line) line.text = text2;
+    else appendSessionLine(session, line = { kind: "", text: text2 });
+    sync().syncTerminal();
+    return line;
+  }
+
   // src/devices.ts
   function deviceNamed(name, self) {
     const lower = String(name).toLowerCase();
@@ -6677,7 +6741,10 @@ Content-Length: ${content.length}\r
       const changing = groupMembers(device).filter((member) => !member.poweredOff !== on);
       if (!changing.length) return { ok: true, message: `Every workstation in ${device.name} is already powered ${on ? "on" : "off"}.`, warnings: [] };
       pushUndo();
-      for (const member of changing) member.poweredOff = !on;
+      for (const member of changing) {
+        member.poweredOff = !on;
+        closeListenersOf(member.id);
+      }
       sync().recomputeStp();
       sync().syncPanel();
       sync().syncTerminal();
@@ -6686,6 +6753,7 @@ Content-Length: ${content.length}\r
     if (!device.poweredOff === on) return { ok: true, message: `${device.name} is already powered ${on ? "on" : "off"}.`, warnings: [] };
     pushUndo();
     device.poweredOff = !on;
+    closeListenersOf(device.id);
     sync().recomputeStp();
     sync().syncPanel();
     sync().syncTerminal();
@@ -8442,6 +8510,10 @@ Content-Length: ${content.length}\r
     const ipv4 = { type: "ipv4", srcIp, dstIp, ttl, protocol: 6, payload: tcp };
     return { id: nextFrameId(), srcMac, dstMac, etherType: 2048, vlanTag, payload: ipv4 };
   }
+  function createUdpDatagram(srcMac, dstMac, srcIp, dstIp, srcPort, dstPort, data, ttl = 64, vlanTag = null) {
+    const ipv4 = { type: "ipv4", srcIp, dstIp, ttl, protocol: 17, payload: udpDatagram(srcPort, dstPort, { type: "bytes", data }) };
+    return { id: nextFrameId(), srcMac, dstMac, etherType: 2048, vlanTag, payload: ipv4 };
+  }
   var dnsIdCounter = 0;
   var UNASSIGNED_CLIENT_PORT = 4e4;
   function createDnsQuery(srcMac, dstMac, srcIp, dstIp, name, id = ++dnsIdCounter, ttl = 64, vlanTag = null, srcPort = UNASSIGNED_CLIENT_PORT) {
@@ -8699,6 +8771,10 @@ Content-Length: ${content.length}\r
       const names = { discover: "DHCP Discover", offer: "DHCP Offer", request: "DHCP Request", ack: "DHCP ACK" };
       return { src, dst, protocol: "DHCP", info: `${names[p.messageType] || "DHCP"} - Transaction ID ${dhcpXidText(p.transactionId)}`, tone: "dhcp" };
     }
+    if (p.type === "bytes") {
+      const ports = transportTuple(ipv4);
+      return { src, dst, protocol: "UDP", info: `${ports?.srcPort} \u2192 ${ports?.dstPort} Len=${p.data.length}`, tone: "udp" };
+    }
     if (p.type === "ospf") return { src, dst, protocol: "OSPF", info: ospfInfo(p), tone: "ospf" };
     if (p.type === "rip") return { src, dst, protocol: "RIPv2", info: ripInfo(p), tone: "rip" };
     return { src, dst, protocol: "IPv4", info: "", tone: "" };
@@ -8727,6 +8803,8 @@ Content-Length: ${content.length}\r
         label = OSPF_SHORT_NAMES[p.packet];
       } else if (p.type === "rip") {
         label = p.command === "request" ? "RIP Request" : "RIP Response";
+      } else if (p.type === "bytes") {
+        label = "UDP data";
       } else if (p.type === "icmp") {
         label = p.icmpType === 8 ? "ICMP Echo" : p.icmpType === 11 ? "ICMP TTL Exceeded" : p.icmpType === 3 ? "ICMP Unreachable" : "ICMP Reply";
       } else {
@@ -8750,6 +8828,7 @@ Content-Length: ${content.length}\r
     macsec: "K",
     ospf: "O",
     rip: "R",
+    udp: "U",
     bad: "\u2715"
   };
   function toneGlyph(tone) {
@@ -8770,6 +8849,7 @@ Content-Length: ${content.length}\r
     if (p.type === "dhcp") return "#a78bfa";
     if (p.type === "ospf") return "#f472b6";
     if (p.type === "rip") return "#c08457";
+    if (p.type === "bytes") return "#94a3b8";
     if (p.type === "dns") return p.op === "response" && !p.address ? "#ef4444" : "#22d3ee";
     if (p.type === "tcp") {
       const http = httpIn(p.data);
@@ -8835,6 +8915,8 @@ Content-Length: ${content.length}\r
         if (inner.address) line.push({ t: ` = ${inner.address}` });
         line.push({ t: ` :${p.payload.dstPort}`, changed: chg("dstPort"), echoed }, { t: ` \u2190:${p.payload.srcPort}`, changed: chg("srcPort"), echoed });
         lines.push(line);
+      } else if (inner?.type === "bytes") {
+        lines.push([{ t: `UDP +${inner.data.length} ` }, { t: `:${p.payload.dstPort}`, changed: chg("dstPort") }, { t: ` \u2190:${p.payload.srcPort}`, changed: chg("srcPort") }]);
       } else if (inner?.type === "dhcp") {
         lines.push([{ t: `dhcp ${inner.messageType}` }]);
       } else if (inner?.type === "ospf") {
@@ -9068,6 +9150,16 @@ Content-Length: ${content.length}\r
     const setup = buildConnectEvents(source, targetText, port, plan);
     if (typeof setup !== "string" && setup.dns) setup.dns.then = "stream";
     return setup;
+  }
+  var MAX_DATAGRAM = 1472;
+  function buildDatagramEvents(source, targetText, port, text2, srcPort) {
+    const data = octets(text2);
+    if (data.length > MAX_DATAGRAM) return `nc: ${data.length} bytes do not fit in one datagram (at most ${MAX_DATAGRAM}) \u2014 UDP does not cut data into segments, and packets are not fragmented here`;
+    const setup = buildConnectEvents(source, targetText, port);
+    if (typeof setup === "string") return setup;
+    delete setup.plan;
+    if (setup.dns) setup.dns.then = "udp";
+    return { ...setup, udp: { srcPort: srcPort ?? ephemeralPort(), dstPort: port, data } };
   }
   function parseHttpTarget(text2, fallbackPath = "/") {
     let s = String(text2 || "").trim().replace(/^https?:\/\//i, "");
@@ -10267,6 +10359,8 @@ Content-Length: ${content.length}\r
       ctx2.icmpType = inner.icmpType;
     } else if (inner.type === "dns") {
       ctx2.content = inner.name;
+    } else if (inner.type === "bytes") {
+      ctx2.content = textOf(inner.data);
     }
     return ctx2;
   }
@@ -11750,7 +11844,7 @@ Content-Length: ${content.length}\r
     if ((flow.log || []).some((e) => e.kind === "sim-drop" && /MACsec|802\.1X|spanning tree|administratively down|never authenticated|switching loop/.test(e.action))) return null;
     const addressing = addressingCause(flow, targetIp);
     if (addressing) return addressing;
-    if (flow.refused && flow.port != null) return `Nothing listens on port ${flow.port} at ${ownerOf(targetIp)?.device.name ?? targetIp}.`;
+    if (flow.refused && flow.port != null) return `Nothing listens on ${flow.kind === "udp" ? "UDP " : ""}port ${flow.port} at ${ownerOf(targetIp)?.device.name ?? targetIp}.`;
     return null;
   }
   var hintLine = (cause) => `Likely cause: ${cause}`;
@@ -12226,15 +12320,29 @@ Content-Length: ${content.length}\r
       arm(device, c);
     }
   }
-  var listens = (config, port) => !Array.isArray(config.openPorts) || config.openPorts.includes(port);
+  var listens = (device, port) => !!listenerOn(device.id, "tcp", port) || acceptsTcp(device, port);
+  function programFor(device, port, connection) {
+    const listener = listenerOn(device.id, "tcp", port);
+    if (!listener) return serviceOn(port, device.config, device.name);
+    const live = !state.simulation.headless;
+    let line = null;
+    return new NcServer({
+      accepted: () => {
+        if (live && !listener.keep) listener.client = connection;
+      },
+      show: (received) => {
+        if (live) line = showInShell(device.id, received, line);
+      }
+    });
+  }
   function take2(device, local, remote, s, note) {
     const run2 = state.simulation.tcp, endpoint = endpointOf(device);
     let c = endpoint.connections.find((o) => isOpen(o) && o.local.port === local.port && o.local.ip === local.ip && o.remote.port === remote.port && o.remote.ip === remote.ip);
     const out = reactionFor(device, () => c);
-    const got = deliver2(endpoint, local, remote, s, now(), { listens: (port) => listens(device.config, port), iss: () => simRandomInt(0, 4294967296) }, out);
+    const got = deliver2(endpoint, local, remote, s, now(), { listens: (port) => listens(device, port), iss: () => simRandomInt(0, 4294967296) }, out);
     if (got.to === "nobody") return { connection: null, why: got.why, segments: got.reset ? [got.reset] : [] };
     c = got.connection;
-    if (got.to === "new") run2.apps.set(c.id, serviceOn(local.port, device.config, device.name));
+    if (got.to === "new") run2.apps.set(c.id, programFor(device, local.port, c.id));
     if (note?.conn) run2.peers.set(c.id, note.conn);
     return { connection: c, segments: settle2(device, c, out) };
   }
@@ -12300,8 +12408,8 @@ Content-Length: ${content.length}\r
   }
   function openConnection(device, ip, port, flow) {
     const sim = state.simulation, run2 = sim.tcp, own = device.config.ipv4Address || "";
-    let srcPort = ephemeralPort();
-    if (srcPort === port) srcPort = srcPort > 1024 ? srcPort - 1 : srcPort + 1;
+    let srcPort = run2.plan.srcPort ?? ephemeralPort();
+    if (srcPort === port && run2.plan.srcPort == null) srcPort = srcPort > 1024 ? srcPort - 1 : srcPort + 1;
     const endpoint = endpointOf(device);
     const c = connect(nextId(endpoint), { ip: own, port: srcPort }, { ip, port }, simRandomInt(0, 4294967296), run2.plan.mss);
     endpoint.connections.push(c);
@@ -12336,6 +12444,74 @@ Content-Length: ${content.length}\r
       if (sim.httpStatus != null) logStep(device, "sim-tcp", `HTTP GET ${sim.httpPath} \u2192 ${sim.httpStatus} ${sim.httpStatusText}, from ${device.name} itself`);
       else logStep(device, "sim-drop", `HTTP GET ${sim.httpPath} on port ${port} \u2014 no web service (no response)`);
     }
+  }
+
+  // src/handlers/udp.ts
+  function sendDatagram(device, ip, vlanTag = null) {
+    const send3 = state.simulation.udp, config = device.config;
+    if (!send3) return [];
+    const own = config.ipv4Address || "", mac = config.macAddress || "";
+    const route = hostRoute(config, ip);
+    const next = route.via === "gateway" ? route.nextHop : ip;
+    const frame = (dstMac) => createUdpDatagram(mac, dstMac, own, ip, send3.srcPort, send3.dstPort, send3.data, 64, vlanTag);
+    const known2 = (config.arpTable || []).find((e) => e.ipv4Address === next);
+    if (known2) return [frame(known2.macAddress)];
+    holdForArp(`${device.id}:${next}`, frame("00:00:00:00:00:00"));
+    return [createArpRequest(mac, own, next, vlanTag)];
+  }
+  function takeDatagram(device, from, port, data) {
+    const sim = state.simulation;
+    const what = `UDP datagram from ${from} on port ${port}`;
+    const listener = listenerOn(device.id, "udp", port);
+    const program = listener ? "nc" : udpServices(device).find((s) => s.port === port)?.program;
+    if (!program) return false;
+    if (sim.udp) sim.udp.readBy = { device: device.name, program };
+    if (!listener) {
+      logStep(device, "sim-udp", `${what} \u2014 ${program} has that port, and this is no message it knows: ignored`);
+      return true;
+    }
+    logStep(device, "sim-udp", `${what} \u2014 nc shows ${quoted(data)}`);
+    if (!sim.headless) showInShell(device.id, data);
+    return true;
+  }
+  function receiveDatagram(device, ipv4, udp, data, frame, fromDeviceId, outgoing) {
+    if (takeDatagram(device, `${ipv4.srcIp}:${udp.srcPort}`, udp.dstPort, data)) return;
+    const config = device.config;
+    logStep(device, "sim-drop", `UDP datagram from ${ipv4.srcIp}:${udp.srcPort} \u2014 nothing listens on UDP port ${udp.dstPort}, sending ICMP Port Unreachable`);
+    emitHostReply(
+      device,
+      config,
+      hostReplyPath(config, ipv4.srcIp, frame.srcMac),
+      (dstMac) => createIcmpDestUnreachable(config.macAddress || "", dstMac, config.ipv4Address || "", ipv4.srcIp, 64, frame.vlanTag, icmpOriginalOf(ipv4)),
+      fromDeviceId,
+      outgoing,
+      frame.vlanTag
+    );
+  }
+  function datagramToSelf(device) {
+    const sim = state.simulation, send3 = sim.udp;
+    if (!send3) return;
+    const ip = device.config.ipv4Address || "", own = `${ip} is this host's own address, so nothing is sent on the wire`;
+    if (takeDatagram(device, `${ip}:${send3.srcPort}`, send3.dstPort, send3.data)) {
+      logStep(device, "sim-udp", own);
+      return;
+    }
+    sim.pingUnreachableFrom = ip;
+    logStep(device, "sim-drop", `${own} \u2014 and nothing listens on UDP port ${send3.dstPort}: ${device.name} refuses it itself`);
+  }
+
+  // src/udp-run.ts
+  var portRefused = (sim) => !!sim.udp && !sim.udp.readBy && sim.pingUnreachableFrom != null && sim.pingUnreachableFrom === sim.pingTargetIp;
+  function datagramReport(sim) {
+    const { udp, dnsName, pingTargetIp: ip, pingUnreachableFrom: refusedBy } = sim;
+    if (!udp) return [];
+    if (dnsName && !sim.dnsResolvedIp) return [`nc: getaddrinfo for host "${dnsName}" port ${udp.dstPort}: Name or service not known`];
+    if (sim.originBlocked) return [`nc: ${sim.originBlocked}`];
+    const size = udp.data.length;
+    const sent = `One UDP datagram of ${size} byte${size === 1 ? "" : "s"}, from port ${udp.srcPort} to ${ip} port ${udp.dstPort}.`;
+    if (udp.readBy) return [sent, `${udp.readBy.program} on ${udp.readBy.device} received it. The sender is not told: UDP has no acknowledgement.`];
+    if (refusedBy) return [sent, `nc: Connection refused \u2014 ${refusedBy} answered ICMP Port Unreachable.`];
+    return [sent, "It did not arrive. The sender is not told: UDP has no acknowledgement, and nothing sends it again."];
   }
 
   // src/handlers/access.ts
@@ -12597,7 +12773,7 @@ Content-Length: ${content.length}\r
           }
         } else if (ipv4.payload.icmpType === 3) {
           const quoted2 = ipv4.payload.original;
-          const ours = quoted2?.proto !== "udp" || quoted2.flowId === sim.dnsQuery?.srcPort && quoted2.dstIp === sim.dnsQuery.serverIp;
+          const ours = quoted2?.proto !== "udp" || quoted2.flowId === sim.dnsQuery?.srcPort && quoted2.dstIp === sim.dnsQuery.serverIp || quoted2.flowId === sim.udp?.srcPort && quoted2.dstIp === sim.pingTargetIp;
           if (device.id === sim.originDeviceId && ours) {
             sim.pingUnreachableFrom = ipv4.srcIp;
             logStep(device, "sim-icmp", `Received ICMP Destination Unreachable from ${ipv4.srcIp}`);
@@ -12612,6 +12788,10 @@ Content-Length: ${content.length}\r
         const dns = message;
         if (ipv4.dstIp !== config.ipv4Address) return outgoing;
         if (dns.op === "query") {
+          if (listenerOn(device.id, "udp", DNS_PORT)) {
+            logStep(device, "sim-udp", `DNS query for ${dns.name} \u2014 nc has UDP port ${DNS_PORT}: it takes the query, and cannot answer it`);
+            return outgoing;
+          }
           logStep(device, "sim-drop", `DNS query for ${dns.name} \u2014 ${device.name} runs no DNS service (UDP/53 closed), sending ICMP Port Unreachable`);
           emitHostReply(
             device,
@@ -12635,6 +12815,9 @@ Content-Length: ${content.length}\r
           const followOn = takeDnsAnswer(device, config, dns.name, dns.address, frame.vlanTag);
           if (fromDeviceId) for (const f of followOn) outgoing.push({ frame: f, toDeviceId: fromDeviceId });
         }
+      } else if (message.type === "bytes") {
+        if (ipv4.dstIp !== config.ipv4Address || ipv4.payload.type !== "udp") return outgoing;
+        receiveDatagram(device, ipv4, ipv4.payload, message.data, frame, fromDeviceId, outgoing);
       } else if (message.type === "dhcp") {
         const dhcp = message;
         if (dhcp.clientMac !== config.macAddress) return outgoing;
@@ -12688,7 +12871,7 @@ Content-Length: ${content.length}\r
     const followOn = buildFollowOnFrames(device, config, address, sim.resolveThen, sim.tcpTargetPort, vlanTag);
     if (typeof followOn !== "string") return followOn;
     sim.originBlocked = followOn;
-    logStep(device, "sim-drop", `${followOn} \u2014 ${sim.resolveThen === "ping" ? "the ping" : "the connection"} to ${address} is not sent`);
+    logStep(device, "sim-drop", `${followOn} \u2014 ${sim.resolveThen === "ping" ? "the ping" : sim.resolveThen === "udp" ? "the datagram" : "the connection"} to ${address} is not sent`);
     return [];
   }
   function answerOwnAddress(device, flow, port) {
@@ -12716,6 +12899,10 @@ Content-Length: ${content.length}\r
       logStep(device, "sim-icmp", `${own} \u2014 answered by ${device.name} itself, nothing is sent on the wire`);
       return [];
     }
+    if (flow === "udp") {
+      datagramToSelf(device);
+      return [];
+    }
     return openConnection(device, ip, port ?? 80, flow);
   }
   function buildFollowOnFrames(device, config, dstIp, then, port, vlanTag) {
@@ -12725,6 +12912,7 @@ Content-Length: ${content.length}\r
     const route = hostRoute(config, dstIp);
     if (route.via === "unreachable") return `Network is unreachable (${route.reason})`;
     const nextHopIp = route.via === "local" ? dstIp : route.nextHop;
+    if (then === "udp") return sendDatagram(device, dstIp, vlanTag);
     if (then !== "ping") return openConnection(device, dstIp, port ?? 80, then);
     const make = (dstMac) => createIcmpEchoRequest(srcMac, dstMac, srcIp, dstIp, 64, vlanTag);
     const arpEntry = (config.arpTable || []).find((e) => e.ipv4Address === nextHopIp);
@@ -13830,8 +14018,8 @@ Content-Length: ${content.length}\r
         logStep(device, "sim-icmp", `Received ICMP Echo Request for the internet gateway (${ipv4.dstIp}) \u2014 sending Reply`);
         state.simulation.answeredBy = device.id;
         out.push({ frame: createIcmpEchoReply(cloudMac, frame.srcMac, ipv4.dstIp, ipv4.srcIp, 64, null, inner.sequence), toDeviceId: fromDeviceId });
-      } else if (inner.type === "tcp" && inner.flags === "syn" || inner.type === "dns" && inner.op === "query") {
-        logStep(device, "sim-drop", inner.type === "tcp" ? `TCP SYN to ${ipv4.dstIp}:${inner.dstPort} \u2014 the internet gateway answers ping only, no service listens there; sending RST` : `DNS query to ${ipv4.dstIp} \u2014 the internet gateway answers ping only, it runs no DNS service (UDP/53 closed); sending ICMP Port Unreachable`);
+      } else if (inner.type === "tcp" && inner.flags === "syn" || inner.type === "dns" && inner.op === "query" || inner.type === "bytes") {
+        logStep(device, "sim-drop", inner.type === "tcp" ? `TCP SYN to ${ipv4.dstIp}:${inner.dstPort} \u2014 the internet gateway answers ping only, no service listens there; sending RST` : inner.type === "bytes" ? `UDP data to ${ipv4.dstIp}:${transportTuple(ipv4)?.dstPort} \u2014 the internet gateway answers ping only, no service listens there; sending ICMP Port Unreachable` : `DNS query to ${ipv4.dstIp} \u2014 the internet gateway answers ping only, it runs no DNS service (UDP/53 closed); sending ICMP Port Unreachable`);
         const resp = rejectResponse(frame, ipv4, cloudMac, ipv4.dstIp, null, fromDeviceId, device.id);
         if (resp) out.push(resp);
       } else {
@@ -14069,8 +14257,8 @@ Content-Length: ${content.length}\r
           inner.sequence
         );
         outgoing.push({ frame: reply, toDeviceId: fromDeviceId });
-      } else if (inner.type === "tcp" && inner.flags === "syn" || inner.type === "dns" && inner.op === "query") {
-        logStep(device, "sim-drop", inner.type === "tcp" ? `TCP SYN to ${ipv4.dstIp}:${inner.dstPort} \u2014 no service listens on this port of the router, sending RST` : `DNS query to ${ipv4.dstIp} \u2014 the router runs no DNS service (UDP/53 closed), sending ICMP Port Unreachable`);
+      } else if (inner.type === "tcp" && inner.flags === "syn" || inner.type === "dns" && inner.op === "query" || inner.type === "bytes") {
+        logStep(device, "sim-drop", inner.type === "tcp" ? `TCP SYN to ${ipv4.dstIp}:${inner.dstPort} \u2014 no service listens on this port of the router, sending RST` : inner.type === "bytes" ? `UDP data to ${ipv4.dstIp}:${transportTuple(ipv4)?.dstPort} \u2014 no service listens on this port of the router, sending ICMP Port Unreachable` : `DNS query to ${ipv4.dstIp} \u2014 the router runs no DNS service (UDP/53 closed), sending ICMP Port Unreachable`);
         const resp = rejectResponse(frame, ipv4, ingressIface.macAddress, selfIface.ipv4Address, ingressIface.vlanTag ?? null, fromDeviceId, device.id);
         if (resp) outgoing.push(resp);
       } else {
@@ -14179,6 +14367,8 @@ Content-Length: ${content.length}\r
         return "an HTTP request";
       case "stream":
         return "a TCP transfer";
+      case "udp":
+        return "a UDP datagram";
       case "dns":
         return "a DNS lookup";
       case "associate":
@@ -14240,9 +14430,9 @@ Content-Length: ${content.length}\r
     }
     resetRunState(setup, originDeviceId, targetIp, mode, targetPort, headless);
     const self = setup.loopback ? getDevice(originDeviceId) : void 0;
-    if (self) openWith(setup, self, answerOwnAddress(self, setup.dns ? "dns" : tcpFlowOf(mode) ?? "ping", targetPort));
+    if (self) openWith(setup, self, answerOwnAddress(self, setup.dns ? "dns" : mode === "udp" ? "udp" : tcpFlowOf(mode) ?? "ping", targetPort));
     const opener = setup.open ? getDevice(originDeviceId) : void 0;
-    if (opener) openWith(setup, opener, openConnection(opener, setup.open.ip, setup.open.port, tcpFlowOf(mode) ?? "tcp"));
+    if (opener) openWith(setup, opener, setup.udp ? sendDatagram(opener, setup.open.ip) : openConnection(opener, setup.open.ip, setup.open.port, tcpFlowOf(mode) ?? "tcp"));
     holdBackPoweredOffSenders(setup);
     if (setup.stp) {
       sim.stpRun = new StpRun(readTopology(), { admit: admitOnLink, record: recordDelivery }, setup.stp.replay ? topologyBefore() : null);
@@ -14299,6 +14489,7 @@ Content-Length: ${content.length}\r
     sim.transits = [];
     sim.pendingArp = { ...setup.pendingArp };
     sim.tcp = startTcpRun(setup.plan);
+    sim.udp = setup.udp ? { ...setup.udp, readBy: null } : null;
     sim.clock = tcpFlowOf(mode) ? new RunClock() : null;
     sim.stepIndex = 0;
     sim.originDeviceId = originDeviceId;
@@ -14365,6 +14556,8 @@ Content-Length: ${content.length}\r
         return `Opening TCP connection to ${target}:${sim.tcpTargetPort ?? "?"}...`;
       case "stream":
         return `Sending ${sim.tcp.plan.text?.length ?? 0} bytes to ${target}:${sim.tcpTargetPort ?? "?"} over TCP...`;
+      case "udp":
+        return `Sending ${sim.udp?.data.length ?? 0} bytes to ${target}:${sim.udp?.dstPort ?? "?"} in one UDP datagram...`;
       case "http":
         return `Requesting http://${target}${sim.httpPath}...`;
       case "dns":
@@ -14398,6 +14591,8 @@ Content-Length: ${content.length}\r
         const transfer = outcomeOf(sim.tcp, 0)?.transfer;
         return !!transfer?.complete && transfer.echoed !== false;
       }
+      case "udp":
+        return sim.udp?.readBy != null;
       case "dns":
         return sim.dnsResolvedIp != null;
       case "associate":
@@ -14425,7 +14620,7 @@ Content-Length: ${content.length}\r
     sim.capture = [];
     state.dock.captureView = "live";
     if (seedFirstLeg(setup)) sim.stepIndex++;
-    state.terminal.lines.push({ kind: "sim", text: runLabel(mode, setup.dns ? setup.dns.name : targetIp) });
+    appendSessionLine(sessionFor(originDeviceId) ?? state.terminal, { kind: "sim", text: runLabel(mode, setup.dns ? setup.dns.name : targetIp) });
     if (!state.dock.open) showDock("simlog");
     sync().syncTerminal();
     sync().syncSimLog();
@@ -14472,7 +14667,9 @@ Content-Length: ${content.length}\r
     sim.transits = [];
     sim.pendingArp = {};
     sim.tcp = newTcpRun();
+    sim.udp = null;
     sim.clock = null;
+    endServedListeners();
     endStpRun();
     bootQueue = [];
     pendingBootRun = false;
@@ -14580,7 +14777,7 @@ Content-Length: ${content.length}\r
     if (sim.status !== "done") finishSimulation();
     return {
       success: runSucceeded(mode),
-      refused: sim.tcpRefused,
+      refused: sim.tcpRefused || portRefused(sim),
       ttl: sim.pingTtl,
       responderIp: sim.pingResponderIp,
       responderId: sim.responderId,
@@ -15130,6 +15327,10 @@ Content-Length: ${content.length}\r
         verb = `stream:${sim.tcpTargetPort ?? "?"}`;
         mark = runSucceeded("stream") ? " \u2713" : " \u2717";
         break;
+      case "udp":
+        verb = `udp:${sim.udp?.dstPort ?? "?"}`;
+        mark = sim.udp?.readBy ? " \u2713" : " \u2717";
+        break;
       case "dns":
         verb = "dns";
         mark = sim.dnsResolvedIp ? " \u2713" : " \u2717";
@@ -15304,7 +15505,7 @@ Content-Length: ${content.length}\r
     }
     return succeeded ? [] : lines;
   }
-  var HINT_KINDS = { ping: "ping", tcp: "tcp", stream: "tcp", http: "http", dns: "dns", dhcp: "dhcp" };
+  var HINT_KINDS = { ping: "ping", tcp: "tcp", stream: "tcp", udp: "udp", http: "http", dns: "dns", dhcp: "dhcp" };
   function finishSimulation() {
     const sim = state.simulation;
     const originSession = sessionFor(sim.originDeviceId);
@@ -15418,6 +15619,12 @@ Address: ${sim.dnsResolvedIp}`);
         out(succeeded ? "" : "error", lines.join("\n"));
         dom.modeLabel.textContent = lines[0];
       }
+    } else if (sim.mode === "udp") {
+      if (!sim.headless) {
+        const lines = datagramReport(sim);
+        out(succeeded ? "" : "error", lines.join("\n"));
+        dom.modeLabel.textContent = lines[lines.length - 1];
+      }
     } else if (sim.mode === "http") {
       if (!sim.headless) {
         const target = sim.dnsName || sim.pingTargetIp || "?";
@@ -15469,7 +15676,7 @@ ${body}
       }
     }
     if (!sim.headless && sim.tcp.outcome?.notLost.length) out("muted", neverSent(sim.tcp.outcome.notLost));
-    const flowMode = sim.mode === "ping" || tcpFlowOf(sim.mode) != null || sim.mode === "dns";
+    const flowMode = sim.mode === "ping" || tcpFlowOf(sim.mode) != null || sim.mode === "udp" || sim.mode === "dns";
     if (!sim.headless && flowMode && !succeeded && !sim.stormDetected && sim.diagnosis.length) {
       out("error", sim.diagnosis.join("\n"));
     }
@@ -15481,13 +15688,14 @@ ${body}
         sim.dnsName || sim.pingTargetIp || "",
         hintKind,
         sim.tcpTargetPort ?? null,
-        { log: sim.log, diagnosis: sim.diagnosis, resolvedIp: sim.dnsResolvedIp, refused: sim.tcpRefused, storm: sim.stormDetected }
+        { log: sim.log, diagnosis: sim.diagnosis, resolvedIp: sim.dnsResolvedIp, refused: sim.tcpRefused || portRefused(sim), storm: sim.stormDetected }
       );
       if (cause) out("hint", hintLine(cause));
     }
     sim.events = [];
     sim.transits = [];
     sim.pendingArp = {};
+    endServedListeners();
     sim.clock = null;
     sim.status = "done";
     if (sim.headless) return;
@@ -15514,6 +15722,123 @@ ${body}
     }
     const playPause = document.getElementById("simPlayPause");
     if (playPause) playPause.textContent = running ? "\u23F8" : "\u25B6";
+  }
+
+  // src/terminal/nc.ts
+  var USAGE = "usage: nc [-u] [-z] [-p <source port>] <host> <port>, or nc -l [-u] [-k] <port>";
+  var portOf = (text2) => /^\d+$/.test(text2) && Number(text2) >= 1 && Number(text2) <= 65535 ? Number(text2) : null;
+  function parseNc(text2) {
+    const background = text2.endsWith("&");
+    const words = text2.replace(/&$/, "").trim().split(/\s+/).filter(Boolean);
+    const nc = { listen: false, udp: false, keep: false, zero: false, background, source: null, words: [] };
+    while (words.length) {
+      const word = words.shift();
+      if (!/^-./.test(word)) {
+        nc.words.push(word);
+        continue;
+      }
+      for (let i = 1; i < word.length; i++) {
+        const letter = word[i];
+        if (letter === "l") nc.listen = true;
+        else if (letter === "u") nc.udp = true;
+        else if (letter === "k") nc.keep = true;
+        else if (letter === "z") nc.zero = true;
+        else if ("pwq".includes(letter)) {
+          const value = word.slice(i + 1) || words.shift();
+          if (value == null) return `nc: option requires an argument -- '${letter}'`;
+          if (letter === "p" && (nc.source = portOf(value)) == null) return `nc: invalid port ${value}`;
+          break;
+        } else if ("ec".includes(letter)) return `nc: -${letter} runs a program for whoever connects \u2014 not simulated`;
+        else if (!"nvN4".includes(letter)) return `nc: invalid option -- '${letter}'
+${USAGE}`;
+      }
+    }
+    if (nc.keep && !nc.listen) return "nc: -k goes with -l";
+    if (nc.background && !nc.listen) return "nc: only a listener (nc -l) can run in the background here";
+    return nc;
+  }
+  var inUse = (device, protocol, port) => {
+    const holder = portHolder(device, protocol, port);
+    return holder && `nc: Address already in use (${holder} has ${protocol.toUpperCase()} port ${port})`;
+  };
+  function listen(device, nc, command) {
+    if (nc.zero) return "nc: -z goes with a connection, not with -l";
+    const words = [...nc.words];
+    const portText = nc.source != null ? String(nc.source) : words.pop();
+    if (portText == null || words.length > 1) return USAGE;
+    if (words.length && words[0] !== "0.0.0.0" && words[0] !== device.config?.ipv4Address) return `nc: Cannot assign requested address (${words[0]} is not ${device.name}'s)`;
+    const port = portOf(portText), protocol = nc.udp ? "udp" : "tcp";
+    if (port == null) return `nc: invalid port ${portText}`;
+    const taken = inUse(device, protocol, port);
+    if (taken) return taken;
+    const listener = addListener(state.terminal, { protocol, port, keep: nc.keep, background: nc.background, command: command.replace(/\s*&$/, "") });
+    const what = `Listening on ${protocol.toUpperCase()} port ${port}`;
+    terminalLine("muted", nc.background ? `[${listener.job}] ${what}. kill %${listener.job} closes it.` : `${what}. Ctrl+C closes it.`);
+    return null;
+  }
+  function readNc(device, args, command, piped) {
+    const nc = parseNc(args);
+    if (typeof nc === "string") return nc;
+    if (nc.listen) return piped != null ? "nc: answering a client from a pipe is not simulated \u2014 run nc -l on its own" : listen(device, nc, command);
+    if (nc.words.length !== 2) return USAGE;
+    const [target, portText] = nc.words, port = portOf(portText);
+    if (port == null) return `nc: invalid port ${portText}`;
+    if (nc.zero && (piped != null || nc.udp)) return nc.udp ? "nc: -z with -u is not simulated: a UDP port that is open does not answer" : "nc: -z sends nothing, so there is nothing to pipe into it";
+    if (nc.udp && piped == null) return `nc: typing into nc is not simulated \u2014 send text with: echo <text> | nc -u ${target} ${port}`;
+    const taken = nc.source != null ? inUse(device, nc.udp ? "udp" : "tcp", nc.source) : null;
+    if (taken) return taken;
+    const srcPort = nc.source ?? void 0;
+    if (nc.udp) return () => ({ setup: buildDatagramEvents(device, target, port, piped, srcPort), target, port, mode: "udp" });
+    if (piped == null) return () => ({ setup: buildConnectEvents(device, target, port, { srcPort }), target, port, mode: "tcp" });
+    const plan = readPlan({ text: piped });
+    if (typeof plan === "string") return plan;
+    return () => ({ setup: buildStreamEvents(device, target, port, { ...plan, srcPort }), target, port, mode: "stream" });
+  }
+  function runJobCommand(device, command) {
+    const kill = command.match(/^kill(?:\s+(.*))?$/);
+    if (command !== "jobs" && !kill) return false;
+    const jobs = listenersOf(device.id);
+    if (!kill) {
+      if (jobs.length) terminalLine("", jobs.map((l) => `[${l.job}]  Running    ${l.command} &`).join("\n"));
+      return true;
+    }
+    const wanted = kill[1]?.match(/^%(\d+)$/)?.[1];
+    const job = jobs.find((l) => String(l.job) === wanted);
+    if (!wanted) terminalLine("error", "usage: kill %<job number> (jobs lists them)");
+    else if (!job) terminalLine("error", `kill: %${wanted}: no such job`);
+    else {
+      removeListener(state.terminal, job);
+      terminalLine("muted", `[${job.job}]  Terminated    ${job.command}`);
+    }
+    return true;
+  }
+  function interruptListener() {
+    const listener = foregroundListener(state.terminal);
+    if (!listener) return false;
+    removeListener(state.terminal, listener);
+    return true;
+  }
+
+  // src/sockets.ts
+  function socketsText(device, flags = "") {
+    const both = !flags.includes("t") && !flags.includes("u");
+    const rows = [["Proto", "State", "Unacked", "Local", "Peer", "Program"]];
+    const open = listenersOf(device.id).filter((l) => l.client == null);
+    if (both || flags.includes("t")) {
+      const mine = open.filter((l) => l.protocol === "tcp").map((l) => l.port), ports = device.config?.openPorts;
+      for (const port of mine) rows.push(["tcp", "LISTEN", "", `*:${port}`, "*:*", "nc"]);
+      if (!Array.isArray(ports)) rows.push(["tcp", "LISTEN", "", "*:* (any port)", "*:*", ""]);
+      else for (const port of ports) if (!mine.includes(port)) rows.push(["tcp", "LISTEN", "", `*:${port}`, "*:*", portHolder(device, "tcp", port) ?? ""]);
+      if (!flags.includes("l")) {
+        for (const end of connectionsOf(state.simulation.tcp, device.id)) rows.push(["tcp", stateText(end), `${end.unacknowledged}`, end.local, end.remote, end.program]);
+      }
+    }
+    if (both || flags.includes("u")) {
+      const held = [...open.filter((l) => l.protocol === "udp").map((l) => ({ port: l.port, program: "nc" })), ...udpServices(device)];
+      for (const { port, program } of held) rows.push(["udp", "UNCONN", "", `*:${port}`, "*:*", program]);
+    }
+    const widths = rows[0].map((_, i) => Math.max(...rows.map((row) => row[i].length)));
+    return rows.map((row) => row.map((cell, i) => cell.padEnd(widths[i])).join("  ").trimEnd()).join("\n");
   }
 
   // src/terminal/host.ts
@@ -15673,8 +15998,9 @@ ${body}
       terminalLine("", showHostArp(host));
       return;
     }
-    if (/^(ss|netstat)(\s+-[a-z]+)?$/.test(lower)) {
-      terminalLine("", socketsText(state.simulation.tcp, host));
+    const sockets = lower.match(/^(?:ss|netstat)(?:\s+-([a-z]+))?$/);
+    if (sockets) {
+      terminalLine("", socketsText(host, sockets[1]));
       return;
     }
     if (lower === "cat /etc/resolv.conf") {
@@ -15778,31 +16104,16 @@ ${body}
       }
       return;
     }
-    const ncMatch = command.match(/^nc\s+(?:-z\s+)?(\S+)\s+(\d+)$/i);
+    if (runJobCommand(host, command)) return;
+    const ncMatch = command.match(/^(?:echo\s+(?:-n\s+)?(?:"([^"]*)"|'([^']*)'|(.*?))\s*(\|)\s*)?nc(?:\s+(.*))?$/i);
     if (ncMatch) {
-      if (refuseIfRunning()) return;
-      const port = Number(ncMatch[2]);
-      const result = buildConnectEvents(host, ncMatch[1], port);
-      if (typeof result === "string") {
-        refuseFlow(host, result, ncMatch[1], "tcp", port);
-      } else {
-        startSimulation(result, host.id, resolvePingTargetIp(ncMatch[1]), "tcp", port);
-      }
-      return;
-    }
-    const pipeMatch = command.match(/^echo\s+(?:-n\s+)?(?:"([^"]*)"|'([^']*)'|(.*?))\s*\|\s*nc\s+(?:-N\s+)?(\S+)\s+(\d+)$/);
-    if (pipeMatch) {
-      const [, double, single, bare, target, portText] = pipeMatch;
-      const plan = readPlan({ text: double ?? single ?? bare });
-      if (typeof plan === "string") {
-        terminalLine("error", plan);
-        return;
-      }
-      if (refuseIfRunning()) return;
-      const port = Number(portText);
-      const result = buildStreamEvents(host, target, port, plan);
-      if (typeof result === "string") refuseFlow(host, result, target, "tcp", port);
-      else startSimulation(result, host.id, resolvePingTargetIp(target), "stream", port);
+      const [, double, single, bare, pipe, args] = ncMatch;
+      const flow = readNc(host, args ?? "", command, pipe ? double ?? single ?? bare : null);
+      if (typeof flow === "string") terminalLine("error", flow);
+      if (flow == null || typeof flow === "string" || refuseIfRunning()) return;
+      const { setup, target, port, mode } = flow();
+      if (typeof setup === "string") refuseFlow(host, setup, target, mode === "udp" ? "udp" : "tcp", port);
+      else startSimulation(setup, host.id, resolvePingTargetIp(target), mode, port);
       return;
     }
     const httpMatch = command.match(/^(curl|wget)(?:\s+(.+))?$/i);
@@ -15887,8 +16198,12 @@ ${body}
       "  nslookup <name>               (DNS lookup)",
       "  nc -z <name|ipv4> <port>      (TCP connection test)",
       "  echo <text> | nc <name|ipv4> <port>  (send text over TCP; port 7 echoes it)",
+      "  echo <text> | nc -u <name|ipv4> <port>  (send text as one UDP datagram)",
+      "  nc -l [-u] [-k] <port> [&]    (open a TCP port, or with -u a UDP one, and show what arrives; Ctrl+C closes it)",
+      "  jobs                          (the listeners started with &)",
+      "  kill %<job>                   (close one of them)",
       "  curl http://<name|ipv4>[:port][/path]  (HTTP GET)",
-      "  ss -tan                       (listening ports and TCP connections)",
+      "  ss -tan                       (open ports and TCP connections; -u for UDP, -l for open ports only)",
       "  dhcp",
       "  clear"
     ];
@@ -18891,6 +19206,16 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       terminalLine("error", poweredOffNote(host));
       return { ok: false, lines: state.terminal.lines.slice(-1) };
     }
+    const listener = foregroundListener(state.terminal);
+    if (listener && command.toLowerCase() !== "clear") {
+      if (command === "^C") {
+        interruptListener();
+        terminalLine("", "^C");
+        return { ok: true, lines: state.terminal.lines.slice(-1) };
+      }
+      terminalLine("error", listenerNote(listener));
+      return { ok: false, lines: state.terminal.lines.slice(-1) };
+    }
     if (host.type === "router") reconcileRouterSession(state.terminal, host);
     terminalLine("command", `${terminalPromptText(host)} ${command}`);
     takePreemptionNote();
@@ -18908,6 +19233,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   function terminalBusy() {
     return animatedRunBlockReason() !== null && state.terminal.deviceId === state.simulation.originDeviceId;
   }
+  var listenerNote = (l) => `nc has this shell while it listens on ${l.protocol.toUpperCase()} port ${l.port} \u2014 Ctrl+C closes it (start it with & to keep the shell free).`;
   var poweredOffNote = (device) => `${device.name} is powered off.`;
   function openTerminalFor(device) {
     if (!device || !hasTerminal(device)) {
@@ -18938,10 +19264,10 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     const activeHost = getDevice(state.terminal.deviceId);
     if (activeHost?.type === "router") reconcileRouterSession(state.terminal, activeHost);
     dom.terminalPrompt.textContent = activeHost ? terminalPromptText(activeHost) : "device$";
-    const busy = terminalBusy();
+    const busy = terminalBusy(), listener = foregroundListener(state.terminal);
     dom.terminalInput.disabled = !activeHost;
-    dom.terminalInput.readOnly = busy;
-    dom.terminalInput.placeholder = !activeHost ? "Select a device" : activeHost.poweredOff ? `${activeHost.name} is powered off \u2014 power it on to use this shell` : busy ? `Simulation ${state.simulation.status === "paused" ? "paused" : "running"} \u2014 Ctrl+C to stop` : activeHost.type === "router" ? "?" : "help";
+    dom.terminalInput.readOnly = busy || !!listener;
+    dom.terminalInput.placeholder = !activeHost ? "Select a device" : activeHost.poweredOff ? `${activeHost.name} is powered off \u2014 power it on to use this shell` : busy ? `Simulation ${state.simulation.status === "paused" ? "paused" : "running"} \u2014 Ctrl+C to stop` : listener ? `Listening on ${listener.protocol.toUpperCase()} port ${listener.port} \u2014 Ctrl+C to close it` : activeHost.type === "router" ? "?" : "help";
     dom.terminalOutput.innerHTML = state.terminal.lines.length ? state.terminal.lines.map((line) => `<p class="terminal-line ${escapeHtml(line.kind || "")}${line.injected ? " injected" : ""}">${escapeHtml(line.text)}</p>`).join("") : `<p class="terminal-line muted">No device terminal attached \u2014 select a device and open its terminal, or use the device list.</p>`;
     dom.terminalOutput.scrollTop = dom.terminalOutput.scrollHeight;
     syncDock();
@@ -19045,6 +19371,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     { label: "ICMP", token: "icmp" },
     { label: "TCP", token: "tcp" },
     { label: "HTTP", token: "http" },
+    { label: "UDP", token: "udp" },
     { label: "DNS", token: "dns" },
     { label: "DHCP", token: "dhcp" },
     { label: "OSPF", token: "ospf" },
@@ -20762,6 +21089,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
           rows.push(["HTTP response", `HTTP/1.1 ${http.status ?? ""} ${http.statusText || ""}`.trim()]);
           if (http.title) rows.push(["Page title", http.title]);
         }
+      } else if (inner.type === "bytes") {
+        rows.push(["Data", inner.data ? `${inner.data.length} byte${inner.data.length === 1 ? "" : "s"}: ${quoted(inner.data, 60)}` : "none (an empty datagram)"]);
       } else if (inner.type === "dhcp") {
         rows.push(["DHCP message", inner.messageType], ["Transaction id", dhcpXidText(inner.transactionId)], ["Client MAC", inner.clientMac]);
         if (inner.requestedIp) rows.push(["Requested IP", inner.requestedIp]);
@@ -21662,7 +21991,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
 
   // src/help.ts
   var DEVICE_DOCS = [
-    { type: "computer", body: "A general-purpose host with a single NIC. Give it an IP, gateway and DNS from the inspector or its Linux terminal (`ip addr`, `ip route`, `/etc/resolv.conf`), then run `ping`, `arp -n`, `nslookup`, `curl`, `nc`, `ss`, and `traceroute`. In the terminal, Tab completes a command, a file path or a device name (press it twice to list the choices); on an empty line Tab moves on as usual." },
+    { type: "computer", body: "A general-purpose host with a single NIC. Give it an IP, gateway and DNS from the inspector or its Linux terminal (`ip addr`, `ip route`, `/etc/resolv.conf`), then run `ping`, `arp -n`, `nslookup`, `curl`, `nc`, `ss`, and `traceroute`. `nc -l 5000` opens a port and shows what arrives. In the terminal, Tab completes a command, a file path or a device name (press it twice to list the choices); on an empty line Tab moves on as usual." },
     { type: "group", body: "One element standing for a set of client PCs \u2014 a room of workstations without a screen full of icons. Each workstation is a real PC with its own address, cable and terminal; the group only draws them as one. Connect the group to a switch and every workstation gets its own cable, drawn as a single line marked with the count. If the switch runs out of free ports the rest stay uncabled, so connect the group to a second switch. Workstations start with no address: Request addresses (DHCP) in the group's panel asks for a lease on each in turn. Change the count there, open any workstation from the list, or ungroup it back into separate PCs." },
     { type: "laptop", body: "A WiFi-only host. Instead of a cable it associates to an access point whose SSID (and password, if secured) matches \u2014 otherwise it behaves exactly like a client PC on the wired LAN it reaches through the AP." },
     { type: "kali", body: "A hand-driven pentest workstation. Its terminal is an ordinary Linux shell plus `nmap -sS` (SYN port scan), `nmap -sn` (ping sweep) and `arpspoof` \u2014 you launch the attacks yourself, one command at a time. With `sysctl -w net.ipv4.ip_forward=1` it becomes a transparent man-in-the-middle: a poisoned victim's traffic is relayed on to its real destination instead of dropped, so the connection keeps working while you watch it." },
@@ -21726,7 +22055,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       items: [
         { id: "sim-play", title: "Play / Pause", body: "Start, or pause and resume, the animated run. From an idle network it first boots any unconfigured cabled hosts (per the Network-boot settings above)." },
         { id: "sim-step", title: "Step", body: "Advance the simulation one hop at a time \u2014 watch a single frame move from one device to the next." },
-        { id: "sim-stop", title: "Stop", body: "End the run and reset it to idle. `Ctrl+C` in a device terminal or the console does the same." },
+        { id: "sim-stop", title: "Stop", body: "End the run and reset it to idle. `Ctrl+C` in a device terminal or the console does the same. With no run going, `Ctrl+C` closes the port that `nc -l` holds open in that terminal." },
         { id: "sim-speed", title: "Speed (ms / hop)", body: "How long each hop's animation takes. A link's own latency stretches its frames further, so a WAN link visibly crawls." }
       ]
     }
@@ -24079,14 +24408,16 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   function interruptSimOnCtrlC(event, pane) {
     if (event.key !== "c" || !event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return false;
     const status = state.simulation.status;
-    if (status !== "running" && status !== "paused") return false;
+    const run2 = status === "running" || status === "paused";
+    if (!run2 && !(pane === "terminal" && interruptListener())) return false;
     event.preventDefault();
     const input = pane === "terminal" ? dom.terminalInput : dom.consoleInput;
     const echo = `${input.value}^C`;
     input.value = "";
     if (pane === "terminal") terminalLine("", echo);
     else consoleLine("error", echo);
-    stopSimulation();
+    if (run2) stopSimulation();
+    else syncTerminal();
     return true;
   }
   function handleSimPlayPause() {
@@ -25649,11 +25980,25 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     startSimulation(setup, src.id, targetIpFor(dst), "stream", port);
     return ok(`TCP stream ${src.name} \u2192 ${dst}:${port} started: ${plan.text.length} bytes.`);
   }
+  var UDP_USAGE = "<src> <dst> <port> <text>";
+  function cmdUdp(args) {
+    const src = resolveDevice(args[0]);
+    if (typeof src === "string") return err(src);
+    const [, dst, portText, text2] = args;
+    if (!dst || !portText || text2 == null || args.length > 4) return err(`udp: expected "udp ${UDP_USAGE}" (put text with spaces in quotes).`);
+    const busy = animatedRunBlockReason();
+    if (busy) return err(busy);
+    const port = Number(portText);
+    const setup = buildDatagramEvents(src, dst, port, text2);
+    if (typeof setup === "string") return refused(src, setup, dst, "udp", port);
+    startSimulation(setup, src.id, targetIpFor(dst), "udp", port);
+    return ok(`UDP datagram ${src.name} \u2192 ${dst}:${port} started: ${setup.udp.data.length} bytes.`);
+  }
   function cmdSockets(args) {
     const host = resolveDevice(args[0]);
     if (typeof host === "string") return err(host);
     if (!isHost(host.type)) return err(`sockets: ${host.name} is not a host.`);
-    return ok(...socketsText(state.simulation.tcp, host).split("\n"));
+    return ok(...socketsText(host).split("\n"));
   }
   function cmdHttp(args) {
     const src = resolveDevice(args[0]);
@@ -26096,6 +26441,20 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       out.output.splice(1, 0, ...rest2);
       return out;
     }
+    if (mode === "udp") {
+      const src = resolveDevice(args[1]);
+      if (typeof src === "string") return err(src);
+      const [, , dst, portText, text2] = args;
+      if (!dst || !portText || text2 == null || args.length > 5) return err(`run udp: expected "run udp ${UDP_USAGE}" (put text with spaces in quotes).`);
+      const port = Number(portText);
+      const setup = buildDatagramEvents(src, dst, port, text2);
+      if (typeof setup === "string") return refused(src, setup, dst, "udp", port);
+      const r = runSimulationHeadless(setup, src.id, targetIpFor(dst), "udp", port, purpose, RUN_TRACE);
+      const [first, ...rest2] = datagramReport(state.simulation);
+      const out = runOutput(r, `udp ${dst}:${port}: ${first} \u2014 ${r.steps} steps`, { from: src, target: dst, kind: "udp", port });
+      out.output.splice(1, 0, ...rest2);
+      return out;
+    }
     if (mode === "http") {
       const src = resolveDevice(args[1]);
       if (typeof src === "string") return err(src);
@@ -26509,6 +26868,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     connect: cmdConnect,
     http: cmdHttp,
     stream: cmdStream,
+    udp: cmdUdp,
     sockets: cmdSockets,
     associate: cmdAssociate,
     run: cmdRun,
@@ -26589,10 +26949,11 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     dhcp: "dhcp <host> (animated)",
     connect: `connect <src> <dst> <port> ${LOSE_USAGE} (animated TCP handshake; lose drops a named segment once: syn, syn-ack, ack \u2014 or every time, with :all)`,
     stream: `stream ${STREAM_USAGE} (animated: connect, send the text, close. Port 7 echoes it back)`,
-    sockets: "sockets <host> (the ports it listens on, and its TCP connections in this run or the last)",
+    udp: `udp ${UDP_USAGE} (animated: the text as one UDP datagram. "cli <dst> nc -u -l <port>" listens for it)`,
+    sockets: "sockets <host> (the ports it has open, and its TCP connections in this run or the last)",
     http: `http <src> <host>[:port][/path] [path] ${LOSE_USAGE} (animated HTTP GET over a TCP connection)`,
     associate: "associate <laptop> (animate the 802.11 join: probe/auth/assoc + WPA2 if secured)",
-    run: "run ping <src> <dst> | run connect <src> <dst> <port> | run stream <src> <dst> <port> <text> | run http <src> <host> | run resolve <src> <name> | run dhcp <host> | run associate <laptop> | run dot1x <host> | run stp [replay] | run ospf [router] | run rip [router] (headless, returns result)",
+    run: "run ping <src> <dst> | run connect <src> <dst> <port> | run stream <src> <dst> <port> <text> | run udp <src> <dst> <port> <text> | run http <src> <host> | run resolve <src> <name> | run dhcp <host> | run associate <laptop> | run dot1x <host> | run stp [replay] | run ospf [router] | run rip [router] (headless, returns result)",
     traceroute: "traceroute <src> <dst> (hop-by-hop via TTL)",
     play: "resume",
     pause: "pause",

@@ -9,7 +9,7 @@
  */
 import type { ConnectionPlan, SimulationState, TcpNoteOnWire } from "./types";
 import type { TcpApp } from "./services/tcp-apps";
-import { ECHO_PORT, Sender } from "./services/tcp-apps";
+import { ECHO_PORT, NO_SERVICE, Sender } from "./services/tcp-apps";
 import type { Endpoint } from "./transport/endpoint";
 import { MSS, isOpen, receiveWindow } from "./transport/tcp";
 import { octets } from "./transport/wire";
@@ -162,9 +162,11 @@ export function streamReport(sim: Pick<SimulationState, "tcp" | "dnsName" | "dns
   if (sim.tcpRefused) return [`nc: connect to ${to} (tcp) failed: Connection refused`];
   if (!o || o.connectedAt == null || !o.transfer) return [`nc: connect to ${to} (tcp) failed: Operation timed out`];
   const { transfer: t, client, server } = o, resent = client.resent + (server?.resent ?? 0);
+  const unread = server?.program === NO_SERVICE ? [`Nothing on ${server.device} reads port ${sim.tcpTargetPort}: "nc -l ${sim.tcpTargetPort}" in its terminal would show the text.`] : [];
   return [
     `${t.delivered} of ${count(t.sent, "byte")} delivered to ${server?.device ?? to}${t.echoed ? " and echoed back" : ""} in ${o.elapsed} ms (${count(resent, "retransmission")})`,
     `At the end: ${client.device} ${stateText(client)}${server ? `, ${server.device} ${stateText(server)}` : ""}`,
+    ...unread,
   ];
 }
 
@@ -174,16 +176,6 @@ const ENDINGS: Partial<Record<Ending, string>> = { refused: "refused", reset: "r
 export const stateText = (end: Pick<TcpEnd, "state" | "ending">): string => end.ending && ENDINGS[end.ending] ? `${end.state} (${ENDINGS[end.ending]})` : end.state;
 
 export const neverSent = (pieces: string[]): string => `Not lost, because the run never sent ${pieces.length > 1 ? "them" : "it"}: ${pieces.join(", ")}.`;
-
-/** `ss`: what a host listens on, and its connections in this run (or the last). */
-export function socketsText(run: TcpRun, device: { id: string; config?: { openPorts?: number[] } }): string {
-  const ports = device.config?.openPorts, rows = [["State", "Unacked", "Local", "Peer", "Program"]];
-  if (!Array.isArray(ports)) rows.push(["LISTEN", "", "*:* (any port)", "*:*", ""]);
-  else for (const port of ports) rows.push(["LISTEN", "", `*:${port}`, "*:*", ""]);
-  for (const end of connectionsOf(run, device.id)) rows.push([stateText(end), `${end.unacknowledged}`, end.local, end.remote, end.program]);
-  const widths = rows[0].map((_, i) => Math.max(...rows.map(row => row[i].length)));
-  return rows.map(row => row.map((cell, i) => cell.padEnd(widths[i])).join("  ").trimEnd()).join("\n");
-}
 
 // ─── What a run may be asked for ─────────────────────────────────────────────
 

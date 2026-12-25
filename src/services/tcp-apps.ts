@@ -58,7 +58,7 @@ abstract class Program implements TcpApp {
 
 /** Takes whatever comes and says nothing: a port that is open with no service behind it. */
 export class Sink extends Program {
-  readonly name = "no service";
+  readonly name = NO_SERVICE;
   constructor(private port: number) { super(); }
   protected arrived(_data: string, stream: Stream): void {
     const got = readMessage(this.received);
@@ -117,6 +117,20 @@ export class Sender extends Program {
   constructor(readonly data: string) { super(); }
   protected opened(): void { this.send(this.data); this.close(); }
 }
+
+/** `nc -l`: shows what arrives in the shell it runs in, and sends nothing. */
+export class NcServer extends Program {
+  readonly name = "nc";
+  constructor(private shell: { accepted(): void; show(received: string): void }) { super(); }
+  protected opened(): void { this.shell.accepted(); }
+  protected arrived(data: string, stream: Stream): void {
+    stream.say("sim-tcp", `nc shows ${quoted(data)}`);
+    this.shell.show(this.received);
+  }
+}
+
+/** The name of a program that takes a connection and does nothing with it. */
+export const NO_SERVICE = "no service";
 
 /** The program behind a listening port. */
 export function serviceOn(port: number, config: { httpEnabled?: boolean; httpTitle?: string }, device: string): TcpApp {

@@ -29,13 +29,13 @@ import { isHost } from "./device-registry";
 export interface FailedFlow {
   from: Device;
   target: string;                       // an IPv4 address, or a name to resolve
-  kind: "ping" | "tcp" | "http" | "dns" | "dhcp";
+  kind: "ping" | "tcp" | "udp" | "http" | "dns" | "dhcp";
   port?: number | null;
   refusal?: string | null;              // the builder's refusal, when no run happened
   log?: readonly SimLogEntry[];         // the failed run's log…
   diagnosis?: readonly string[];        // …and its post-mortem
   resolvedIp?: string | null;           // what a name resolved to, if it did
-  refused?: boolean;                    // the TCP connect was answered with a RST
+  refused?: boolean;                    // the TCP connect was answered with a RST, or the datagram with ICMP Port Unreachable
 }
 
 // Who holds an address: a host's NIC, or a router interface (cabled or not).
@@ -269,7 +269,7 @@ export function likelyCause(flow: FailedFlow): string | null {
   if ((flow.log || []).some(e => e.kind === "sim-drop" && /MACsec|802\.1X|spanning tree|administratively down|never authenticated|switching loop/.test(e.action))) return null;
   const addressing = addressingCause(flow, targetIp);
   if (addressing) return addressing;
-  if (flow.refused && flow.port != null) return `Nothing listens on port ${flow.port} at ${ownerOf(targetIp)?.device.name ?? targetIp}.`;
+  if (flow.refused && flow.port != null) return `Nothing listens on ${flow.kind === "udp" ? "UDP " : ""}port ${flow.port} at ${ownerOf(targetIp)?.device.name ?? targetIp}.`;
   return null;
 }
 

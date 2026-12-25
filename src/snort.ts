@@ -198,6 +198,7 @@ function frameCtx(frame: EthernetFrame): FrameCtx | null {
   if (inner.type === "tcp") { ctx.flags = TCP_FLAG_LETTERS[inner.flags] || ""; const http = httpIn(inner.data); if (inner.data) ctx.content = http ? httpContentBuffer(http) : textOf(inner.data); }
   else if (inner.type === "icmp") { ctx.icmpType = inner.icmpType; }
   else if (inner.type === "dns") { ctx.content = inner.name; }
+  else if (inner.type === "bytes") { ctx.content = textOf(inner.data); }
   return ctx;
 }
 

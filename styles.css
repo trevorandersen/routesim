@@ -746,7 +746,7 @@
     }
 
     .dock-pane-log {
-      grid-template-rows: 32px minmax(0, 1fr);
+      grid-template-rows: minmax(32px, auto) minmax(0, 1fr);   /* the toolbar wraps on a narrow screen */
     }
 
     .simlog-toolbar {
@@ -2029,6 +2029,7 @@
     .terminal-line.sim-stp   { color: #a5b4fc; }
     .terminal-line.sim-ospf  { color: #f9a8d4; }
     .terminal-line.sim-rip   { color: #d6a77a; }
+    .terminal-line.sim-udp   { color: #cbd5e1; }
     .terminal-line.sim-ids   { color: #fb7185; }
     .terminal-line.sim-attack { color: #f43f5e; }
 
@@ -2060,6 +2061,7 @@
     .sim-log-line.sim-stp     { color: #a5b4fc; }
     .sim-log-line.sim-ospf    { color: #f9a8d4; }
     .sim-log-line.sim-rip     { color: #d6a77a; }
+    .sim-log-line.sim-udp     { color: #cbd5e1; }
     .sim-log-line.sim-ids     { color: #fb7185; }
     .sim-log-line.sim-attack  { color: #f43f5e; }
 
@@ -2144,6 +2146,7 @@
     .pkt-stp        td { color: #a5b4fc; }
     .pkt-ospf       td { color: #f9a8d4; }
     .pkt-rip        td { color: #d6a77a; }
+    .pkt-udp        td { color: #cbd5e1; }
     .pkt-macsec     td { color: #5eead4; font-style: italic; }
     .pkt-bad        td { color: #f87171; }
     .pkt-row td.pkt-num,

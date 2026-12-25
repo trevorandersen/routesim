@@ -31,6 +31,20 @@ export interface TerminalSession {
   lines: TerminalLine[];
   history: string[];
   historyIndex: number;
+  listeners?: NcListener[];  // the ports `nc -l` holds open in this shell (listeners.ts)
+}
+
+// A port that `nc -l` holds open. It belongs to the shell it was typed in: it
+// lasts from one run to the next, and is never part of the network, so it is
+// not saved, exported or undone.
+export interface NcListener {
+  job: number;              // `[1]`, for `kill %1`
+  protocol: "tcp" | "udp";
+  port: number;
+  keep: boolean;            // -k: goes on listening after its first client
+  background: boolean;      // started with `&`: the shell stays usable
+  command: string;          // as typed
+  client: string | null;    // the TCP connection it is serving (without -k, its only one)
 }
 
 export interface ConsoleState {
@@ -702,6 +716,7 @@ export interface TcpNoteOnWire {
 // with the run, never with the network.
 export interface ConnectionPlan {
   text?: string;       // octets to send (mode "stream")
+  srcPort?: number;    // the client's port, when it was chosen (`nc -p`)
   mss?: number;        // the most data the client puts in one segment
   // Pieces to lose once each: from the client "syn", "ack:1", "data:2", "fin";
   // from the server "syn-ack", "server-ack:1", "reply:1", "server-fin". No
@@ -838,7 +853,24 @@ export interface UdpDatagram {
   dstPort: number;
   body: UdpBody;
 }
-export type UdpBody = DnsPayload | DhcpPayload | RipPayload;
+export type UdpBody = DnsPayload | DhcpPayload | RipPayload | BytesPayload;
+
+/** Data with no protocol the simulator knows: what `nc -u` sends. */
+export interface BytesPayload {
+  type: "bytes";
+  data: string;   // octets, one character (0–255) each, as in TcpPayload.data
+}
+
+/** The datagram a run is about (mode "udp"). */
+export interface UdpSend {
+  srcPort: number;
+  dstPort: number;
+  data: string;
+  readBy: { device: string; program: string } | null;   // who took it; the sender is never told
+}
+
+/** The flow a host starts once a name it asked about has resolved. */
+export type FollowOn = "ping" | "tcp" | "http" | "stream" | "udp";
 
 export interface Ipv4Payload {
   type: "ipv4";
@@ -1030,7 +1062,7 @@ export type SimMode = SimulationState["mode"];
 
 export interface SimulationState {
   status: "idle" | "running" | "paused" | "done";
-  mode: "ping" | "dhcp" | "tcp" | "dns" | "http" | "associate" | "dot1x" | "stp" | "ospf" | "rip" | "attack" | "stream";
+  mode: "ping" | "dhcp" | "tcp" | "dns" | "http" | "associate" | "dot1x" | "stp" | "ospf" | "rip" | "attack" | "stream" | "udp";
   events: SimEvent[];
   log: SimLogEntry[];
   capture: CaptureEntry[];   // packet list (animated runs only; capped)
@@ -1062,6 +1094,7 @@ export interface SimulationState {
   pingTimeExceeded: boolean;         // the last answer was an ICMP Time-Exceeded
   pingUnreachableFrom: string | null; // who answered with an ICMP Destination Unreachable (a REJECT), if anyone
   tcp: TcpRun;                       // every TCP connection of the run, at both ends, and what the origin's came to
+  udp: UdpSend | null;               // the datagram this run sends (mode "udp")
   clock: RunClock | null;            // virtual time, in the runs that have timers (TCP); null in the others
   tcpSuccess: boolean;               // three-way handshake completed at BOTH ends (modes "tcp", "http", "stream")
   tcpRefused: boolean;               // destination answered RST (port closed)
@@ -1076,7 +1109,7 @@ export interface SimulationState {
   dnsName: string | null;            // name being resolved (DNS flows and ping/tcp/http-by-name)
   dnsQuery: DnsQueryRecord | null;   // the query this run's client sent on the wire: what an answer must match
   dnsResolvedIp: string | null;      // the answer, once the DNS response arrives
-  resolveThen: "ping" | "tcp" | "http" | "stream" | null; // follow-on flow the origin starts after resolution
+  resolveThen: FollowOn | null; // follow-on flow the origin starts after resolution
   dhcpOfferTaken: boolean;           // client accepted an Offer (ignore competing servers)
   dhcpSuccess: boolean;
   dhcpAssignedIp: string | null;

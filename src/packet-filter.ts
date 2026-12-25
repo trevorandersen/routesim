@@ -25,6 +25,7 @@ export interface FilterRow {
   macsec: boolean;
   no: number;
   step: number;
+  at?: number;      // when it landed (virtual ms), in a run with a clock
   fromId: string;
   toId: string;
   fromName: string;

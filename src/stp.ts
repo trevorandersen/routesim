@@ -1,24 +1,29 @@
 /**
- * Spanning Tree (IEEE 802.1D) convergence — the L2 counterpart to routing.ts's
- * RIP convergence. runStpConvergence runs before each simulation (and on
- * topology/STP-config changes, via the recomputeStp callback) and, like RIP,
- * mutates device config in place with the computed result. It elects a root
- * bridge per connected switch component (lowest bridge id = priority + base MAC),
- * finds each bridge's least-cost path to the root, and assigns every port a role
- * (root / designated / alternate) and state (forwarding / blocking). An
- * alternate port blocks data on its link (link.stpBlocked) — that's what breaks
- * the loop, gated through linkAuthorizedForData like the other data-path gates.
+ * Spanning tree (IEEE 802.1D) on the live network: the adapter between the
+ * bridges (stp-bridge.ts), which elect their own root by exchanging BPDUs, and
+ * the devices and links everything else reads.
  *
- * Simplifications for teaching (documented in docs/src/stp.md): one tree for the
- * whole bridge (not per-VLAN), a fixed per-link cost of 1 hop, instant
- * convergence (no listening/learning timers), and loop detection across directly
- * linked managed switches (a loop closed through a hub or unmanaged switch is out
- * of scope). bridgeId/rootId/rootCost/ports are derived and never serialised.
+ * It reads the topology out of `state`, lets a set of bridges settle on it, and
+ * publishes what they arrived at into the derived `config.stp` fields and
+ * `link.stpBlocked` (an end that is not forwarding carries no data: that is what
+ * breaks a loop, through linkDataBlockReason like the other gates). It decides
+ * nothing: no root, role or block is worked out here.
+ *
+ * Ordinary edits settle silently, with no cable losing anything, and the answer
+ * is kept until the topology changes. While an animated spanning-tree run owns
+ * the simulator (stp-run.ts) its bridges are the live ones, and an edit is an
+ * event in that run instead. Derived fields are never serialised.
+ * See docs/src/stp.md.
  */
-import type { Device, Link, StpRole, StpState, StpPortInfo } from "./types";
-import { state } from "./state";
+import type { Device, Link, StpPortInfo } from "./types";
+import { state, flushLearnedMacs } from "./state";
 import { linkedPortsFor, isPhysicalLink } from "./devices";
 import { bridgeMacOf } from "./utils";
+import { StpNetwork } from "./stp-network";
+import type { StpTopology, Verdict, Wire } from "./stp-network";
+import type { StpRun } from "./stp-run";
+import type { Bid, Bridge, BridgePort } from "./stp-bridge";
+import { isRoot, compareVector, advertisedBy } from "./stp-bridge";
 
 export const DEFAULT_BRIDGE_PRIORITY = 32768;
 
@@ -36,215 +41,149 @@ export function bridgePriority(device: Device): number {
   return Number.isFinite(p) ? (p as number) : DEFAULT_BRIDGE_PRIORITY;
 }
 
-// A bridge id is the priority joined to the bridge's base MAC; lower wins.
-function bridgeIdString(priority: number, mac: string): string {
-  return `${priority}.${mac}`;
+/** How a bridge id is written: priority, then base MAC. */
+export const bidText = (id: Bid): string => `${id.priority}.${id.mac}`;
+export const portName = (slot: number): string => `Ethernet${slot}`;
+const DEFAULT_LATENCY_MS = 10;
+
+export interface LiveTopology extends StpTopology {
+  /** Each bridge's live ports to anything that is not a bridge: they forward at once. */
+  edges: Map<string, number[]>;
+  key: string;   // equal for two readings of the same network
 }
 
-interface Bridge {
-  dev: Device;
-  priority: number;
-  mac: string;
-  id: string;
+/** The bridges, their cables and their port numbers, as the network stands now. */
+export function readTopology(): LiveTopology {
+  const bridges = new Map<string, Bid>(), edges = new Map<string, number[]>(), wires = new Map<string, Wire>();
+  const names: string[] = [];
+  for (const device of state.devices) if (isStpParticipant(device)) bridges.set(device.id, { priority: bridgePriority(device), mac: bridgeMacOf(device) });
+  const half = new Map<string, Wire["a"]>();
+  for (const [id, bid] of bridges) {
+    const edge: number[] = [];
+    linkedPortsFor(id).forEach((port, index) => {
+      // A shut cable takes no part in the tree at all, and is not shown as a live port.
+      if (!port || port.link.shutdown) return;
+      const end = { bridge: id, slot: index + 1 };
+      if (!bridges.has(port.peer.id) || port.link.wireless) { edge.push(end.slot); return; }
+      const other = half.get(port.link.id);
+      if (!other) { half.set(port.link.id, end); return; }
+      const latency = Number(port.link.latency);
+      const [a, b] = port.link.from === id ? [end, other] : [other, end];
+      wires.set(port.link.id, { id: port.link.id, a, b, latency: latency > 0 ? latency : DEFAULT_LATENCY_MS });
+    });
+    edges.set(id, edge);
+    names.push(`${id} ${bidText(bid)} ${edge.join()}`);
+  }
+  for (const { id, a, b, latency } of wires.values()) names.push(`${id} ${a.bridge} ${a.slot} ${b.bridge} ${b.slot} ${latency}`);
+  return { bridges, wires, edges, key: names.join("\n") };
 }
 
-// Lower bridge id wins: compare priority first, then base MAC lexically.
-function cmpBridge(a: Bridge, b: Bridge): number {
-  if (a.priority !== b.priority) return a.priority - b.priority;
-  return a.mac < b.mac ? -1 : a.mac > b.mac ? 1 : 0;
+interface Published { bridges: Map<string, { bridgeId: string; rootId: string; rootCost: number; ports: Record<string, StpPortInfo> }>; blocked: Set<string> }
+
+/** What one bridge's port last heard, beside what the bridge says itself: the evidence for its role. */
+function evidence(bridge: Bridge, port: BridgePort): StpPortInfo["heard"] {
+  if (!port.received) return undefined;
+  const { vector } = port.received;
+  const { field } = compareVector(vector, advertisedBy(bridge, port.slot));
+  return { root: bidText(vector.root), cost: vector.cost, bridge: bidText(vector.sender), port: portName(vector.txPort), ...(field ? { field } : {}) };
 }
 
-// The Ethernet port (name + 1-based number) a device uses for a given link, from
-// the engine's own port view (linkedPortsFor), so STP keys match the forwarding
-// path exactly. Null if the link isn't a visible wired port on the device.
-function portForLink(deviceId: string, linkId: string): { name: string; num: number } | null {
-  const ports = linkedPortsFor(deviceId);
-  const idx = ports.findIndex((p) => p && p.link && p.link.id === linkId);
-  if (idx < 0) return null;
-  return { name: `Ethernet${idx + 1}`, num: idx + 1 };
+function snapshot(net: StpNetwork<unknown>, topology: LiveTopology, epoch = 0): Published {
+  const bridges: Published["bridges"] = new Map(), blocked = new Set<string>();
+  for (const [id, bridge] of net.bridges) {
+    const ports: Record<string, StpPortInfo> = {};
+    for (const slot of topology.edges.get(id) ?? []) ports[portName(slot)] = { role: "designated", state: "forwarding" };
+    for (const port of bridge.ports.values()) {
+      const heard = evidence(bridge, port);
+      ports[portName(port.slot)] = { role: port.role, state: port.phase, ...(port.opensAt != null ? { opensAt: port.opensAt - epoch } : {}), ...(heard ? { heard } : {}) };
+      if (port.phase !== "forwarding") { const wire = net.wireAt({ bridge: id, slot: port.slot }); if (wire) blocked.add(wire.id); }
+    }
+    bridges.set(id, { bridgeId: bidText(bridge.id), rootId: bidText(bridge.root), rootCost: bridge.cost, ports });
+  }
+  return { bridges, blocked };
 }
 
-interface StpEdge {
-  linkId: string;
-  a: string; b: string;          // participant device ids
-  aPort: { name: string; num: number };
-  bPort: { name: string; num: number };
+function publish({ bridges, blocked }: Published): void {
+  for (const link of state.links) if (link.stpBlocked || blocked.has(link.id)) link.stpBlocked = blocked.has(link.id);
+  for (const device of state.devices) {
+    if (device.type !== "switch" || !device.config) continue;
+    const tree = bridges.get(device.id);
+    if (tree) Object.assign(device.config.stp ??= { enabled: true }, tree);
+    else if (device.config.stp) for (const field of ["bridgeId", "rootId", "rootCost", "ports"] as const) delete device.config.stp[field];
+  }
 }
 
-function setPort(map: Record<string, StpPortInfo>, name: string, role: StpRole, stpState: StpState): void {
-  map[name] = { role, state: stpState };
+// The answer for the network as it was last read. A cache, and only that: the
+// same network gives the same answer whether or not it is here.
+interface Settled { topology: LiveTopology; tree: Published; roots: number }
+let settled: Settled | null = null;
+// The answer as of the last edit, and the network before that edit, which is
+// all it takes to show the change again (`stp replay`). Kept apart from the
+// cache, which a scenario check's what-if copy of the network also passes through.
+let shown: Settled | null = null;
+let before: LiveTopology | null = null;
+
+/** Let a set of bridges exchange BPDUs, unseen and unharmed, until they settle (or are given up on). */
+export function settle(net: StpNetwork<unknown>): Verdict {
+  for (;;) {
+    if (!net.step()) return { done: true, settled: true };   // no bridges, so nothing is ever due
+    const verdict = net.verdict();
+    if (verdict.done) return verdict;
+  }
 }
 
 /**
- * Recompute the spanning tree across all managed switches. Clears stale derived
- * state, elects a root per connected component, and writes port roles/states
- * plus link.stpBlocked. Returns counts for diagnostics/benchmarks.
+ * Bring the published tree up to date with the network. Costs a reading of the
+ * topology when nothing has changed. Called before every run.
  */
 export function runStpConvergence(): { participants: number; roots: number; blocked: number } {
-  // 1. Reset derived state everywhere (a port that used to block may not now).
-  for (const link of state.links) if (link.stpBlocked) link.stpBlocked = false;
-  for (const d of state.devices) {
-    if (d.type === "switch" && d.config?.stp) {
-      delete d.config.stp.bridgeId;
-      delete d.config.stp.rootId;
-      delete d.config.stp.rootCost;
-      delete d.config.stp.ports;
-    }
+  const topology = readTopology();
+  const run = state.simulation.stpRun;
+  if (run) {   // the run on screen has the live bridges: the edit happens to them
+    run.edit(topology);
+    const tree = publishRun(run);
+    return { participants: topology.bridges.size, roots: [...run.net.bridges.values()].filter(isRoot).length, blocked: tree.blocked.size };
   }
-
-  const participants = state.devices.filter(isStpParticipant);
-  if (participants.length === 0) return { participants: 0, roots: 0, blocked: 0 };
-
-  // 2. Bridge ids, and a per-switch ports map we fill in as we assign roles.
-  const bridges = new Map<string, Bridge>();
-  const portsOut = new Map<string, Record<string, StpPortInfo>>();
-  for (const dev of participants) {
-    const priority = bridgePriority(dev);
-    const mac = bridgeMacOf(dev);
-    bridges.set(dev.id, { dev, priority, mac, id: bridgeIdString(priority, mac) });
-    portsOut.set(dev.id, {});
+  if (settled?.topology.key !== topology.key) {
+    const net = new StpNetwork(topology);
+    settle(net);
+    settled = { topology, tree: snapshot(net, topology), roots: [...net.bridges.values()].filter(isRoot).length };
   }
-
-  // 3. Edges between two participants (direct wired links, not shut; a cable a
-  // collapsed LAN hides is still one).
-  const edges: StpEdge[] = [];
-  for (const link of state.links) {
-    if (!isPhysicalLink(link) || link.shutdown || link.wireless) continue;
-    if (!bridges.has(link.from) || !bridges.has(link.to)) continue;
-    const aPort = portForLink(link.from, link.id);
-    const bPort = portForLink(link.to, link.id);
-    if (!aPort || !bPort) continue;
-    edges.push({ linkId: link.id, a: link.from, b: link.to, aPort, bPort });
-  }
-
-  // Every wired port to a *non-participant* peer (host/router/hub/AP) is an edge
-  // port: designated and forwarding. Seed those first; bridge-to-bridge ports get
-  // overwritten by the role assignment below.
-  for (const dev of participants) {
-    const map = portsOut.get(dev.id)!;
-    const ports = linkedPortsFor(dev.id);
-    ports.forEach((p, idx: number) => {
-      // An administratively-down cable takes no part in the tree at all (it is
-      // excluded from the participant edges above too) — seeding it forwarding
-      // showed a shut port as live in the inspector's STP view.
-      if (p && p.peer && !p.link?.shutdown) setPort(map, `Ethernet${idx + 1}`, "designated", "forwarding");
-    });
-  }
-
-  // 4. Adjacency over participant edges, for BFS cost and root-port selection.
-  interface Adj { edge: StpEdge; other: string; ownPort: { name: string; num: number }; otherPort: { name: string; num: number }; }
-  const adj = new Map<string, Adj[]>();
-  for (const id of bridges.keys()) adj.set(id, []);
-  for (const e of edges) {
-    adj.get(e.a)!.push({ edge: e, other: e.b, ownPort: e.aPort, otherPort: e.bPort });
-    adj.get(e.b)!.push({ edge: e, other: e.a, ownPort: e.bPort, otherPort: e.aPort });
-  }
-
-  // 5. Per connected component: elect the lowest-id bridge as root, then BFS to
-  //    get each bridge's least-cost (hop) distance to that root.
-  const cost = new Map<string, number>();
-  const rootOf = new Map<string, string>();   // bridge id-string of the component root
-  const visited = new Set<string>();
-  let roots = 0;
-
-  for (const startId of bridges.keys()) {
-    if (visited.has(startId)) continue;
-    // Discover the component (undirected reachability over edges).
-    const component: string[] = [];
-    const stack = [startId];
-    visited.add(startId);
-    while (stack.length) {
-      const id = stack.pop()!;
-      component.push(id);
-      for (const a of adj.get(id)!) {
-        if (!visited.has(a.other)) { visited.add(a.other); stack.push(a.other); }
-      }
-    }
-    // Root = lowest bridge id in the component.
-    let root = bridges.get(component[0])!;
-    for (const id of component) {
-      const br = bridges.get(id)!;
-      if (cmpBridge(br, root) < 0) root = br;
-    }
-    roots++;
-    const rootIdStr = root.id;
-    for (const id of component) rootOf.set(id, rootIdStr);
-
-    // BFS hop-distance from the root over the component's edges.
-    const queue: string[] = [root.dev.id];
-    cost.set(root.dev.id, 0);
-    while (queue.length) {
-      const id = queue.shift()!;
-      const c = cost.get(id)!;
-      for (const a of adj.get(id)!) {
-        if (!cost.has(a.other)) { cost.set(a.other, c + 1); queue.push(a.other); }
-      }
-    }
-  }
-
-  // 6. Choose each non-root bridge's root port: the incident edge toward a
-  //    strictly-closer neighbour, tie-broken by (neighbour bridge id, neighbour
-  //    port number, own port number) — the standard 802.1D ordering.
-  const rootPortLink = new Map<string, string>();   // bridge id → its root-port link id
-  for (const [id, br] of bridges) {
-    if (cost.get(id) === 0) continue;   // the root has no root port
-    const myCost = cost.get(id);
-    if (myCost == null) continue;       // isolated bridge (no edges) — all-designated
-    let best: Adj | null = null;
-    for (const a of adj.get(id)!) {
-      if (cost.get(a.other) !== myCost - 1) continue;   // must lead strictly toward the root
-      if (!best) { best = a; continue; }
-      const ob = bridges.get(a.other)!, bb = bridges.get(best.other)!;
-      const byBridge = cmpBridge(ob, bb);
-      if (byBridge < 0) { best = a; continue; }
-      if (byBridge > 0) continue;
-      if (a.otherPort.num !== best.otherPort.num) { if (a.otherPort.num < best.otherPort.num) best = a; continue; }
-      if (a.ownPort.num < best.ownPort.num) best = a;
-    }
-    if (best) rootPortLink.set(id, best.edge.linkId);
-  }
-
-  // 7. Assign roles per edge. The designated end (lower cost, then lower bridge
-  //    id) forwards; the other end is the root port (forwarding) or an alternate
-  //    (blocking — this is the link we cut to break the loop).
-  let blocked = 0;
-  for (const e of edges) {
-    const ca = cost.get(e.a)!, cb = cost.get(e.b)!;
-    const ba = bridges.get(e.a)!, bb = bridges.get(e.b)!;
-    let designated: "a" | "b";
-    if (ca !== cb) designated = ca < cb ? "a" : "b";
-    else designated = cmpBridge(ba, bb) < 0 ? "a" : "b";
-
-    const desigId = designated === "a" ? e.a : e.b;
-    const desigPort = designated === "a" ? e.aPort : e.bPort;
-    const otherId = designated === "a" ? e.b : e.a;
-    const otherPort = designated === "a" ? e.bPort : e.aPort;
-
-    setPort(portsOut.get(desigId)!, desigPort.name, "designated", "forwarding");
-
-    if (rootPortLink.get(otherId) === e.linkId) {
-      setPort(portsOut.get(otherId)!, otherPort.name, "root", "forwarding");
-    } else {
-      setPort(portsOut.get(otherId)!, otherPort.name, "alternate", "blocking");
-      const link = state.links.find(l => l.id === e.linkId);
-      if (link) link.stpBlocked = true;
-      blocked++;
-    }
-  }
-
-  // 8. Write the derived result back onto each participant's stp config.
-  for (const dev of participants) {
-    const br = bridges.get(dev.id)!;
-    if (!dev.config!.stp) dev.config!.stp = { enabled: true };
-    const stp = dev.config!.stp;
-    stp.bridgeId = br.id;
-    stp.rootId = rootOf.get(dev.id) || br.id;
-    stp.rootCost = cost.get(dev.id) ?? 0;
-    stp.ports = portsOut.get(dev.id)!;
-  }
-
-  return { participants: participants.length, roots, blocked };
+  publish(settled.tree);
+  return { participants: topology.bridges.size, roots: settled.roots, blocked: settled.tree.blocked.size };
 }
+
+/**
+ * The network was edited (the recomputeStp callback), or a run that held the
+ * live bridges is over: bring the tree up to date, and note what changed.
+ */
+export function networkEdited(): void {
+  runStpConvergence();
+  if (state.simulation.stpRun || !settled || settled.topology.key === shown?.topology.key) return;
+  // Loading another network is not a change to this one.
+  const same = shown && [...settled.topology.bridges.keys()].some(id => shown!.topology.bridges.has(id));
+  before = same ? shown!.topology : null;
+  // Data goes another way now, so what the bridges had learnt of who is where may be wrong.
+  const was = shown?.tree.blocked, now = settled.tree.blocked;
+  if (same && (was!.size !== now.size || [...was!].some(id => !now.has(id)))) flushLearnedMacs([...settled.topology.bridges.keys()]);
+  shown = settled;
+}
+
+/** Another network was loaded in place of this one: that is not a change to replay. */
+export function networkReplaced(): void {
+  shown = before = null;
+  networkEdited();
+}
+
+/** Show where a run's bridges have got to. */
+export function publishRun(run: Pick<StpRun, "net" | "topology" | "epoch">): Published {
+  const tree = snapshot(run.net, run.topology, run.epoch);
+  publish(tree);
+  return tree;
+}
+
+/** The network before its last change, or null when there is no change to show. */
+export function topologyBefore(): LiveTopology | null { return before; }
 
 // What is wrong with a ring of switches as a place for spanning tree to work —
 // or null when it is intact, every bridge on it is live, and convergence has
@@ -290,9 +229,15 @@ export function isRootBridge(device: Device): boolean {
   return !!stp && !!stp.bridgeId && stp.bridgeId === stp.rootId;
 }
 
-// A device id and the BPDU-ready port roles for a switch, for the animated
-// `stp` run: the designated ports a bridge advertises out of.
-export function designatedPorts(device: Device): string[] {
-  const ports = device.config?.stp?.ports || {};
-  return Object.keys(ports).filter(name => ports[name].role === "designated");
+/** Why a port has its role, from the BPDU it holds, and when it will open if it is waiting to. */
+export function stpPortNotes(info: StpPortInfo): string[] {
+  const out: string[] = [];
+  if (info.opensAt != null) out.push(`Forwards at ${(info.opensAt / 1000).toFixed(2)} s, if nothing changes`);
+  if (info.heard) {
+    const { root, cost, bridge, port, field } = info.heard;
+    out.push(`Last BPDU: root ${root}, cost ${cost}, from bridge ${bridge} ${port}`);
+    if (info.role === "alternate") out.push(`Blocks because that is better than what this bridge would send: ${
+      field === "root" ? "a lower root bridge ID" : field === "cost" ? "a lower cost to the root" : field === "sender" ? "the same root and cost, from a lower bridge ID" : "the same bridge, on a lower port number"}`);
+  }
+  return out;
 }

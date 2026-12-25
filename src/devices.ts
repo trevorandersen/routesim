@@ -1,4 +1,4 @@
-import type { ArpEntry, PortOption, Device, Link, DeviceType, DeviceConfig, NamedRouterIface, RouterInterface, LinkedPort, SwitchPort, MutationResult, LinkResult } from "./types";
+import type { ArpEntry, PortOption, Device, Link, DeviceType, DeviceConfig, NamedRouterIface, RouterInterface, LinkedPort, SwitchPort, MutationResult, LinkResult, StpPortInfo } from "./types";
 import { state, sync, pushUndo, networkSnapshot, dropTerminalSessions, resetCaptureState, linksChanged, appendSessionLine } from "./state";
 import { dom } from "./dom";
 import { deviceSize, defaultDeviceConfig, ensureConfig, normaliseRouterInterfaces, normalisePortVlans, normalisePortModes, normaliseTrunkAllowedVlans, suspendedSwitchSettings } from "./normalise";
@@ -486,6 +486,26 @@ function dot1xNextStep(peer: Device): string {
     : `give it an identity with supplicant ${name} <identity> <password>, then run dot1x ${name}`;
 }
 
+// The ends of a link that spanning tree is not forwarding on: which side blocks.
+// (Ports are matched by the numbers the tree itself uses, linkedPortsFor.)
+export function stpHeldEnds(link: Link): { device: Device; port: string; info: StpPortInfo }[] {
+  if (!link.stpBlocked) return [];
+  return [link.from, link.to].flatMap(id => {
+    const device = getDevice(id);
+    const port = `Ethernet${linkedPortsFor(id).findIndex(p => p?.link.id === link.id) + 1}`;
+    const info = device?.config?.stp?.ports?.[port];
+    return device && info && info.state !== "forwarding" ? [{ device, port, info }] : [];
+  });
+}
+
+function stpBlockDetail(link: Link): string {
+  const held = stpHeldEnds(link);
+  const waiting = held.find(end => end.info.state !== "blocking");
+  if (waiting && held.every(end => end.info.state !== "blocking")) return `${waiting.device.name} ${waiting.port} is ${waiting.info.state}, and not yet forwarding`;
+  const end = held.find(e => e.info.state === "blocking");
+  return `${end ? `${end.device.name} ${end.port} is ` : ""}an alternate port, cut to break a switching loop`;
+}
+
 // Why this link drops DATA frames right now, in the learner's words — or null
 // when it carries data. The single data-path gate, behind both frame-path
 // chokepoints (findFirstHop / the engine transit step) and the l2Reachable
@@ -498,7 +518,7 @@ function dot1xNextStep(peer: Device): string {
 export function linkDataBlockReason(link: Link | null | undefined): string | null {
   if (!link) return null;
   if (link.shutdown) return `${linkName(link)} is administratively down, so it carries no traffic`;
-  if (link.stpBlocked) return `${linkName(link)} is blocked by spanning tree — an alternate port, cut to break a switching loop`;
+  if (link.stpBlocked) return `${linkName(link)} is blocked by spanning tree — ${stpBlockDetail(link)}`;
   if (link.wireless) {
     const why = wifiLinkBlockReason(link);
     if (why) return `${linkName(link)} never authenticated — ${why}`;

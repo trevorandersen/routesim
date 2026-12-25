@@ -11,7 +11,7 @@ import {
   normaliseRouterInterfaces, normaliseFirewallRules, normaliseConfig, normaliseStpConfig, normaliseIdsRules, normaliseMirror, normalisePortForwards, suspendedSwitchSettings, hasSuspendedManagement
 } from "./normalise";
 import { connectedIds, clearNetwork, nextDeviceNumber, physicalPeerIds, syncView } from "./devices";
-import { runStpConvergence } from "./stp";
+import { networkReplaced } from "./stp";
 import { DEVICE_TYPES, defaultPortCount } from "./device-registry";
 import { render, fitNetwork } from "./canvas";
 import { syncPanel } from "./inspector";
@@ -293,7 +293,7 @@ export function applyConfigWithoutUndo(config: NormalisedConfig): void {
   // converge the spanning tree so a loaded topology shows its blocked ports /
   // root bridge immediately (without waiting for the first simulation).
   flushLearnedMacs();
-  runStpConvergence();
+  networkReplaced();
   syncPanel();
   syncTerminal();
   sync().syncScenarioPanel();

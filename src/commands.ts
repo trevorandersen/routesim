@@ -26,6 +26,7 @@ import type { FailedFlow } from "./hints";
 import { buildPingEvents, buildDhcpEvents, buildConnectEvents, buildResolveEvents, buildHttpEvents, parseHttpTarget, buildAssociationEvents, buildDot1xEvents, buildStpEvents, associatedAp, findPingTarget } from "./simulation";
 import { buildScanEvents, buildSweepEvents, buildArpSpoofEvents, buildAttackEvents } from "./security/offensive/attacks";
 import { DEFAULT_BRIDGE_PRIORITY } from "./stp";
+import { stpOutcomeLines } from "./stp-run";
 import {
   setHostIp, setHostGateway, setHostDns, setRouterInterfaceIp, addSwitchVlan, removeSwitchVlan,
   setSwitchPortVlan, setSwitchPortMode, setSwitchTrunkNative, modifySwitchTrunkAllowed, setSwitchMirror, setSwitchStp, addIdsRule,
@@ -796,17 +797,17 @@ function cmdRedteam(args: string[]): CommandResult {
   return err("Usage: redteam <node> target <ip> | attacks <scan,sweep,arp-spoof> | spoof <ip>");
 }
 
-// Spanning tree: no args animates the BPDU exchange; `stp <switch> on|off` or
+// Spanning tree: no args animates the BPDU exchange from cold, and `stp replay`
+// the network's last change; `stp <switch> on|off` or
 // `stp <switch> priority <n>` configures a managed switch.
 function cmdStp(args: string[]): CommandResult {
-  if (args.length === 0) {
+  const replay = args.length === 1 && args[0].toLowerCase() === "replay";
+  if (args.length === 0 || replay) {
     const busy = animatedRunBlockReason(); if (busy) return err(busy);
-    const setup = buildStpEvents();
+    const setup = buildStpEvents(replay);
     if (typeof setup === "string") return err(setup);
-    // The seeded events originate at a root bridge (fromDeviceId) — use it as the
-    // run origin (where the result lands) rather than reconverging to find it.
-    startSimulation(setup, setup.events[0]?.fromDeviceId || "", "", "stp");
-    return ok("Spanning-tree BPDU exchange started.");
+    startSimulation(setup, "", "", "stp");   // no switch is the origin: they all speak at once
+    return ok(replay ? "Replaying the last change to the network, from the tree as it was before it." : "Spanning-tree BPDU exchange started: every switch begins by claiming to be the root.");
   }
   const sw = resolveDevice(args[0]);
   if (typeof sw === "string") return err(sw);
@@ -899,12 +900,13 @@ function cmdRun(args: string[]): CommandResult {
   // Names this run in the note left if it stops an animated run (engine beginRun).
   const purpose = `the console's \`run ${mode}\``;
   if (mode === "stp") {
-    const setup = buildStpEvents();
+    if (args[1] && args[1].toLowerCase() !== "replay") return err('Usage: run stp [replay]');
+    const setup = buildStpEvents(!!args[1]);
     if (typeof setup === "string") return err(setup);
-    const r = runSimulationHeadless(setup, setup.events[0]?.fromDeviceId || "", "", "stp", null, purpose, RUN_TRACE);
-    const blocked = state.links.filter(l => l.stpBlocked).length;
-    return { ok: r.success, data: r,
-      output: [r.success ? `stp: spanning tree converged — ${blocked} port(s) blocking (${r.steps} BPDUs)` : "stp: broadcast storm — no spanning tree to break the loop"] };
+    const r = runSimulationHeadless(setup, "", "", "stp", null, purpose, RUN_TRACE);
+    const lines = r.stp ? stpOutcomeLines(r.stp) : ["no result"];
+    lines[0] = `stp: ${lines[0]}`;
+    return { ok: r.success, data: r, output: lines };
   }
   if (mode === "ospf") {
     let restart: Device | undefined;
@@ -1426,7 +1428,7 @@ const HELP: Record<string, string> = {
   rulelang: "rulelang <firewall|router> iptables|nftables (which language its view / add-rule form / export speak; both shells always parse either)",
   ospf: "ospf (animate the OSPF packets: every router starts cold — Hellos, database exchange, link-state updates) | ospf <router> (that router restarts; the rest stay converged). Configure OSPF in the router's shell: cli <router> router ospf",
   rip: "rip (animate the RIP packets: every router starts with an empty table — Requests, Responses, triggered updates) | rip <router> (that router restarts; the rest stay converged). Configure RIP in the router's shell: cli <router> router rip",
-  stp: "stp (animate the BPDU exchange) | stp <switch> on|off | stp <switch> priority <n> (default on for managed switches)",
+  stp: "stp (animate the BPDU exchange, from every switch claiming to be the root) | stp replay (the last change to the network again, from the tree as it was) | stp <switch> on|off | stp <switch> priority <n> (default on for managed switches)",
   mirror: "mirror <switch> <dst-port> [src-port…] | mirror <switch> off (SPAN: copy traffic to a monitor port for an IDS)",
   web: "web <server> on|off [title] (enable/disable the server's HTTP service)",
   idsrule: "idsrule <ids> <snort rule> | idsrule <ids> clear (manage a Snort IDS sensor's rules)",
@@ -1436,7 +1438,7 @@ const HELP: Record<string, string> = {
   ping: "ping <src> <dst> (animated)", dhcp: "dhcp <host> (animated)", connect: "connect <src> <dst> <port> (animated TCP handshake)",
   http: "http <src> <host>[:port][/path] [path] (animated HTTP GET over the TCP handshake)",
   associate: "associate <laptop> (animate the 802.11 join: probe/auth/assoc + WPA2 if secured)",
-  run: "run ping <src> <dst> | run connect <src> <dst> <port> | run http <src> <host> | run resolve <src> <name> | run dhcp <host> | run associate <laptop> | run dot1x <host> | run stp | run ospf [router] | run rip [router] (headless, returns result)",
+  run: "run ping <src> <dst> | run connect <src> <dst> <port> | run http <src> <host> | run resolve <src> <name> | run dhcp <host> | run associate <laptop> | run dot1x <host> | run stp [replay] | run ospf [router] | run rip [router] (headless, returns result)",
   traceroute: "traceroute <src> <dst> (hop-by-hop via TTL)",
   play: "resume", pause: "pause", step: "advance one hop", stop: "stop", speed: "speed <ms-per-hop>",
   seed: "seed [<n>|off] — pin the run's random seed for reproducible ports/ids (default: clock)",

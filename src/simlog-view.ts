@@ -16,6 +16,7 @@ import { getDevice, linkById, linkName } from "./devices";
 import { packetColumns, toneGlyph } from "./frame";
 import { applyLogFilter, presentTokens, isFilterActive, PROTOCOL_CHIPS } from "./packet-filter";
 import { captureEntriesFor } from "./engine";
+import { seconds } from "./stp-run";
 import { syncSimLogBadge } from "./terminal";
 
 // The sim-log pane: a Wireshark-style packet list (default) or the narrative
@@ -138,6 +139,7 @@ function buildFilterRows(entries: CaptureEntry[]): FilterRow[] {
     macsec: !!entry.macsec,
     no: entry.no,
     step: entry.step,
+    at: entry.at,
     fromId: entry.fromDeviceId,
     toId: entry.toDeviceId,
     fromName: getDevice(entry.fromDeviceId)?.name ?? entry.run?.names.get(entry.fromDeviceId) ?? "?",
@@ -179,7 +181,7 @@ function renderPacketTable(rows: FilterRow[], capId: string): string {
     // (Enter/Space opens it, the arrows move — handlePacketRowKeydown in ui.ts).
     return `<tr class="pkt-row pkt-${escapeHtml(cols.tone)}${selected}" data-no="${row.no}" data-cap="${escapeHtml(capId)}" tabindex="0" aria-selected="${selected ? "true" : "false"}">
       <td class="pkt-num">${row.no}</td>
-      <td class="pkt-num">${row.step}</td>
+      <td class="pkt-num">${row.step}${row.at != null ? ` · ${escapeHtml(seconds(row.at))}` : ""}</td>
       <td>${escapeHtml(cols.src)}</td>
       <td>${escapeHtml(cols.dst)}</td>
       <td><span class="pkt-glyph" aria-hidden="true">${escapeHtml(toneGlyph(cols.tone))}</span>${escapeHtml(cols.protocol)}</td>

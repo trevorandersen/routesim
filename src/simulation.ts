@@ -1,10 +1,11 @@
 import type { DnsQueryRecord, SimEvent, EthernetFrame, Device, NamedRouterIface, OspfRunState, RipRunState } from "./types";
 import { state } from "./state";
 import { getDevice, linkedPortsFor, linksFor, linkAuthorizedForData, linkDataBlockReason, linkName, linkPortName, dot1xLinkInfo, isPhysicalLink, switchPortCarries } from "./devices";
-import { runStpConvergence, isStpParticipant } from "./stp";
+import { runStpConvergence, readTopology, topologyBefore } from "./stp";
+import { duplicateBridges } from "./stp-network";
 import { normalisePortVlans, normalisePortModes, normaliseTrunkAllowedVlans, memoPortVlans } from "./normalise";
 import { isValidIpv4, sameSubnet, prefixOf, hostRoute, deriveMac, networkOf, prefixLengthOfCidr, ipv4ToInt, intToIpv4 } from "./utils";
-import { createArpRequest, createArpReply, createIcmpEchoRequest, createDhcpDiscover, createTcpSegment, createDnsQuery, createDot11Frame, createDot1xFrame, createBpduFrame, BROADCAST_MAC } from "./frame";
+import { createArpRequest, createArpReply, createIcmpEchoRequest, createDhcpDiscover, createTcpSegment, createDnsQuery, createDot11Frame, createDot1xFrame, BROADCAST_MAC } from "./frame";
 import { simRandomInt, ephemeralPort, seedSimRng } from "./prng";
 import { isHost, isDot1xSupplicant } from "./device-registry";
 
@@ -29,6 +30,8 @@ export interface PingSetup {
   ospfRun?: OspfRunState;
   // The same for an animated RIP exchange (mode "rip"). Built by buildRipEvents.
   ripRun?: RipRunState;
+  // A spanning-tree run (mode "stp"): from cold, or the last change again.
+  stp?: { replay: boolean };
 }
 
 // ─── Utilities kept from original simulation ─────────────────────────────────
@@ -476,29 +479,22 @@ export function buildDot1xEvents(host: Device): PingSetup | string {
   return `${host.name} is not on an 802.1X-controlled port (set one with "portauth <switch> <EthN> auto").`;
 }
 
-// Seed the animated spanning-tree run: each root bridge advertises a
-// Configuration BPDU out its designated ports toward neighbouring switches. The
-// engine's handleBpdu relays them down the tree (root path cost + 1 per hop).
-export function buildStpEvents(): PingSetup | string {
+// A spanning-tree run (mode "stp"): from cold, every switch claiming to be the
+// root, or (`replay`) the network's last change again, from the tree as it was.
+// There are no opening frames to build: the bridges send their own once the run
+// begins (stp-run.ts).
+export function buildStpEvents(replay = false): PingSetup | string {
   runStpConvergence();
-  const participants = state.devices.filter(isStpParticipant);
-  if (participants.length === 0) return "No managed switch is running spanning tree (enable STP on a managed switch).";
-  const roots = participants.filter(s => s.config?.stp?.bridgeId && s.config.stp.bridgeId === s.config.stp.rootId);
-  const events: SimEvent[] = [];
-  for (const root of roots) {
-    const srcMac = root.config?.macAddress || deriveMac(root.id);
-    const rootId = root.config!.stp!.rootId || "";
-    const bridgeId = root.config!.stp!.bridgeId || "";
-    const ports = linkedPortsFor(root.id);
-    ports.forEach((port, idx: number) => {
-      if (!port?.peer || !isStpParticipant(port.peer)) return;
-      const name = `Ethernet${idx + 1}`;
-      if (root.config?.stp?.ports?.[name]?.role !== "designated") return;
-      events.push({ type: "frame_arrive" as const, frame: createBpduFrame(srcMac, rootId, bridgeId, 0, name), deviceId: port.peer.id, fromDeviceId: root.id, linkId: port.link.id });
-    });
+  const topology = readTopology();
+  if (topology.bridges.size === 0) return "No managed switch is running spanning tree (enable STP on a managed switch).";
+  const twins = duplicateBridges(topology);
+  if (twins) {
+    const [a, b] = twins.map(id => getDevice(id)?.name ?? "?");
+    return `${a} and ${b} have the same bridge ID, so spanning tree cannot tell them apart. Give one another priority (stp ${b} priority <n>) or MAC address (mac ${b} <address>).`;
   }
-  if (events.length === 0) return "No inter-switch links for spanning tree to advertise on (a single switch, or no loop to resolve).";
-  return { events, pendingArp: {} };
+  if (replay && !topologyBefore()) return "There is no change to replay yet: change a cable, a switch or a bridge priority, then try again.";
+  if (topology.wires.size === 0 && !replay) return "No inter-switch links for spanning tree to advertise on (a single switch, or no loop to resolve).";
+  return { events: [], pendingArp: {}, stp: { replay } };
 }
 
 // The source's first hop for an originated frame — or, when no cable can carry

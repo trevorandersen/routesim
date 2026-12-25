@@ -8,7 +8,7 @@ import { state, sync, pushUndo } from "../state";
 import { normaliseVlanId } from "../utils";
 import { normaliseMacTable, normaliseVlans, normalisePortVlans, normalisePortModes, normaliseTrunkAllowedVlans, ensureConfig } from "../normalise";
 import { switchInterfacesWithNames, switchIfaceByName, applyHostname, forgetLearntMacs } from "../devices";
-import { runStpConvergence } from "../stp";
+import { stpPortNotes } from "../stp";
 import { terminalLine } from "./core";
 
 export function showSwitchInterfaces(device: Device): string {
@@ -100,7 +100,6 @@ export function showSwitchRunningConfig(device: Device): string {
 export function showSwitchSpanningTree(device: Device): string {
   if (!device.config?.managed) return "Spanning tree runs only on a managed switch.";
   if (device.config.stp && device.config.stp.enabled === false) return "Spanning tree is administratively disabled on this bridge.";
-  runStpConvergence();   // reflect the current topology (idempotent)
   const s = device.config?.stp;
   const isRoot = !!s?.bridgeId && s.bridgeId === s.rootId;
   const ports = s?.ports || {};
@@ -120,6 +119,10 @@ export function showSwitchSpanningTree(device: Device): string {
         "1".padEnd(6),
         i.peer?.name || "-",
       ].join("");
+    }),
+    ...switchInterfacesWithNames(device).flatMap((i) => {
+      const lines = i.peer && ports[i.name] ? stpPortNotes(ports[i.name]) : [];
+      return lines.length ? ["", `${i.name}`, ...lines.map(line => `  ${line}`)] : [];
     }),
   ].join("\n");
 }

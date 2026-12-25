@@ -124,6 +124,14 @@ describe("import graph — the engine is out of the cycles (R106)", () => {
     for (const file of transport) expect([...reach(file)].filter(f => !f.startsWith("transport/")), file).toEqual([]);
   });
 
+  // If the bridge could reach the network it is part of, a decision could rest on
+  // something no BPDU had told it, and no test of the final tree would notice.
+  it("a spanning-tree bridge can see nothing but itself, and the network of them nothing but the clock", () => {
+    expect([...reach("clock.ts")]).toEqual([]);
+    expect([...reach("stp-bridge.ts")]).toEqual([]);
+    expect([...reach("stp-network.ts")].sort()).toEqual(["clock.ts", "stp-bridge.ts"]);
+  });
+
   it("only the two documented cycles remain: the device shells, and the application layer", () => {
     const found = cycles();
     expect(found.length).toBe(2);

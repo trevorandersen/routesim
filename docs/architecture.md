@@ -97,7 +97,7 @@ Every source file, grouped by layer. Line counts are approximate and indicate we
 | `utils.ts` | 230 | Pure helpers: IPv4 and MAC maths and validation, HTML escaping, the `cssColor` cache, port bounds. | `ipv4ToInt`, `cidrContains`, `escapeHtml`, `cssColor`, `MAX_PHYSICAL_PORT` | [utils.md](src/utils.md) |
 | `dom.ts` | 90 | Cached `getElementById` references, resolved once at load. Mocked wholesale in tests. | `dom` | [dom.md](src/dom.md) |
 | `device-registry.ts` | 300 | One spec per device type: label, name prefix, size, palette, icon paths, default config, default Ethernet port count, and the capability **roles** (host, single NIC, bootable, 802.1X supplicant, hostname, terminal). Code asks the role helpers instead of listing device types. | `DEVICE_SPECS`, `DEVICE_TYPES`, `freshNameCounters`, `defaultConfigFor`, `defaultPortCount`, `isHost`, `hasSingleNic`, `isBootable`, `isDot1xSupplicant`, `hasHostname`, `offersTerminal` | [devices.md](src/devices.md) |
-| `frame.ts` | 470 | Factories for every frame kind plus label, colour and packet-list column helpers. | `createArpRequest`, `createIcmpEchoRequest`, `createBpduFrame`, `frameLabel`, `frameColor` | [frame.md](src/frame.md) |
+| `frame.ts` | 470 | Factories for every frame kind plus label, colour and packet-list column helpers. | `createArpRequest`, `createIcmpEchoRequest`, `createConfigBpdu`, `frameLabel`, `frameColor` | [frame.md](src/frame.md) |
 | `transport/wire.ts` | 60 | UDP datagrams, and the one place transport ports are read from a packet. Pure. | `applicationOf`, `transportTuple`, `icmpOriginalOf` | [transport.md](src/transport.md) |
 | `prng.ts` | 60 | Per-run seeded PRNG for ports and transaction ids. Clock-seeded by default; `seed <n>` pins it. | `mulberry32`, `seedSimRng`, `simRandomInt`, `setSeedOverride` | [prng.md](src/prng.md) |
 | `tokenize.ts` | 70 | Quote-aware tokenizer for the console language, and its inverse for export. | `tokenizeCommand`, `quoteArg` | [tokenize.md](src/tokenize.md) |
@@ -125,7 +125,11 @@ Every source file, grouped by layer. Line counts are approximate and indicate we
 | `simulation.ts` | 540 | Builds the opening event queue for each run type (ping, DHCP, TCP, HTTP, DNS, WiFi, 802.1X, STP). Validates first, so errors return a string. L2 reachability through VLANs and gates. (The **attack** builders moved to `security/offensive/attacks.ts`; the shared `findFirstHop` / `findPingTarget` they use are exported from here.) | `buildPingEvents`, `buildDhcpEvents`, `l2Reachable`, `findFirstHop`, `findPingTarget` | [simulation.md](src/simulation.md) |
 | `routing.ts` | 310 | Router forwarding: the merged connected, static, internet-default, OSPF and RIP table; longest-prefix lookup; RIP convergence with split horizon. | `buildRoutingTable`, `routingLookup`, `runRipConvergence` | [engine.md](src/engine.md) |
 | `ospf.ts` | 400 | OSPF, the link-state routing protocol: adjacencies (same subnet and area), Dijkstra per area by interface cost, inter-area routes through the backbone, the originated default; the neighbour table and why an adjacency is missing; the link-state database (`ospfDatabase`) the packet exchange is checked against. Learned routes are derived state. | `runOspfConvergence`, `buildOspfTopology`, `ospfNeighbours`, `ospfAdjacencyNotes`, `ospfInterfaceCost`, `ospfDatabase`, `ospfSegmentRoles` | [ospf.md](src/ospf.md) |
-| `stp.ts` | 260 | 802.1D spanning tree: root election per component, port roles, blocking alternate links. Mutates config in place, like RIP. | `runStpConvergence`, `isRootBridge` | [stp.md](src/stp.md) |
+| `clock.ts` | 70 | Virtual time: a queue of events ordered by when they are due. Imports nothing. | `EventQueue` | [scheduler.md](src/scheduler.md) |
+| `stp-bridge.ts` | 330 | One 802.1D bridge as a pure reducer: a local event in, its decisions and sends out. | `receive`, `timerExpired` | [stp.md](src/stp.md) |
+| `stp-network.ts` | 250 | Bridges joined by cables, on the clock; judges whether they have settled. Pure. | `StpNetwork` | [stp.md](src/stp.md) |
+| `stp.ts` | 240 | Spanning tree on the live network: settles it after a change and publishes roles and blocked links into config, like RIP. | `runStpConvergence`, `networkEdited`, `isRootBridge` | [stp.md](src/stp.md) |
+| `stp-run.ts` | 290 | The spanning-tree run a learner watches: BPDUs as frames, decisions as sentences. | `StpRun`, `stpOutcomeLines` | [stp.md](src/stp.md) |
 
 ### L3 Simulation engine and device CLIs
 
@@ -134,7 +138,7 @@ Every source file, grouped by layer. Line counts are approximate and indicate we
 | `engine.ts` | 1,458 | The run loop (process and animate), link admission (`admitOnLink`), the `PROCESSORS` map, the packet capture and its history, network boot, headless runs, traceroute, the post-mortem. The per-device handlers live in `handlers/` and are re-exported from here. Imports no view and no device shell: results reach the UI through `sync()` and the session/dock helpers in `state.ts`. | `startSimulation`, `stopSimulation`, `stepOnce`, `runSimulationHeadless`, `runTraceroute`, `startNetworkBoot`, `captureEntriesFor` | [engine.md](src/engine.md), [red-team.md](src/red-team.md) |
 | `handlers/shared.ts` | 187 | Helpers every handler shares: the step log (`logStep`), ARP learning, router interface names, a host's reply path, and the `OutgoingFrame` type. | `logStep`, `learnArp`, `ifaceName`, `emitHostReply`, `OutgoingFrame` | [engine.md](src/engine.md) |
 | `handlers/host.ts` | 390 | End systems: the computer/laptop handler and the server (dnsmasq DNS + DHCP, HTTP), plus the `AttackContext` the offensive logic is handed. | `processAtComputer`, `processAtServer`, `attackCtx` | [engine.md](src/engine.md) |
-| `handlers/switch.ts` | 272 | Layer 1–2: MAC learning and flooding, VLANs, SPAN, BPDU relay; the hub; the passive IDS sensor. | `processAtSwitch`, `processAtHub`, `processAtIds` | [engine.md](src/engine.md) |
+| `handlers/switch.ts` | 272 | Layer 1–2: MAC learning and flooding, VLANs, SPAN; the hub; the passive IDS sensor. | `processAtSwitch`, `processAtHub`, `processAtIds` | [engine.md](src/engine.md) |
 | `handlers/router.ts` | 501 | Layer 3: router ARP/DHCP, TTL and ICMP errors, routing, and the internet transit cloud. | `processAtRouter`, `processAtInternet` | [engine.md](src/engine.md) |
 | `handlers/nat.ts` | 153 | PAT outbound, the restore inbound, and static port-forwarding. | `natRestoreInbound` | [engine.md](src/engine.md) |
 | `handlers/firewall.ts` | 238 | Netfilter rule matching, connection tracking, REJECT responses, and the transparent firewall device. | `processAtFirewall`, `evaluateFirewall`, `connectionState`, `firewallRuleMatches` | [engine.md](src/engine.md) |
@@ -234,7 +238,7 @@ Low layers sometimes need to trigger high-layer work: an undo must repaint the c
 | `syncScenarioPanel` | `scenario-ui.syncScenarioPanel` | Scenario load, check, dismiss |
 | `syncCoordReadout` | `ui.syncCoordReadout` | Selection changes |
 | `syncOptionControls` | `inspector.syncOptionControls` | Settings changes from console or URL |
-| `recomputeStp` | `stp.runStpConvergence` then `render` | STP config edits, and every link change through `state.linksChanged` (which first flushes learnt MAC tables), so blocked links show live |
+| `recomputeStp` | `stp.networkEdited` then `render` | STP config edits, and every link change through `state.linksChanged` (which first flushes learnt MAC tables), so blocked links show live |
 | `syncSimLog` | `simlog-view.syncSimLog` | The engine (each step, run start and finish), capture view and filter changes |
 | `syncDock` | `terminal/core.syncDock` | `showDock` in `state.ts` (the engine opening the Sim Log); optional in the type |
 | `stopSimulation` | `engine.stopSimulation` | `undo`, `redo`; optional in the type |
@@ -352,7 +356,7 @@ sequenceDiagram
 |---|---|---|
 | `processAtComputer` | computer, laptop | ARP, ICMP echo, DHCP client, TCP handshake, HTTP, DNS client, WiFi association, 802.1X supplicant |
 | `processAtServer` | server | dnsmasq DNS and DHCP, then everything a computer does |
-| `processAtSwitch` | switch, access-point | MAC learning, flooding, 802.1Q access and trunk ports, SPAN mirroring, BPDU relay, 802.1X authenticator |
+| `processAtSwitch` | switch, access-point | MAC learning, flooding, 802.1Q access and trunk ports, SPAN mirroring, 802.1X authenticator |
 | `processAtRouter` | router | L2 admission (only frames to the ingress MAC or a broadcast), ARP, DHCP server, TTL and ICMP errors, routing, NAT and port-forwarding, INPUT and FORWARD filtering |
 | `processAtInternet` | internet | L3 transit between cabled routers by destination subnet |
 | `processAtHub` | hub | Repeats every frame out every other port |

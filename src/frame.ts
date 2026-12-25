@@ -1,4 +1,4 @@
-import type { EthernetFrame, ArpPayload, Ipv4Payload, IcmpPayload, IcmpOriginal, DhcpPayload, TcpPayload, TcpFlags, HttpInfo, DnsPayload, Dot11Payload, Dot11Subtype, Dot1xPayload, Dot1xSubtype, BpduPayload, OspfPayload, OspfLsaHeader, OspfLsa, RipPayload, RipEntry } from "./types";
+import type { EthernetFrame, ArpPayload, Ipv4Payload, IcmpPayload, IcmpOriginal, DhcpPayload, TcpPayload, TcpFlags, HttpInfo, DnsPayload, Dot11Payload, Dot11Subtype, Dot1xPayload, Dot1xSubtype, ConfigBpdu, OspfPayload, OspfLsaHeader, OspfLsa, RipPayload, RipEntry } from "./types";
 import { intToIpv4 } from "./utils";
 import { udpDatagram, applicationOf, DNS_PORT, DHCP_CLIENT_PORT, DHCP_SERVER_PORT, RIP_PORT } from "./transport/wire";
 
@@ -265,9 +265,13 @@ export const BPDU_GROUP_MAC = "01:80:C2:00:00:00";
 // A Spanning Tree Configuration BPDU. Always addressed to the bridge group MAC,
 // never VLAN-tagged. (Real BPDUs are LLC-framed with no EtherType; we tag a
 // sentinel 0x0802 — see BpduPayload.)
-export function createBpduFrame(srcMac: string, rootId: string, bridgeId: string, rootCost: number, portId: string, flavour: "config" | "tcn" = "config"): EthernetFrame {
-  const payload: BpduPayload = { type: "bpdu", flavour, rootId, bridgeId, rootCost, portId };
-  return { id: nextFrameId(), srcMac, dstMac: BPDU_GROUP_MAC, etherType: 0x0802, vlanTag: null, payload };
+export function createConfigBpdu(srcMac: string, fields: Omit<ConfigBpdu, "type" | "flavour">): EthernetFrame {
+  return { id: nextFrameId(), srcMac, dstMac: BPDU_GROUP_MAC, etherType: 0x0802, vlanTag: null, payload: { type: "bpdu", flavour: "config", ...fields } };
+}
+
+// A Topology Change Notification: sent toward the root, it says only that it is one.
+export function createTcnBpdu(srcMac: string): EthernetFrame {
+  return { id: nextFrameId(), srcMac, dstMac: BPDU_GROUP_MAC, etherType: 0x0802, vlanTag: null, payload: { type: "bpdu", flavour: "tcn" } };
 }
 
 // ── OSPF (IP protocol 89) ────────────────────────────────────────────────────
@@ -455,7 +459,7 @@ export function packetColumns(frame: EthernetFrame): PacketColumns {
     const b = frame.payload;
     const info = b.flavour === "tcn"
       ? "Topology Change Notification"
-      : `Conf. Root = ${b.rootId}  Cost = ${b.rootCost}  Bridge = ${b.bridgeId}  Port = ${b.portId}`;
+      : `Conf. ${b.topologyChange ? "TC " : ""}${b.topologyChangeAck ? "TCA " : ""}Root = ${b.rootId}  Cost = ${b.rootCost}  Bridge = ${b.bridgeId}  Port = ${b.portId}`;
     return { src: frame.srcMac, dst: "Spanning-tree (bridges)", protocol: "STP", info, tone: "stp" };
   }
   const ipv4 = frame.payload; // narrowed to Ipv4Payload after the arp/dot11/bpdu branches return

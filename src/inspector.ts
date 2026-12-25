@@ -8,6 +8,7 @@ import { explainCapture, explanationSummary, EDITED_SINCE } from "./explain";
 import { escapeHtml, isValidIpv4, intToIpv4, isValidMac, normaliseMacAddress, randomMac, parseIpv4Token, prefixOf, setPrefix, networkOf, normaliseSsid, normaliseWifiPassword, mutationText, clampFirewallPortCount, FIREWALL_PORT_RANGE } from "./utils";
 import { ensureConfig, normaliseVlans, normaliseDnsRecords, normaliseDhcpLeases, normaliseRadiusUsers } from "./normalise";
 import { snortRuleIssue } from "./snort";
+import { stpPortNotes } from "./stp";
 import {
   getDevice, isVisibleDevice, connectedIds, linkedPortsFor, linksFor, wifiLinkAuthenticated,
   linkName, isPhysicalLink,
@@ -144,6 +145,9 @@ function renderWifiFields(config: DeviceConfig, hint: string): string {
       </div>`;
 }
 
+// A port that is not forwarding shows its state; one that is shows its role.
+const STP_BADGE: Record<string, string | undefined> = { blocking: "Block", listening: "Listen", learning: "Learn" };
+
 export function renderSwitchPorts(device: Device): string {
   const interfaces = switchInterfacesWithNames(device);
   const isManaged = Boolean(device.config?.managed);
@@ -155,7 +159,7 @@ export function renderSwitchPorts(device: Device): string {
     const peer = port?.peer;
     const si = peer ? stpPorts[iface.name] : null;
     const stpBadge = si
-      ? `<span class="port-stp port-stp-${si.state === "blocking" ? "block" : si.role}" title="Spanning tree: ${si.role} port, ${si.state}">${si.state === "blocking" ? "Block" : si.role === "root" ? "Root" : "Desig"}</span>`
+      ? `<span class="port-stp port-stp-${si.state === "forwarding" ? si.role : "block"}" title="${escapeHtml([`Spanning tree: ${si.role} port, ${si.state}`, ...stpPortNotes(si)].join("\n"))}">${STP_BADGE[si.state] ?? (si.role === "root" ? "Root" : "Desig")}</span>`
       : "";
     const removeButton = port ? `
       <button class="port-remove" data-link-id="${escapeHtml(port.link.id)}" title="Remove link to ${escapeHtml(port.peer.name)}" aria-label="Remove link to ${escapeHtml(port.peer.name)}">
@@ -1129,9 +1133,14 @@ export function renderFramePanel(frame: EthernetFrame): void {
     rows.push(["802.1X subtype", p.subtype]);
     if (p.identity) rows.push(["Identity", p.identity]);
   } else if (p.type === "bpdu") {
-    rows.push(["BPDU", p.flavour === "tcn" ? "Topology Change Notification" : "Configuration"],
-      ["Root bridge id", p.rootId], ["Sending bridge id", p.bridgeId],
-      ["Root path cost", String(p.rootCost)], ["Sending port", p.portId]);
+    if (p.flavour === "tcn") rows.push(["BPDU", "Topology Change Notification"]);
+    else {
+      rows.push(["BPDU", "Configuration"], ["Root bridge id", p.rootId], ["Sending bridge id", p.bridgeId],
+        ["Root path cost", String(p.rootCost)], ["Sending port", p.portId]);
+      const s = (ms: number | undefined) => `${(ms ?? 0) / 1000} s`;
+      if (p.messageAge != null) rows.push(["Message age", `${s(p.messageAge)} of at most ${s(p.maxAge)}`], ["Hello time", s(p.helloTime)], ["Forward delay", s(p.forwardDelay)],
+        ["Flags", [p.topologyChange && "Topology change", p.topologyChangeAck && "Topology change acknowledged"].filter(Boolean).join(", ") || "none"]);
+    }
   } else if (p.type === "ipv4") {
     rows.push(["Src IP", p.srcIp], ["Dst IP", p.dstIp], ["TTL", String(p.ttl)],
       ["Protocol", p.protocol === 1 ? "1 (ICMP)" : p.protocol === 6 ? "6 (TCP)" : p.protocol === 17 ? "17 (UDP)" : p.protocol === 89 ? "89 (OSPF)" : String(p.protocol)]);

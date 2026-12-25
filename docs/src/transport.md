@@ -64,5 +64,5 @@ The module imports nothing at run time. `tests/architecture.test.ts` holds it to
 |---|---|
 | 1 · UDP vertical slice | Built, as above |
 | 2 · Datagram services | DHCP and RIP carry real ports. A general UDP command, echo and sink services, and UDP goals are not built |
-| 3 · Scheduling | Not built |
+| 3 · Scheduling | The queue is built ([scheduler.md](scheduler.md)) and spanning tree uses it. Transport runs do not use it yet: they still go hop by hop with no clock |
 | 4 · Stateful TCP, 5 · Streams, 6 · Interactive lab | Not built. The client still reports success on the SYN-ACK, before the server has the final ACK |

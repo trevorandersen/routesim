@@ -179,7 +179,7 @@ export function originReason(frame: EthernetFrame, waiting?: EthernetFrame | nul
   }
   if (p.type === "dot11") return `Starting to join the wireless network${p.ssid ? ` "${p.ssid}"` : ""}`;
   if (p.type === "dot1x") return "Starting 802.1X authentication on its port";
-  if (p.type === "bpdu") return "The root bridge originates the spanning-tree BPDU";
+  if (p.type === "bpdu") return "Telling the switch at the other end what it knows of the root bridge";
   return "Starting the run";
 }
 

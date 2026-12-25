@@ -36,7 +36,8 @@ It is a single-page app with **no framework and no runtime dependencies** — it
 | `src/handlers/` | [engine.md](src/engine.md) | Per-device frame processing: host, switch, router, NAT, firewall, DHCP, 802.11/802.1X |
 | `src/routing.ts` | [engine.md](src/engine.md) | Routing table (connected, static, OSPF, RIP), longest-match lookup, RIP convergence |
 | `src/ospf.ts` | [ospf.md](src/ospf.md) | OSPF: adjacencies, shortest paths by cost, areas and the backbone, the neighbour table |
-| `src/stp.ts` | [stp.md](src/stp.md) | Spanning Tree (802.1D): root election, port roles/states, loop-breaking |
+| `src/clock.ts` | [scheduler.md](src/scheduler.md) | Virtual time: a queue of events ordered by when they are due |
+| `src/stp.ts`, `src/stp-bridge.ts`, `src/stp-network.ts`, `src/stp-run.ts` | [stp.md](src/stp.md) | Spanning Tree (802.1D): switches that elect their own root by exchanging BPDUs, and the run that shows it |
 | `src/snort.ts` | [ids.md](src/ids.md) | Snort rule parsing/matching for the passive IDS sensor (+ SPAN port mirroring) |
 | `src/packet-filter.ts` | [packet-filter.md](src/packet-filter.md) | Sim-log packet-list display filter: protocol tokens + a Wireshark-style expression grammar |
 | `src/device-registry.ts` | [architecture.md](architecture.md), [devices.md](src/devices.md) | Per-type device spec: label, name prefix, size, palette, icon, defaults, default port count, capability roles (`isHost`/`hasSingleNic`/`isBootable`/…) |

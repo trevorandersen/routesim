@@ -46,7 +46,7 @@ rs-web.html?names=0&ips=1&macs=0&autodhcp=on&apipa=1&theme=dark&speed=400
 | `silentdhcp` | Silent DHCP (instant lease) | (boolean) |
 | `silentdns` | Silent DNS (instant resolve) | (boolean) |
 | `silentwifi` | Silent WiFi association (instant join) | (boolean) |
-| `silentstp` | Silent STP (the BPDU flood runs unseen) | (boolean) |
+| `silentstp` | Silent STP (the BPDU exchange runs unseen) | (boolean) |
 | `silentrip` | Silent RIP (the packet exchange runs unseen). Its default follows the learner level, like `silentospf` | (boolean) |
 | `silentospf` | Silent OSPF (the packet exchange runs unseen). Its default follows the learner level — on at Basic, off above — so a link states it only when it differs from that | (boolean) |
 | `instantdns` | Instant DNS (resolve device names to IPs without a DNS query; default on) | (boolean) |
@@ -116,7 +116,8 @@ Param keys and boolean values are case-insensitive. Adding a setting is a one-ro
 | `connect <src> <dst> <port>` | Start an **animated** TCP three-way handshake. |
 | `associate <laptop>` | Animate the **802.11 join** to the laptop's access point: probe / open-system auth / association, plus the WPA2 4-way key handshake when the AP is secured. |
 | `dot1x <host>` | Animate the **802.1X** port authentication: EAPOL-Start → EAP-Identity → RADIUS Access-Request → Accept/Reject → EAP-Success/Failure. An `auto` port carries no data until it succeeds. |
-| `stp` | Animate the **spanning-tree** BPDU flood: each root bridge floods Configuration BPDUs out its designated ports toward the other switches. |
+| `stp` | Animate the **spanning-tree** exchange from cold: every switch claims to be the root, and changes its mind as BPDUs reach it ([stp.md](src/stp.md#watching-it)). |
+| `stp replay` | The last change to the network again (a shut cable, a new priority), from the tree as it was before it. |
 | `ospf [router]` | Animate the **OSPF packet exchange**. With no argument every OSPF router starts cold: Hellos, the database exchange (DBD, LSR, LSU, LSAck) and flooding, until the adjacencies are Full. With a router, that router alone restarts and its neighbours bring it back up to date. The result line says whether every adjacency and database ended where the configuration says it should, and names each shortfall. The routing table is not changed by it — routes are computed from the configuration. |
 | `rip [router]` | Animate the **RIP packet exchange**. With no argument every RIP router starts with an empty table: a Request on each RIP interface, the Responses that answer it, and triggered updates carrying each change one hop further until nothing changes. With a router, that router alone restarts and asks. The result line says whether every router ended with the table the configuration converges to, and names each shortfall. The routing table is not changed by it. |
 | `attack <node> [scan\|sweep\|arp-spoof] [target]` | Launch an offensive host's simulated **attack(s)** (sim mode `"attack"`). Works on **both** a Kali PC (`kali`) and a Red Team actor (`attacker`); any other type is rejected with "is not a Kali PC or Red Team host". With an explicit kind, run just that one — for `scan`/`sweep` an optional `target` overrides **and remembers** `config.attackTarget`; for `arp-spoof` the argument is the IP to impersonate (not a target). With no kind, a bare `target` sets `config.attackTarget`, then **all enabled attacks** run (`buildAttackEvents`). The nmap-style report lands in the node's terminal session. |
@@ -126,7 +127,7 @@ Param keys and boolean values are case-insensitive. Adding a setting is a one-ro
 | `run connect <src> <dst> <port>` | **Headless** TCP connect → open / refused (RST) / timed out. |
 | `run associate <laptop>` | **Headless** 802.11 association → joined / did-not-complete + frame count. |
 | `run dot1x <host>` | **Headless** 802.1X authentication → authorised / failed + frame count. |
-| `run stp` | **Headless** BPDU flood → frame count (the spanning tree is computed before every run regardless). |
+| `run stp [replay]` | The same **headless** → whether it converged and when, the root, the blocked ports and the BPDU count; or why the switches never agreed. |
 | `run ospf [router]` | **Headless** OSPF packet exchange (cold start, or a restart of one router) → `converged` with the router, adjacency and LSA counts, or `exchange incomplete` with each shortfall; `data` is the `OspfExchangeOutcome`. |
 | `run rip [router]` | **Headless** RIP packet exchange (cold start, or a restart of one router) → `converged` with the router and route counts, or `exchange incomplete` with each shortfall; `data` is the run result. |
 | `traceroute <src> <dst>` | **Headless** hop-by-hop path discovery via increasing TTL; `data` is `{ targetIp, hops, reached }` (plus `diagnosis` and `hint` when it does not arrive — printed as the last lines). Also `tracert`. |

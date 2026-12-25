@@ -4415,6 +4415,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       dot1xAuthorized: false,
       dot1xFailure: null,
       ospfRun: null,
+      stpRun: null,
+      stpOutcome: null,
       ripRun: null,
       wifiFailure: null,
       originBlocked: null,
@@ -4908,23 +4910,23 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     return edits;
   }
   function pushUndo(edit = true) {
-    const before = edits;
+    const before3 = edits;
     if (edit) edits++;
     if (state.isApplyingCompositeChange) return;
-    const snapshot = networkSnapshot();
-    const cost = pushUndoSnapshot(snapshot);
-    if (cost) cost.edits = before;
-    else if (unpushed?.mark !== undoPoints) unpushed = { mark: undoPoints, edits: before, snapshot, selection: currentSelection() };
+    const snapshot2 = networkSnapshot();
+    const cost = pushUndoSnapshot(snapshot2);
+    if (cost) cost.edits = before3;
+    else if (unpushed?.mark !== undoPoints) unpushed = { mark: undoPoints, edits: before3, snapshot: snapshot2, selection: currentSelection() };
   }
-  function pushUndoSnapshot(snapshot) {
+  function pushUndoSnapshot(snapshot2) {
     let cost = null;
-    const earlier = runInFlight && runEditedFrom ? !sameBarSelection(runEditedFrom.snapshot, snapshot) : false;
+    const earlier = runInFlight && runEditedFrom ? !sameBarSelection(runEditedFrom.snapshot, snapshot2) : false;
     if (earlier) {
       runPoint = null;
       runEditCommitted = true;
     }
-    if (runInFlight && !runEditedFrom) runEditedFrom = { snapshot, selection: currentSelection() };
-    if (!(runPoint && topUndo() === runPoint.snapshot)) cost = pushSnapshot(snapshot);
+    if (runInFlight && !runEditedFrom) runEditedFrom = { snapshot: snapshot2, selection: currentSelection() };
+    if (!(runPoint && topUndo() === runPoint.snapshot)) cost = pushSnapshot(snapshot2);
     if (cost) {
       editPoint = cost;
       undoPoints++;
@@ -4933,13 +4935,13 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     return cost;
   }
   var currentSelection = () => ({ selectedId: state.selectedId, configuringId: state.configuringId });
-  function pushSnapshot(snapshot) {
-    if (topUndo() === snapshot) return null;
-    state.undoStack.push(snapshot);
+  function pushSnapshot(snapshot2) {
+    if (topUndo() === snapshot2) return null;
+    state.undoStack.push(snapshot2);
     const dropped = state.undoStack.length > 80 ? state.undoStack.shift() : void 0;
     const redo2 = state.redoStack;
     state.redoStack = [];
-    return { snapshot, selection: { selectedId: state.selectedId, configuringId: state.configuringId }, redo: redo2, dropped };
+    return { snapshot: snapshot2, selection: { selectedId: state.selectedId, configuringId: state.configuringId }, redo: redo2, dropped };
   }
   var topUndo = () => state.undoStack[state.undoStack.length - 1];
   var undoPoints = 0;
@@ -4956,11 +4958,11 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   }
   function retractEmptyUndo(mark) {
     if (unpushed && undoPoints === mark) {
-      const { mark: at, edits: before, snapshot, selection } = unpushed;
+      const { mark: at, edits: before3, snapshot: snapshot2, selection } = unpushed;
       unpushed = null;
-      if (at !== mark || !sameNetwork(snapshot, networkSnapshot(selection))) return false;
-      edits = before;
-      if (runEditedFrom?.snapshot === snapshot) runEditedFrom = null;
+      if (at !== mark || !sameNetwork(snapshot2, networkSnapshot(selection))) return false;
+      edits = before3;
+      if (runEditedFrom?.snapshot === snapshot2) runEditedFrom = null;
       return true;
     }
     if (undoPoints !== mark + 1 || !editPoint) return false;
@@ -5064,8 +5066,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     state.inspectedFrame = null;
     state.inspectedCapture = null;
   }
-  function restoreSnapshot(snapshot) {
-    const restored = JSON.parse(snapshot);
+  function restoreSnapshot(snapshot2) {
+    const restored = JSON.parse(snapshot2);
     state.devices = restored.devices;
     state.links = restored.links;
     const gone = state.terminalSessions.map((s) => s.deviceId).filter((id) => !!id && !state.devices.some((d) => d.id === id));
@@ -5106,11 +5108,11 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const runGaveItsPointBack = runs !== null && lastWithdrawn === runs;
     releaseUndoPoints();
     if (runGaveItsPointBack) return true;
-    const snapshot = state.undoStack.pop();
-    if (!snapshot) return false;
+    const snapshot2 = state.undoStack.pop();
+    if (!snapshot2) return false;
     state.redoStack.push(networkSnapshot());
     if (state.redoStack.length > 80) state.redoStack.shift();
-    restoreSnapshot(snapshot);
+    restoreSnapshot(snapshot2);
     syncUndoButton();
     return true;
   }
@@ -5119,13 +5121,13 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     if (!state.redoStack.length) return false;
     releaseUndoPoints();
     cancelActiveRun();
-    const snapshot = state.redoStack.pop();
-    if (!snapshot) return false;
+    const snapshot2 = state.redoStack.pop();
+    if (!snapshot2) return false;
     if (state.undoStack[state.undoStack.length - 1] !== networkSnapshot()) {
       state.undoStack.push(networkSnapshot());
       if (state.undoStack.length > 80) state.undoStack.shift();
     }
-    restoreSnapshot(snapshot);
+    restoreSnapshot(snapshot2);
     syncUndoButton();
     return true;
   }
@@ -5133,11 +5135,11 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     if (!input.dataset.undoSnapshot) input.dataset.undoSnapshot = networkSnapshot();
   }
   function endUndoCapture(input) {
-    const snapshot = input.dataset.undoSnapshot;
+    const snapshot2 = input.dataset.undoSnapshot;
     delete input.dataset.undoSnapshot;
-    if (snapshot && snapshot !== networkSnapshot()) {
+    if (snapshot2 && snapshot2 !== networkSnapshot()) {
       edits++;
-      pushUndoSnapshot(snapshot);
+      pushUndoSnapshot(snapshot2);
     }
   }
   function captureUndoOnFocus(input) {
@@ -5575,10 +5577,26 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const name = quoteArg(peer.name);
     return peer.config?.dot1x?.identity ? `run dot1x ${name} first` : `give it an identity with supplicant ${name} <identity> <password>, then run dot1x ${name}`;
   }
+  function stpHeldEnds(link) {
+    if (!link.stpBlocked) return [];
+    return [link.from, link.to].flatMap((id) => {
+      const device = getDevice(id);
+      const port = `Ethernet${linkedPortsFor(id).findIndex((p) => p?.link.id === link.id) + 1}`;
+      const info = device?.config?.stp?.ports?.[port];
+      return device && info && info.state !== "forwarding" ? [{ device, port, info }] : [];
+    });
+  }
+  function stpBlockDetail(link) {
+    const held = stpHeldEnds(link);
+    const waiting = held.find((end2) => end2.info.state !== "blocking");
+    if (waiting && held.every((end2) => end2.info.state !== "blocking")) return `${waiting.device.name} ${waiting.port} is ${waiting.info.state}, and not yet forwarding`;
+    const end = held.find((e) => e.info.state === "blocking");
+    return `${end ? `${end.device.name} ${end.port} is ` : ""}an alternate port, cut to break a switching loop`;
+  }
   function linkDataBlockReason(link) {
     if (!link) return null;
     if (link.shutdown) return `${linkName(link)} is administratively down, so it carries no traffic`;
-    if (link.stpBlocked) return `${linkName(link)} is blocked by spanning tree \u2014 an alternate port, cut to break a switching loop`;
+    if (link.stpBlocked) return `${linkName(link)} is blocked by spanning tree \u2014 ${stpBlockDetail(link)}`;
     if (link.wireless) {
       const why = wifiLinkBlockReason(link);
       if (why) return `${linkName(link)} never authenticated \u2014 ${why}`;
@@ -5725,11 +5743,11 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     }
     const order = (a, b) => a.localeCompare(b, void 0, { numeric: true });
     return () => {
-      for (const { router, before, peers } of held.values()) {
+      for (const { router, before: before3, peers } of held.values()) {
         if (!getDevice(router.id) || !router.config?.interfaces?.length) continue;
         const after = new Set(cabledPorts(router).values());
-        const freed = [...new Set(before.values())].filter((name) => !after.has(name)).sort(order);
-        const gone = peers.filter((peerId) => before.has(peerId) && !cabledPorts(router).has(peerId)).sort((a, b) => order(before.get(a), before.get(b)));
+        const freed = [...new Set(before3.values())].filter((name) => !after.has(name)).sort(order);
+        const gone = peers.filter((peerId) => before3.has(peerId) && !cabledPorts(router).has(peerId)).sort((a, b) => order(before3.get(a), before3.get(b)));
         gone.forEach((peerId, index) => {
           const port = freed[index];
           if (!port) return;
@@ -5745,8 +5763,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
             if (session.deviceId !== router.id || session.mode !== "interface" || session.interfacePeerId !== peerId) continue;
             session.interfacePeerId = null;
             session.interfaceName = port;
-            const shown = session.interfaceVlanTag != null ? `${port}.${session.interfaceVlanTag}` : port;
-            appendSessionLine(session, { kind: "muted", text: `% ${shown} is no longer cabled \u2014 still configuring it. It stays down, with no connected route, until a cable is plugged in.` });
+            const shown2 = session.interfaceVlanTag != null ? `${port}.${session.interfaceVlanTag}` : port;
+            appendSessionLine(session, { kind: "muted", text: `% ${shown2} is no longer cabled \u2014 still configuring it. It stays down, with no connected route, until a cable is plugged in.` });
           }
         });
       }
@@ -5905,16 +5923,16 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       trunkAllowed: managed ? normaliseTrunkAllowedVlans(config.trunkAllowedVlans || {}) : {}
     };
   }
-  function vlanViewCarries(view, portName, vlan) {
+  function vlanViewCarries(view, portName2, vlan) {
     if (!view.managed) return true;
-    if ((view.portModes[portName] || "access") === "trunk") {
-      const allowed = view.trunkAllowed[portName];
+    if ((view.portModes[portName2] || "access") === "trunk") {
+      const allowed = view.trunkAllowed[portName2];
       return !(allowed && allowed.length > 0 && !allowed.includes(vlan));
     }
-    return (view.portVlans[portName] || 1) === vlan;
+    return (view.portVlans[portName2] || 1) === vlan;
   }
-  function switchPortCarries(sw, portName, vlan) {
-    return vlanViewCarries(switchVlanView(sw), portName, vlan);
+  function switchPortCarries(sw, portName2, vlan) {
+    return vlanViewCarries(switchVlanView(sw), portName2, vlan);
   }
   function forgetLearntMacs(sw, port) {
     const table = sw.config?.macTable;
@@ -6790,8 +6808,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       };
     });
   }
-  function switchIfaceByName(device, portName) {
-    const lower = String(portName || "").toLowerCase();
+  function switchIfaceByName(device, portName2) {
+    const lower = String(portName2 || "").toLowerCase();
     return switchInterfacesWithNames(device).find((p) => p.name.toLowerCase() === lower);
   }
   function buildPortList(deviceId, peerId) {
@@ -6858,6 +6876,499 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     sync().render();
   }
 
+  // src/clock.ts
+  function before(a, b) {
+    if (a.at !== b.at) return a.at < b.at;
+    if (a.priority !== b.priority) return a.priority < b.priority;
+    return a.serial < b.serial;
+  }
+  var EventQueue = class {
+    /** The time of the event taken last. Only `take` moves it, and never back. */
+    now;
+    heap = [];
+    serial = 0;
+    constructor(start = 0) {
+      this.now = start;
+    }
+    get size() {
+      return this.heap.length;
+    }
+    /** Queue `item` for `at`. An event cannot be due before the present. */
+    schedule(at, priority, item) {
+      if (!(at >= this.now)) throw new Error(`event due at ${at} ms, but it is already ${this.now} ms`);
+      const heap = this.heap, event = { at, priority, serial: this.serial++, item };
+      let i = heap.length;
+      heap.push(event);
+      while (i > 0) {
+        const parent = i - 1 >> 1;
+        if (!before(event, heap[parent])) break;
+        heap[i] = heap[parent];
+        i = parent;
+      }
+      heap[i] = event;
+    }
+    /** When the next event is due, or null when nothing is queued. */
+    nextTime() {
+      return this.heap.length ? this.heap[0].at : null;
+    }
+    /** Take the next event and move the clock to it. */
+    take() {
+      const heap = this.heap;
+      if (!heap.length) return null;
+      const first = heap[0], last = heap.pop();
+      if (heap.length) {
+        let i = 0;
+        for (; ; ) {
+          let child = 2 * i + 1;
+          if (child >= heap.length) break;
+          if (child + 1 < heap.length && before(heap[child + 1], heap[child])) child++;
+          if (!before(heap[child], last)) break;
+          heap[i] = heap[child];
+          i = child;
+        }
+        heap[i] = last;
+      }
+      this.now = first.at;
+      return first;
+    }
+  };
+
+  // src/stp-bridge.ts
+  var HELLO_MS = 2e3;
+  var MAX_AGE_MS = 2e4;
+  var FORWARD_DELAY_MS = 15e3;
+  var RELAY_AGE_MS = 1e3;
+  var LINK_COST = 1;
+  function compareBid(a, b) {
+    if (a.priority !== b.priority) return a.priority - b.priority;
+    return a.mac < b.mac ? -1 : a.mac > b.mac ? 1 : 0;
+  }
+  function compareVector(a, b) {
+    let order = compareBid(a.root, b.root);
+    if (order) return { order, field: "root" };
+    if (order = a.cost - b.cost) return { order, field: "cost" };
+    if (order = compareBid(a.sender, b.sender)) return { order, field: "sender" };
+    if (order = a.txPort - b.txPort) return { order, field: "txPort" };
+    return { order: 0 };
+  }
+  function createBridge(id) {
+    return { id, root: id, cost: 0, rootPort: null, ports: /* @__PURE__ */ new Map(), helloRevision: 0, tcnRevision: 0, tcnPending: false, tc: false, tcUntil: 0 };
+  }
+  var isRoot = (b) => compareBid(b.root, b.id) === 0;
+  var advertisedBy = (b, slot) => ({ root: b.root, cost: b.cost, sender: b.id, txPort: slot });
+  function configFor(b, slot, now) {
+    const port = b.ports.get(slot);
+    if (!port) return null;
+    const heard = b.rootPort == null ? null : b.ports.get(b.rootPort)?.received;
+    const messageAge = heard ? heard.age + (now - heard.receivedAt) + RELAY_AGE_MS : 0;
+    if (messageAge >= MAX_AGE_MS) return null;
+    const tca = port.tcaOwed;
+    port.tcaOwed = false;
+    return { kind: "config", vector: advertisedBy(b, slot), messageAge, tc: b.tc, tca };
+  }
+  var decided = (out, decision) => {
+    out.push({ type: "decision", decision });
+  };
+  var designatedPorts = (b) => [...b.ports.values()].filter((p) => p.role === "designated");
+  var sendConfigs = (b, out) => {
+    for (const p of designatedPorts(b)) out.push({ type: "transmit", slot: p.slot, kind: "config" });
+  };
+  function startHello(b, now, out) {
+    out.push({ type: "timer", at: now + HELLO_MS, timer: { what: "hello", revision: ++b.helloRevision } });
+  }
+  function powerOn(b, slots, now) {
+    const out = [];
+    startHello(b, now, out);
+    for (const slot of slots) out.push(...portUp(b, slot, now));
+    return out;
+  }
+  function portUp(b, slot, now) {
+    const out = [];
+    const port = { slot, role: "designated", phase: "blocking", opensAt: null, received: null, infoRevision: 0, phaseRevision: 0, tcaOwed: false };
+    b.ports.set(slot, port);
+    setPhase(b, port, "listening", now, out);
+    out.push({ type: "transmit", slot, kind: "config" });
+    return out;
+  }
+  function portDown(b, slot, now) {
+    const out = [];
+    const port = b.ports.get(slot);
+    if (!port) return out;
+    b.ports.delete(slot);
+    recompute(b, now, out);
+    if (port.phase === "forwarding" || port.phase === "learning") topologyChange(b, now, out, slot);
+    return out;
+  }
+  function receive(b, slot, message, now) {
+    const out = [];
+    const port = b.ports.get(slot);
+    if (!port) return out;
+    if (message.kind === "tcn") {
+      if (port.role !== "designated") return out;
+      decided(out, { note: "tcn-heard", slot });
+      port.tcaOwed = true;
+      out.push({ type: "transmit", slot, kind: "config" });
+      topologyChange(b, now, out);
+      return out;
+    }
+    const { vector } = message;
+    const heard = (verdict, field) => decided(out, { note: "heard", slot, vector, verdict, field });
+    if (message.messageAge >= MAX_AGE_MS) {
+      heard("too-old");
+      return out;
+    }
+    const known2 = port.received;
+    if (known2) {
+      const { order, field } = compareVector(vector, known2.vector);
+      const sameSender = compareBid(vector.sender, known2.vector.sender) === 0 && vector.txPort === known2.vector.txPort;
+      if (order > 0 && !sameSender) {
+        heard("inferior", field);
+        return out;
+      }
+      heard(order === 0 ? "refresh" : order < 0 ? "better" : "changed", field);
+    } else {
+      const { order, field } = compareVector(vector, advertisedBy(b, slot));
+      if (order === 0) {
+        heard("own");
+        return out;
+      }
+      if (order > 0) {
+        heard("answered", field);
+        out.push({ type: "transmit", slot, kind: "config" });
+        return out;
+      }
+      heard("better", field);
+    }
+    const expiresAt = now + MAX_AGE_MS - message.messageAge;
+    port.received = { vector, age: message.messageAge, receivedAt: now, expiresAt };
+    out.push({ type: "timer", at: expiresAt, timer: { what: "expiry", slot, revision: ++port.infoRevision } });
+    recompute(b, now, out);
+    if (b.rootPort === slot) {
+      if (message.tca && b.tcnPending) {
+        b.tcnPending = false;
+        b.tcnRevision++;
+        decided(out, { note: "tcn-acknowledged" });
+      }
+      if (message.tc && !b.tc) out.push({ type: "flush" });
+      b.tc = message.tc;
+      sendConfigs(b, out);
+    }
+    return out;
+  }
+  function timerExpired(b, timer, now) {
+    const out = [];
+    switch (timer.what) {
+      case "hello":
+        if (timer.revision !== b.helloRevision || !isRoot(b)) return out;
+        sendConfigs(b, out);
+        startHello(b, now, out);
+        return out;
+      case "tcn":
+        if (timer.revision !== b.tcnRevision || !b.tcnPending || b.rootPort == null) return out;
+        sendTcn(b, now, out);
+        return out;
+      case "tc-end":
+        if (timer.until === b.tcUntil && isRoot(b)) b.tc = false;
+        return out;
+      case "expiry": {
+        const port = b.ports.get(timer.slot);
+        if (!port?.received || timer.revision !== port.infoRevision) return out;
+        decided(out, { note: "expired", slot: port.slot, vector: port.received.vector });
+        port.received = null;
+        port.infoRevision++;
+        recompute(b, now, out);
+        return out;
+      }
+      case "phase": {
+        const port = b.ports.get(timer.slot);
+        if (!port || timer.revision !== port.phaseRevision) return out;
+        setPhase(b, port, port.phase === "listening" ? "learning" : "forwarding", now, out);
+        return out;
+      }
+    }
+  }
+  function setPhase(b, port, phase, now, out) {
+    if (port.phase === phase) return;
+    port.phase = phase;
+    port.phaseRevision++;
+    port.opensAt = phase === "listening" ? now + 2 * FORWARD_DELAY_MS : phase === "learning" ? now + FORWARD_DELAY_MS : null;
+    decided(out, { note: "phase", slot: port.slot, phase, opensAt: port.opensAt });
+    if (port.opensAt != null) out.push({ type: "timer", at: now + FORWARD_DELAY_MS, timer: { what: "phase", slot: port.slot, revision: port.phaseRevision } });
+    if (phase === "forwarding") topologyChange(b, now, out, port.slot);
+  }
+  function recompute(b, now, out) {
+    const from = { root: b.root, cost: b.cost, rootPort: b.rootPort };
+    const wasRoot = isRoot(b);
+    let root = b.id, cost = 0, rootPort = null;
+    let best = null;
+    for (const port of b.ports.values()) {
+      const heard = port.received?.vector;
+      if (!heard || compareBid(heard.sender, b.id) === 0 || compareBid(heard.root, b.id) >= 0) continue;
+      const { order } = best ? compareVector(heard, best) : { order: -1 };
+      if (order < 0 || order === 0 && port.slot < rootPort) {
+        best = heard;
+        root = heard.root;
+        cost = heard.cost + LINK_COST;
+        rootPort = port.slot;
+      }
+    }
+    b.root = root;
+    b.cost = cost;
+    b.rootPort = rootPort;
+    const moved = compareBid(from.root, root) !== 0 || from.cost !== cost || from.rootPort !== rootPort;
+    if (moved) decided(out, { note: "root", from, to: { root, cost, rootPort } });
+    const opening = [];
+    const claimed = [];
+    for (const port of b.ports.values()) {
+      const before3 = port.role;
+      let field, peer;
+      if (port.slot === rootPort) port.role = "root";
+      else if (!port.received) port.role = "designated";
+      else {
+        const versus = compareVector(advertisedBy(b, port.slot), port.received.vector);
+        field = versus.field;
+        peer = port.received.vector.sender;
+        if (versus.order < 0) {
+          port.role = "designated";
+          port.received = null;
+          port.infoRevision++;
+        } else port.role = "alternate";
+      }
+      if (port.role !== before3) decided(out, { note: "role", slot: port.slot, from: before3, to: port.role, field, peer });
+      if (port.role === "designated" && before3 !== "designated") claimed.push(port);
+      if (port.role === "alternate") {
+        const wasOpen = port.phase === "forwarding" || port.phase === "learning";
+        setPhase(b, port, "blocking", now, out);
+        if (wasOpen) topologyChange(b, now, out, port.slot);
+      } else if (port.phase === "blocking") opening.push(port);
+    }
+    for (const port of opening) setPhase(b, port, "listening", now, out);
+    if (isRoot(b) && !wasRoot) {
+      startHello(b, now, out);
+      if (b.tcnPending) {
+        b.tcnPending = false;
+        b.tcnRevision++;
+        announceChange(b, now, out);
+      } else b.tc = false;
+    } else if (!isRoot(b) && wasRoot) {
+      b.helloRevision++;
+    }
+    if (moved) sendConfigs(b, out);
+    else for (const port of claimed) out.push({ type: "transmit", slot: port.slot, kind: "config" });
+  }
+  function topologyChange(b, now, out, slot) {
+    decided(out, { note: "topology-change", slot });
+    out.push({ type: "flush" });
+    if (isRoot(b)) announceChange(b, now, out);
+    else if (!b.tcnPending) {
+      b.tcnPending = true;
+      sendTcn(b, now, out);
+    }
+  }
+  function announceChange(b, now, out) {
+    b.tc = true;
+    b.tcUntil = now + MAX_AGE_MS + FORWARD_DELAY_MS;
+    out.push({ type: "timer", at: b.tcUntil, timer: { what: "tc-end", until: b.tcUntil } });
+  }
+  function sendTcn(b, now, out) {
+    out.push({ type: "transmit", slot: b.rootPort, kind: "tcn" });
+    out.push({ type: "timer", at: now + HELLO_MS, timer: { what: "tcn", revision: ++b.tcnRevision } });
+  }
+
+  // src/stp-network.ts
+  var SETTLE_LIMIT_MS = 12e4;
+  var EVENT_LIMIT = 25e4;
+  var TIMER_PRIORITY = { expiry: 1, phase: 2, hello: 3, tcn: 3, "tc-end": 3 };
+  var sameWire = (x, y) => !!x && x.a.bridge === y.a.bridge && x.a.slot === y.a.slot && x.b.bridge === y.b.bridge && x.b.slot === y.b.slot;
+  var StpNetwork = class {
+    bridges = /* @__PURE__ */ new Map();
+    hooks = {};
+    /** When a bridge last changed its mind about anything, or the cabling changed. */
+    lastChange = 0;
+    events = 0;
+    wires = /* @__PURE__ */ new Map();
+    at = /* @__PURE__ */ new Map();
+    // bridge → slot → cable
+    queue = new EventQueue();
+    startedAt = 0;
+    constructor(topology, hooks = {}) {
+      this.hooks = hooks;
+      this.apply(topology);
+    }
+    get now() {
+      return this.queue.now;
+    }
+    nextTime() {
+      return this.queue.nextTime();
+    }
+    wireAt(end) {
+      return this.at.get(end.bridge)?.get(end.slot);
+    }
+    farEnd(end) {
+      const wire = this.wireAt(end);
+      return wire && (wire.a.bridge === end.bridge && wire.a.slot === end.slot ? wire.b : wire.a);
+    }
+    allWires() {
+      return this.wires.values();
+    }
+    /**
+     * Make the cabling what `next` says it is, telling each bridge only of its own
+     * ports. A bridge with a new identity starts again from nothing; everyone else
+     * keeps what they know. All the ports that go down do so before any comes up.
+     */
+    apply(next) {
+      const now = this.queue.now;
+      this.lastChange = this.startedAt = now;
+      this.events = 0;
+      const restarted = (id) => {
+        const b = this.bridges.get(id), bid = next.bridges.get(id);
+        return !b || !bid || compareBid(b.id, bid) !== 0;
+      };
+      const gone = [...this.wires.values()].filter((w) => !next.wires.has(w.id) || !sameWire(next.wires.get(w.id), w) || restarted(w.a.bridge) || restarted(w.b.bridge));
+      const downs = gone.flatMap((w) => [w.a, w.b]);
+      for (const wire of gone) this.wires.delete(wire.id);
+      for (const end of downs) this.at.get(end.bridge)?.delete(end.slot);
+      for (const id of [...this.bridges.keys()]) if (restarted(id)) {
+        this.bridges.delete(id);
+        this.at.delete(id);
+      }
+      for (const end of downs) {
+        const bridge = this.bridges.get(end.bridge);
+        if (bridge) this.carryOut(end.bridge, bridge, portDown(bridge, end.slot, now));
+      }
+      const ups = [];
+      for (const wire of next.wires.values()) {
+        if (!this.wires.has(wire.id)) ups.push(wire.a, wire.b);
+        this.wires.set(wire.id, wire);
+      }
+      const order = [...next.bridges].sort((x, y) => compareBid(x[1], y[1]));
+      for (const [id, bid] of order) {
+        if (!this.bridges.has(id)) {
+          this.bridges.set(id, createBridge(bid));
+          this.at.set(id, /* @__PURE__ */ new Map());
+        }
+      }
+      for (const wire of this.wires.values()) for (const end of [wire.a, wire.b]) this.at.get(end.bridge).set(end.slot, wire);
+      for (const [id] of order) {
+        const bridge = this.bridges.get(id);
+        const slots = ups.filter((end) => end.bridge === id).map((end) => end.slot).sort((x, y) => x - y);
+        if (bridge.helloRevision === 0) this.carryOut(id, bridge, powerOn(bridge, slots, now));
+        else for (const slot of slots) this.carryOut(id, bridge, portUp(bridge, slot, now));
+      }
+    }
+    /** Let the next thing happen. Null when nothing is due, ever. */
+    step() {
+      const taken = this.queue.take();
+      if (!taken) return null;
+      this.events++;
+      const event = taken.item;
+      if (event.kind === "timer") {
+        const current = this.bridges.get(event.bridge) === event.of;
+        return this.carryOut(event.bridge, event.of, current ? timerExpired(event.of, event.timer, this.now) : [], { timer: event.timer });
+      }
+      const { wire, to, message, ref: ref2 } = event;
+      const from = wire.a.bridge === to.bridge && wire.a.slot === to.slot ? wire.b : wire.a;
+      const bridge = this.bridges.get(to.bridge);
+      if (!bridge || !sameWire(this.wires.get(wire.id), wire) || !bridge.ports.has(to.slot)) {
+        if (ref2 !== void 0) this.hooks.lost?.(ref2);
+        return { at: this.now, bridge: to.bridge, decisions: [], flush: false, news: false };
+      }
+      return this.carryOut(to.bridge, bridge, receive(bridge, to.slot, message, this.now), { arrival: { slot: to.slot, from, message, ref: ref2 } });
+    }
+    carryOut(id, bridge, effects, about = {}) {
+      const decisions = [];
+      const sends = [];
+      let flush = false;
+      for (const effect of effects) {
+        if (effect.type === "decision") decisions.push(effect.decision);
+        else if (effect.type === "flush") flush = true;
+        else if (effect.type === "timer") this.queue.schedule(effect.at, TIMER_PRIORITY[effect.timer.what], { kind: "timer", bridge: id, of: bridge, timer: effect.timer });
+        else if (!sends.some((s) => s.slot === effect.slot && s.kind === effect.kind)) sends.push(effect);
+      }
+      const news = decisions.some((d) => d.note !== "heard" || d.verdict === "better" || d.verdict === "changed" || d.verdict === "answered" || d.verdict === "too-old");
+      if (decisions.some((d) => d.note !== "heard" || d.verdict === "better" || d.verdict === "changed")) this.lastChange = this.now;
+      const happening = { at: this.now, bridge: id, decisions, flush, news, ...about };
+      this.hooks.happened?.(happening);
+      for (const send3 of sends) this.send(id, bridge, send3.slot, send3.kind);
+      return happening;
+    }
+    send(id, bridge, slot, kind) {
+      const from = { bridge: id, slot };
+      const wire = this.wireAt(from), to = this.farEnd(from);
+      if (!wire || !to) return;
+      const message = kind === "tcn" ? { kind } : configFor(bridge, slot, this.now);
+      if (!message) return;
+      const ref2 = this.hooks.send?.(from, to, wire, message, this.isNews(to, message));
+      if (ref2 === false) return;
+      this.queue.schedule(this.now + wire.latency, 0, { kind: "arrive", wire, to, message, ref: ref2 });
+    }
+    /** Whether a BPDU tells the bridge it is going to anything. For what is worth drawing; no bridge is told. */
+    isNews(to, message) {
+      const bridge = this.bridges.get(to.bridge), port = bridge?.ports.get(to.slot);
+      if (!bridge || !port || message.kind === "tcn" || message.tca) return true;
+      if (!port.received) return compareVector(message.vector, advertisedBy(bridge, to.slot)).order !== 0;
+      return compareVector(message.vector, port.received.vector).order !== 0 || to.slot === bridge.rootPort && message.tc !== bridge.tc;
+    }
+    /** Has it settled? Asked from outside, of the whole network; nothing in here is ever told the answer. */
+    verdict() {
+      const quiet = this.now - this.lastChange;
+      const over = this.now - this.startedAt >= SETTLE_LIMIT_MS || this.events >= EVENT_LIMIT;
+      const why = quiet < 2 * HELLO_MS ? { what: "moving" } : this.unsettled();
+      if (!why) return { done: true, settled: true };
+      const stuck = (why.what === "roots" || why.what === "wire") && quiet >= MAX_AGE_MS + 2 * HELLO_MS;
+      return stuck || over ? { done: true, settled: false, why: this.agedOut() ?? why, gaveUp: !stuck } : { done: false };
+    }
+    /** The bridge whose news of the root would expire at its neighbour before the next hello could renew it. */
+    agedOut() {
+      for (const [id, bridge] of this.bridges) {
+        const heard = bridge.rootPort == null ? null : bridge.ports.get(bridge.rootPort)?.received;
+        const passesOn = [...bridge.ports.values()].some((p) => p.role === "designated");
+        if (heard && passesOn && heard.age + RELAY_AGE_MS > MAX_AGE_MS - HELLO_MS && heard.age <= MAX_AGE_MS - HELLO_MS) return { what: "aged", bridge: id };
+      }
+      return null;
+    }
+    /** The first thing that is not as it would be in a settled tree, or null. */
+    unsettled() {
+      for (const [id, bridge] of this.bridges) {
+        if (bridge.tcnPending) return { what: "unacknowledged", bridge: id };
+        for (const port of bridge.ports.values()) if (port.phase !== (port.role === "alternate" ? "blocking" : "forwarding")) return { what: "moving" };
+      }
+      for (const wire of this.wires.values()) {
+        const a = this.bridges.get(wire.a.bridge), b = this.bridges.get(wire.b.bridge);
+        if (compareBid(a.root, b.root) !== 0) {
+          return { what: "roots", bridge: wire.a.bridge, other: wire.b.bridge };
+        }
+        const ends = [a.ports.get(wire.a.slot), b.ports.get(wire.b.slot)];
+        const designated = ends.filter((p) => p.role === "designated");
+        const child = ends[0].role === "designated" ? b : a, parent = child === a ? b : a;
+        const slot = child === a ? wire.a.slot : wire.b.slot;
+        if (designated.length !== 1 || child.rootPort === slot && child.cost !== parent.cost + 1) return { what: "wire", wire };
+      }
+      return null;
+    }
+  };
+  function duplicateBridges(topology) {
+    const next = new Map([...topology.bridges.keys()].map((id) => [id, []]));
+    for (const { a, b } of topology.wires.values()) {
+      next.get(a.bridge).push(b.bridge);
+      next.get(b.bridge).push(a.bridge);
+    }
+    const seen = /* @__PURE__ */ new Set();
+    for (const start of topology.bridges.keys()) {
+      const byId = /* @__PURE__ */ new Map(), waiting = [start];
+      while (waiting.length) {
+        const id = waiting.pop();
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const bid = topology.bridges.get(id), key = `${bid.priority}.${bid.mac}`, first = byId.get(key);
+        if (first !== void 0) return [first, id];
+        byId.set(key, id);
+        waiting.push(...next.get(id));
+      }
+    }
+    return null;
+  }
+
   // src/stp.ts
   var DEFAULT_BRIDGE_PRIORITY = 32768;
   function isStpParticipant(device) {
@@ -6870,162 +7381,116 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const p = device.config?.stp?.priority;
     return Number.isFinite(p) ? p : DEFAULT_BRIDGE_PRIORITY;
   }
-  function bridgeIdString(priority, mac) {
-    return `${priority}.${mac}`;
+  var bidText = (id) => `${id.priority}.${id.mac}`;
+  var portName = (slot) => `Ethernet${slot}`;
+  var DEFAULT_LATENCY_MS = 10;
+  function readTopology() {
+    const bridges = /* @__PURE__ */ new Map(), edges = /* @__PURE__ */ new Map(), wires = /* @__PURE__ */ new Map();
+    const names = [];
+    for (const device of state.devices) if (isStpParticipant(device)) bridges.set(device.id, { priority: bridgePriority(device), mac: bridgeMacOf(device) });
+    const half = /* @__PURE__ */ new Map();
+    for (const [id, bid] of bridges) {
+      const edge = [];
+      linkedPortsFor(id).forEach((port, index) => {
+        if (!port || port.link.shutdown) return;
+        const end = { bridge: id, slot: index + 1 };
+        if (!bridges.has(port.peer.id) || port.link.wireless) {
+          edge.push(end.slot);
+          return;
+        }
+        const other = half.get(port.link.id);
+        if (!other) {
+          half.set(port.link.id, end);
+          return;
+        }
+        const latency = Number(port.link.latency);
+        const [a, b] = port.link.from === id ? [end, other] : [other, end];
+        wires.set(port.link.id, { id: port.link.id, a, b, latency: latency > 0 ? latency : DEFAULT_LATENCY_MS });
+      });
+      edges.set(id, edge);
+      names.push(`${id} ${bidText(bid)} ${edge.join()}`);
+    }
+    for (const { id, a, b, latency } of wires.values()) names.push(`${id} ${a.bridge} ${a.slot} ${b.bridge} ${b.slot} ${latency}`);
+    return { bridges, wires, edges, key: names.join("\n") };
   }
-  function cmpBridge(a, b) {
-    if (a.priority !== b.priority) return a.priority - b.priority;
-    return a.mac < b.mac ? -1 : a.mac > b.mac ? 1 : 0;
+  function evidence(bridge, port) {
+    if (!port.received) return void 0;
+    const { vector } = port.received;
+    const { field } = compareVector(vector, advertisedBy(bridge, port.slot));
+    return { root: bidText(vector.root), cost: vector.cost, bridge: bidText(vector.sender), port: portName(vector.txPort), ...field ? { field } : {} };
   }
-  function portForLink(deviceId, linkId) {
-    const ports = linkedPortsFor(deviceId);
-    const idx = ports.findIndex((p) => p && p.link && p.link.id === linkId);
-    if (idx < 0) return null;
-    return { name: `Ethernet${idx + 1}`, num: idx + 1 };
+  function snapshot(net, topology, epoch = 0) {
+    const bridges = /* @__PURE__ */ new Map(), blocked = /* @__PURE__ */ new Set();
+    for (const [id, bridge] of net.bridges) {
+      const ports = {};
+      for (const slot of topology.edges.get(id) ?? []) ports[portName(slot)] = { role: "designated", state: "forwarding" };
+      for (const port of bridge.ports.values()) {
+        const heard = evidence(bridge, port);
+        ports[portName(port.slot)] = { role: port.role, state: port.phase, ...port.opensAt != null ? { opensAt: port.opensAt - epoch } : {}, ...heard ? { heard } : {} };
+        if (port.phase !== "forwarding") {
+          const wire = net.wireAt({ bridge: id, slot: port.slot });
+          if (wire) blocked.add(wire.id);
+        }
+      }
+      bridges.set(id, { bridgeId: bidText(bridge.id), rootId: bidText(bridge.root), rootCost: bridge.cost, ports });
+    }
+    return { bridges, blocked };
   }
-  function setPort(map, name, role, stpState) {
-    map[name] = { role, state: stpState };
+  function publish({ bridges, blocked }) {
+    for (const link of state.links) if (link.stpBlocked || blocked.has(link.id)) link.stpBlocked = blocked.has(link.id);
+    for (const device of state.devices) {
+      if (device.type !== "switch" || !device.config) continue;
+      const tree = bridges.get(device.id);
+      if (tree) Object.assign(device.config.stp ??= { enabled: true }, tree);
+      else if (device.config.stp) for (const field of ["bridgeId", "rootId", "rootCost", "ports"]) delete device.config.stp[field];
+    }
+  }
+  var settled = null;
+  var shown = null;
+  var before2 = null;
+  function settle(net) {
+    for (; ; ) {
+      if (!net.step()) return { done: true, settled: true };
+      const verdict = net.verdict();
+      if (verdict.done) return verdict;
+    }
   }
   function runStpConvergence() {
-    for (const link of state.links) if (link.stpBlocked) link.stpBlocked = false;
-    for (const d of state.devices) {
-      if (d.type === "switch" && d.config?.stp) {
-        delete d.config.stp.bridgeId;
-        delete d.config.stp.rootId;
-        delete d.config.stp.rootCost;
-        delete d.config.stp.ports;
-      }
+    const topology = readTopology();
+    const run2 = state.simulation.stpRun;
+    if (run2) {
+      run2.edit(topology);
+      const tree = publishRun(run2);
+      return { participants: topology.bridges.size, roots: [...run2.net.bridges.values()].filter(isRoot).length, blocked: tree.blocked.size };
     }
-    const participants = state.devices.filter(isStpParticipant);
-    if (participants.length === 0) return { participants: 0, roots: 0, blocked: 0 };
-    const bridges = /* @__PURE__ */ new Map();
-    const portsOut = /* @__PURE__ */ new Map();
-    for (const dev of participants) {
-      const priority = bridgePriority(dev);
-      const mac = bridgeMacOf(dev);
-      bridges.set(dev.id, { dev, priority, mac, id: bridgeIdString(priority, mac) });
-      portsOut.set(dev.id, {});
+    if (settled?.topology.key !== topology.key) {
+      const net = new StpNetwork(topology);
+      settle(net);
+      settled = { topology, tree: snapshot(net, topology), roots: [...net.bridges.values()].filter(isRoot).length };
     }
-    const edges = [];
-    for (const link of state.links) {
-      if (!isPhysicalLink(link) || link.shutdown || link.wireless) continue;
-      if (!bridges.has(link.from) || !bridges.has(link.to)) continue;
-      const aPort = portForLink(link.from, link.id);
-      const bPort = portForLink(link.to, link.id);
-      if (!aPort || !bPort) continue;
-      edges.push({ linkId: link.id, a: link.from, b: link.to, aPort, bPort });
-    }
-    for (const dev of participants) {
-      const map = portsOut.get(dev.id);
-      const ports = linkedPortsFor(dev.id);
-      ports.forEach((p, idx) => {
-        if (p && p.peer && !p.link?.shutdown) setPort(map, `Ethernet${idx + 1}`, "designated", "forwarding");
-      });
-    }
-    const adj = /* @__PURE__ */ new Map();
-    for (const id of bridges.keys()) adj.set(id, []);
-    for (const e of edges) {
-      adj.get(e.a).push({ edge: e, other: e.b, ownPort: e.aPort, otherPort: e.bPort });
-      adj.get(e.b).push({ edge: e, other: e.a, ownPort: e.bPort, otherPort: e.aPort });
-    }
-    const cost = /* @__PURE__ */ new Map();
-    const rootOf = /* @__PURE__ */ new Map();
-    const visited = /* @__PURE__ */ new Set();
-    let roots = 0;
-    for (const startId of bridges.keys()) {
-      if (visited.has(startId)) continue;
-      const component = [];
-      const stack = [startId];
-      visited.add(startId);
-      while (stack.length) {
-        const id = stack.pop();
-        component.push(id);
-        for (const a of adj.get(id)) {
-          if (!visited.has(a.other)) {
-            visited.add(a.other);
-            stack.push(a.other);
-          }
-        }
-      }
-      let root = bridges.get(component[0]);
-      for (const id of component) {
-        const br = bridges.get(id);
-        if (cmpBridge(br, root) < 0) root = br;
-      }
-      roots++;
-      const rootIdStr = root.id;
-      for (const id of component) rootOf.set(id, rootIdStr);
-      const queue = [root.dev.id];
-      cost.set(root.dev.id, 0);
-      while (queue.length) {
-        const id = queue.shift();
-        const c = cost.get(id);
-        for (const a of adj.get(id)) {
-          if (!cost.has(a.other)) {
-            cost.set(a.other, c + 1);
-            queue.push(a.other);
-          }
-        }
-      }
-    }
-    const rootPortLink = /* @__PURE__ */ new Map();
-    for (const [id, br] of bridges) {
-      if (cost.get(id) === 0) continue;
-      const myCost = cost.get(id);
-      if (myCost == null) continue;
-      let best = null;
-      for (const a of adj.get(id)) {
-        if (cost.get(a.other) !== myCost - 1) continue;
-        if (!best) {
-          best = a;
-          continue;
-        }
-        const ob = bridges.get(a.other), bb = bridges.get(best.other);
-        const byBridge = cmpBridge(ob, bb);
-        if (byBridge < 0) {
-          best = a;
-          continue;
-        }
-        if (byBridge > 0) continue;
-        if (a.otherPort.num !== best.otherPort.num) {
-          if (a.otherPort.num < best.otherPort.num) best = a;
-          continue;
-        }
-        if (a.ownPort.num < best.ownPort.num) best = a;
-      }
-      if (best) rootPortLink.set(id, best.edge.linkId);
-    }
-    let blocked = 0;
-    for (const e of edges) {
-      const ca = cost.get(e.a), cb = cost.get(e.b);
-      const ba = bridges.get(e.a), bb = bridges.get(e.b);
-      let designated;
-      if (ca !== cb) designated = ca < cb ? "a" : "b";
-      else designated = cmpBridge(ba, bb) < 0 ? "a" : "b";
-      const desigId = designated === "a" ? e.a : e.b;
-      const desigPort = designated === "a" ? e.aPort : e.bPort;
-      const otherId = designated === "a" ? e.b : e.a;
-      const otherPort = designated === "a" ? e.bPort : e.aPort;
-      setPort(portsOut.get(desigId), desigPort.name, "designated", "forwarding");
-      if (rootPortLink.get(otherId) === e.linkId) {
-        setPort(portsOut.get(otherId), otherPort.name, "root", "forwarding");
-      } else {
-        setPort(portsOut.get(otherId), otherPort.name, "alternate", "blocking");
-        const link = state.links.find((l) => l.id === e.linkId);
-        if (link) link.stpBlocked = true;
-        blocked++;
-      }
-    }
-    for (const dev of participants) {
-      const br = bridges.get(dev.id);
-      if (!dev.config.stp) dev.config.stp = { enabled: true };
-      const stp = dev.config.stp;
-      stp.bridgeId = br.id;
-      stp.rootId = rootOf.get(dev.id) || br.id;
-      stp.rootCost = cost.get(dev.id) ?? 0;
-      stp.ports = portsOut.get(dev.id);
-    }
-    return { participants: participants.length, roots, blocked };
+    publish(settled.tree);
+    return { participants: topology.bridges.size, roots: settled.roots, blocked: settled.tree.blocked.size };
+  }
+  function networkEdited() {
+    runStpConvergence();
+    if (state.simulation.stpRun || !settled || settled.topology.key === shown?.topology.key) return;
+    const same = shown && [...settled.topology.bridges.keys()].some((id) => shown.topology.bridges.has(id));
+    before2 = same ? shown.topology : null;
+    const was = shown?.tree.blocked, now = settled.tree.blocked;
+    if (same && (was.size !== now.size || [...was].some((id) => !now.has(id)))) flushLearnedMacs([...settled.topology.bridges.keys()]);
+    shown = settled;
+  }
+  function networkReplaced() {
+    shown = before2 = null;
+    networkEdited();
+  }
+  function publishRun(run2) {
+    const tree = snapshot(run2.net, run2.topology, run2.epoch);
+    publish(tree);
+    return tree;
+  }
+  function topologyBefore() {
+    return before2;
   }
   function stpRingFault(ring) {
     for (const [i, device] of ring.entries()) {
@@ -7051,6 +7516,16 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   function isRootBridge(device) {
     const stp = device.config?.stp;
     return !!stp && !!stp.bridgeId && stp.bridgeId === stp.rootId;
+  }
+  function stpPortNotes(info) {
+    const out = [];
+    if (info.opensAt != null) out.push(`Forwards at ${(info.opensAt / 1e3).toFixed(2)} s, if nothing changes`);
+    if (info.heard) {
+      const { root, cost, bridge, port, field } = info.heard;
+      out.push(`Last BPDU: root ${root}, cost ${cost}, from bridge ${bridge} ${port}`);
+      if (info.role === "alternate") out.push(`Blocks because that is better than what this bridge would send: ${field === "root" ? "a lower root bridge ID" : field === "cost" ? "a lower cost to the root" : field === "sender" ? "the same root and cost, from a lower bridge ID" : "the same bridge, on a lower port number"}`);
+    }
+    return out;
   }
 
   // src/transport/wire.ts
@@ -7220,9 +7695,11 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     return { id: nextFrameId(), srcMac, dstMac, etherType: 34958, vlanTag: null, payload };
   }
   var BPDU_GROUP_MAC = "01:80:C2:00:00:00";
-  function createBpduFrame(srcMac, rootId, bridgeId, rootCost, portId, flavour = "config") {
-    const payload = { type: "bpdu", flavour, rootId, bridgeId, rootCost, portId };
-    return { id: nextFrameId(), srcMac, dstMac: BPDU_GROUP_MAC, etherType: 2050, vlanTag: null, payload };
+  function createConfigBpdu(srcMac, fields) {
+    return { id: nextFrameId(), srcMac, dstMac: BPDU_GROUP_MAC, etherType: 2050, vlanTag: null, payload: { type: "bpdu", flavour: "config", ...fields } };
+  }
+  function createTcnBpdu(srcMac) {
+    return { id: nextFrameId(), srcMac, dstMac: BPDU_GROUP_MAC, etherType: 2050, vlanTag: null, payload: { type: "bpdu", flavour: "tcn" } };
   }
   var OSPF_ALL_ROUTERS_IP = "224.0.0.5";
   var OSPF_ALL_ROUTERS_MAC = "01:00:5E:00:00:05";
@@ -7243,9 +7720,9 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   }
   function ripInfo(p) {
     if (p.command === "request") return "Request  whole routing table";
-    const shown = p.routes.slice(0, 3).map(ripEntryText).join(", ");
+    const shown2 = p.routes.slice(0, 3).map(ripEntryText).join(", ");
     const count = `${p.routes.length} ${p.routes.length === 1 ? "route" : "routes"}`;
-    return `Response${p.triggered ? " (triggered update)" : ""}  ${count}: ${shown}${p.routes.length > 3 ? ", \u2026" : ""}`;
+    return `Response${p.triggered ? " (triggered update)" : ""}  ${count}: ${shown2}${p.routes.length > 3 ? ", \u2026" : ""}`;
   }
   var OSPF_PACKET_NAMES = {
     hello: "Hello",
@@ -7284,8 +7761,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const lsas = (list) => {
       const all = list ?? [];
       if (all.length === 0) return "no LSAs";
-      const shown = all.slice(0, 3).map(ospfLsaText).join(", ");
-      return `${all.length} LSA${all.length === 1 ? "" : "s"}: ${shown}${all.length > 3 ? ", \u2026" : ""}`;
+      const shown2 = all.slice(0, 3).map(ospfLsaText).join(", ");
+      return `${all.length} LSA${all.length === 1 ? "" : "s"}: ${shown2}${all.length > 3 ? ", \u2026" : ""}`;
     };
     const head = `${OSPF_PACKET_NAMES[p.packet]}  Router ${p.routerId}, Area ${intToIpv4(p.area)}`;
     switch (p.packet) {
@@ -7398,7 +7875,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     }
     if (frame.payload.type === "bpdu") {
       const b = frame.payload;
-      const info = b.flavour === "tcn" ? "Topology Change Notification" : `Conf. Root = ${b.rootId}  Cost = ${b.rootCost}  Bridge = ${b.bridgeId}  Port = ${b.portId}`;
+      const info = b.flavour === "tcn" ? "Topology Change Notification" : `Conf. ${b.topologyChange ? "TC " : ""}${b.topologyChangeAck ? "TCA " : ""}Root = ${b.rootId}  Cost = ${b.rootCost}  Bridge = ${b.bridgeId}  Port = ${b.portId}`;
       return { src: frame.srcMac, dst: "Spanning-tree (bridges)", protocol: "STP", info, tone: "stp" };
     }
     const ipv4 = frame.payload;
@@ -7703,9 +8180,9 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       const ports = linkedPortsFor(sw.id);
       const portIdx = ports.findIndex((p) => p?.peer?.id === deviceId);
       if (portIdx === -1) continue;
-      const portName = `Ethernet${portIdx + 1}`;
+      const portName2 = `Ethernet${portIdx + 1}`;
       const portVlans = memoPortVlans(sw.config.portVlans);
-      return portVlans[portName] || 1;
+      return portVlans[portName2] || 1;
     }
     return 1;
   }
@@ -7935,26 +8412,18 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     }
     return `${host.name} is not on an 802.1X-controlled port (set one with "portauth <switch> <EthN> auto").`;
   }
-  function buildStpEvents() {
+  function buildStpEvents(replay2 = false) {
     runStpConvergence();
-    const participants = state.devices.filter(isStpParticipant);
-    if (participants.length === 0) return "No managed switch is running spanning tree (enable STP on a managed switch).";
-    const roots = participants.filter((s) => s.config?.stp?.bridgeId && s.config.stp.bridgeId === s.config.stp.rootId);
-    const events = [];
-    for (const root of roots) {
-      const srcMac = root.config?.macAddress || deriveMac(root.id);
-      const rootId = root.config.stp.rootId || "";
-      const bridgeId = root.config.stp.bridgeId || "";
-      const ports = linkedPortsFor(root.id);
-      ports.forEach((port, idx) => {
-        if (!port?.peer || !isStpParticipant(port.peer)) return;
-        const name = `Ethernet${idx + 1}`;
-        if (root.config?.stp?.ports?.[name]?.role !== "designated") return;
-        events.push({ type: "frame_arrive", frame: createBpduFrame(srcMac, rootId, bridgeId, 0, name), deviceId: port.peer.id, fromDeviceId: root.id, linkId: port.link.id });
-      });
+    const topology = readTopology();
+    if (topology.bridges.size === 0) return "No managed switch is running spanning tree (enable STP on a managed switch).";
+    const twins = duplicateBridges(topology);
+    if (twins) {
+      const [a, b] = twins.map((id) => getDevice(id)?.name ?? "?");
+      return `${a} and ${b} have the same bridge ID, so spanning tree cannot tell them apart. Give one another priority (stp ${b} priority <n>) or MAC address (mac ${b} <address>).`;
     }
-    if (events.length === 0) return "No inter-switch links for spanning tree to advertise on (a single switch, or no loop to resolve).";
-    return { events, pendingArp: {} };
+    if (replay2 && !topologyBefore()) return "There is no change to replay yet: change a cable, a switch or a bridge priority, then try again.";
+    if (topology.wires.size === 0 && !replay2) return "No inter-switch links for spanning tree to advertise on (a single switch, or no loop to resolve).";
+    return { events: [], pendingArp: {}, stp: { replay: replay2 } };
   }
   function findFirstHop(source) {
     let blocked = null;
@@ -8026,10 +8495,10 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     };
   }
   function setZoom(nextScale, anchor) {
-    const before = screenToWorld(anchor);
+    const before3 = screenToWorld(anchor);
     state.scale = Math.min(2.5, Math.max(0.25, nextScale));
-    state.pan.x = anchor.x - before.x * state.scale;
-    state.pan.y = anchor.y - before.y * state.scale;
+    state.pan.x = anchor.x - before3.x * state.scale;
+    state.pan.y = anchor.y - before3.y * state.scale;
     syncZoomLevel();
     render();
   }
@@ -8063,11 +8532,17 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     }
     return hasTrunkPort(from, to.id) || hasTrunkPort(to, from.id);
   }
+  function stpHeldText(link) {
+    const held = stpHeldEnds(link);
+    const blocking = held.find((end) => end.info.state === "blocking");
+    if (blocking) return `blocked at ${blocking.device.name}`;
+    return held.some((end) => end.info.state === "listening") ? "listening" : held.length ? "learning" : "blocked";
+  }
   function linkStatusLabel(s) {
     if (s.shut) return { text: "down", tone: "danger" };
     if (s.unauth) return { text: "auth failed", tone: "danger" };
     if (s.macsec === "failed") return { text: "MACsec \u2717", tone: "danger" };
-    if (s.blocked) return { text: "STP blocked", tone: "stp" };
+    if (s.blocked) return { text: s.heldBy ? `STP ${s.heldBy}` : "STP blocked", tone: "stp" };
     if (s.macsec === "secured") return { text: "MACsec \u2713", tone: "secure" };
     return null;
   }
@@ -8261,7 +8736,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     ctx.arc(midX, midY, 5, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
-    const status = linkStatusLabel({ shut, unauth, blocked, macsec });
+    const status = linkStatusLabel({ shut, unauth, blocked, heldBy: blocked ? stpHeldText(link) : void 0, macsec });
     const label = bundle.length ? [aggregateLabel(bundle.length, downCount), shut ? null : status?.text].filter(Boolean).join(" \xB7 ") : linkLabelText(link, status?.text ?? null);
     if (label) {
       ctx.globalAlpha = 1;
@@ -8849,7 +9324,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     }
     if (p.type === "dot11") return `Starting to join the wireless network${p.ssid ? ` "${p.ssid}"` : ""}`;
     if (p.type === "dot1x") return "Starting 802.1X authentication on its port";
-    if (p.type === "bpdu") return "The root bridge originates the spanning-tree BPDU";
+    if (p.type === "bpdu") return "Telling the switch at the other end what it knows of the root bridge";
     return "Starting the run";
   }
   function explainFailedRun(result, limit = 4) {
@@ -9890,6 +10365,419 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     return router.areas.includes(BACKBONE) && router.areas.length > 1;
   }
 
+  // src/handlers/shared.ts
+  function linkPeer(device, link) {
+    return getDevice(link.from === device.id ? link.to : link.from);
+  }
+  function ownsIp(device, ip) {
+    const cfg = device.config;
+    return cfg?.ipv4Address === ip || !!cfg?.interfaces?.some((iface) => iface.ipv4Address === ip);
+  }
+  function hostReplyPath(config, dstIp, ingressMac) {
+    const route = hostRoute(config, dstIp);
+    if (route.via === "unreachable") {
+      return { drop: route.reason === NO_GATEWAY ? `Cannot reply to ${dstIp} \u2014 no route (${NO_GATEWAY})` : `Cannot reply to ${dstIp} \u2014 gateway ${config.gatewayIpv4Address} is not on this host's subnet` };
+    }
+    if (route.via !== "gateway") return { dstMac: ingressMac };
+    const entry = (config.arpTable || []).find((e) => e.ipv4Address === route.nextHop);
+    return entry ? { dstMac: entry.macAddress } : { arpFor: route.nextHop };
+  }
+  function emitHostReply(device, config, path, make, fromDeviceId, outgoing, vlanTag) {
+    if ("drop" in path) {
+      logStep(device, "sim-drop", path.drop);
+      return;
+    }
+    if (!fromDeviceId) return;
+    if ("dstMac" in path) {
+      outgoing.push({ frame: make(path.dstMac), toDeviceId: fromDeviceId });
+      return;
+    }
+    const sim = state.simulation;
+    const key = `${device.id}:${path.arpFor}`;
+    (sim.pendingArp[key] ||= []).push(make("00:00:00:00:00:00"));
+    logStep(device, "sim-arp", `Reply must go via the gateway \u2014 sending ARP Request for ${path.arpFor}`);
+    outgoing.push({ frame: createArpRequest(config.macAddress || "", config.ipv4Address || "", path.arpFor, vlanTag), toDeviceId: fromDeviceId });
+  }
+  function hostHasReturnRoute(config, srcIp) {
+    if (!config?.ipv4Address) return false;
+    if (sameSubnet(config.ipv4Address, srcIp, prefixOf(config))) return true;
+    return Boolean(config.gatewayIpv4Address);
+  }
+  var ifaceNameCaches = /* @__PURE__ */ new Map();
+  function resetIfaceNames() {
+    ifaceNameCaches = /* @__PURE__ */ new Map();
+  }
+  var ifaceKey = (peerId, vlanTag) => vlanTag == null ? peerId : `${peerId}#${vlanTag}`;
+  function buildIfaceNames(router) {
+    const names = /* @__PURE__ */ new Map();
+    for (const iface of routerInterfacesWithNames(router, true)) {
+      const key = ifaceKey(iface.peerId, iface.config?.vlanTag);
+      if (!names.has(key)) names.set(key, iface.name);
+      const dot = iface.name.indexOf(".");
+      if (dot > 0 && !names.has(iface.peerId)) names.set(iface.peerId, iface.name.slice(0, dot));
+    }
+    return names;
+  }
+  function ifaceName(router, iface) {
+    const peerId = iface.peerId || "";
+    const key = ifaceKey(peerId, iface.vlanTag);
+    let cache = ifaceNameCaches.get(router.id);
+    const fresh = cache && cache.devices === state.devices && cache.links === state.links && cache.linkCount === state.links.length;
+    if (!cache || !fresh || !cache.names.has(key)) {
+      cache = { devices: state.devices, links: state.links, linkCount: state.links.length, names: buildIfaceNames(router) };
+      ifaceNameCaches.set(router.id, cache);
+    }
+    const name = cache.names.get(key);
+    if (name) return name;
+    const peer = peerId ? getDevice(peerId) : void 0;
+    if (peer) return `the interface to ${peer.name}`;
+    return iface.name || "an unnamed interface";
+  }
+  function learnArp(config, ip, mac) {
+    config.arpTable = normaliseArpTable(config.arpTable || []);
+    const existing = config.arpTable.find((e) => e.ipv4Address === ip);
+    if (existing) {
+      existing.macAddress = mac;
+    } else {
+      config.arpTable.push({ ipv4Address: ip, macAddress: mac });
+    }
+  }
+  function learnOnLinkArp(config, ip, mac) {
+    if (config?.ipv4Address && sameSubnet(config.ipv4Address, ip, prefixOf(config))) learnArp(config, ip, mac);
+  }
+  function isGroupMac(mac) {
+    const first = parseInt(mac.slice(0, 2), 16);
+    return Number.isFinite(first) && (first & 1) === 1;
+  }
+  function learnRouterArp(iface, ip, mac) {
+    iface.arpTable = normaliseArpTable(iface.arpTable || []);
+    const existing = iface.arpTable.find((e) => e.ipv4Address === ip);
+    if (existing) {
+      existing.macAddress = mac;
+    } else {
+      iface.arpTable.push({ ipv4Address: ip, macAddress: mac });
+    }
+  }
+  function noteArpDrop(frame, headedTo, reason) {
+    const arp = frame.payload;
+    if (arp.type !== "arp") return;
+    const ip = arp.operation === "request" ? arp.targetIp : arp.senderIp;
+    (state.simulation.arpDrops[ip] ||= []).push({ reason, atOwner: !!headedTo && ownsIp(headedTo, ip) });
+  }
+  function hostNicDropsTagged(device, frame) {
+    if (frame.vlanTag == null) return false;
+    logStep(device, "sim-drop", `Dropped ${frameLabel(frame)} \u2014 it is tagged VLAN ${frame.vlanTag}, and ${device.name}'s network card is not a VLAN interface (a host belongs on an access port, which removes the tag)`);
+    noteArpDrop(frame, device, `it reached ${device.name} still tagged VLAN ${frame.vlanTag}, and a host's network card takes untagged frames only`);
+    return true;
+  }
+  function hostNicDropsForeign(device, frame) {
+    const payload = frame.payload;
+    if (payload.type !== "ipv4" && payload.type !== "arp") return false;
+    const own = normaliseMacAddress(device.config?.macAddress || "");
+    const dst = normaliseMacAddress(frame.dstMac);
+    if (!isValidMac(own) || dst === own || isGroupMac(dst)) return false;
+    const ip = device.config?.ipv4Address;
+    const forOurIp = !!ip && (payload.type === "ipv4" ? payload.dstIp === ip : payload.targetIp === ip);
+    if (forOurIp) {
+      logStep(device, "sim-drop", `Dropped ${frameLabel(frame)} \u2014 it is addressed to ${dst}, not to this network card (${own}). The packet inside is for ${ip}, so the sender's ARP entry for ${ip} is out of date (clear it on the sender: ip neigh flush all)`);
+      noteArpDrop(frame, device, `it reached ${device.name} addressed to ${dst}, and ${device.name}'s network card is ${own}`);
+    }
+    return true;
+  }
+  function logStep(device, kind, summary) {
+    const sim = state.simulation;
+    const entry = {
+      step: sim.stepIndex,
+      deviceId: device.id,
+      deviceName: device.name,
+      action: summary,
+      kind,
+      summary: `[Step ${sim.stepIndex}] ${device.name}: ${summary}`
+    };
+    sim.log.push(entry);
+  }
+
+  // src/stp-run.ts
+  function seconds(ms) {
+    const text2 = (ms / 1e3).toFixed(3);
+    return `${text2.endsWith("0") ? text2.slice(0, -1) : text2} s`;
+  }
+  var FIELD = {
+    root: "a lower root bridge ID",
+    cost: "a lower cost to the root",
+    sender: "the same root and cost, from a lower bridge ID",
+    txPort: "the same bridge, from a lower port number",
+    slot: "the same claim, on a lower port number here"
+  };
+  var StpRun = class {
+    /** From cold, or (with `from`) from that network settled, at the moment it became `topology`. */
+    constructor(topology, host, from) {
+      this.topology = topology;
+      this.host = host;
+      this.net = new StpNetwork(from ?? { bridges: /* @__PURE__ */ new Map(), wires: /* @__PURE__ */ new Map() });
+      if (from) settle(this.net);
+      this.epoch = this.clock = this.net.now;
+      this.net.hooks = {
+        happened: (h) => this.happened(h),
+        send: (from2, to, wire, message, news) => this.send(from2, to, wire.id, wire.latency, message, news),
+        lost: (transit) => this.landed(transit)
+      };
+      if (from) for (const text2 of describeChange(from, topology)) this.announce(text2);
+      this.starting = from ? null : "It has heard from no other bridge, so it claims to be the root itself";
+      this.net.apply(topology);
+      this.starting = null;
+    }
+    topology;
+    host;
+    net;
+    outcome = null;
+    /** The net's clock when the run began: a replay starts from bridges that have been running a while. */
+    epoch;
+    // The animation's own hold on time (engine tickStp): where the shown clock
+    // is, the wall-clock moment it was last moved, and how long to rest on what
+    // just happened before skipping on.
+    clock;
+    wall = null;
+    hold = 0;
+    segment = { from: 0, to: 0 };
+    lines = [];
+    cause;
+    heardOn = /* @__PURE__ */ new Map();
+    // bridge+slot → the row of the last BPDU it took up
+    repeats = 0;
+    repeatsSince = 0;
+    starting = "";
+    sent = { config: 0, tcn: 0 };
+    lost = 0;
+    /** An edit made while the run is on: it happens to these bridges, now. */
+    edit(topology) {
+      if (topology.key === this.topology.key) return;
+      for (const text2 of describeChange(this.topology, topology)) this.announce(text2);
+      this.topology = topology;
+      this.net.apply(topology);
+      if (!topology.bridges.size) this.outcome = { ok: false, elapsed: this.elapsed(), lastChange: this.elapsed(), roots: [], blocked: [], sent: this.sent, lost: this.lost, problems: ["No switch is running spanning tree any more"] };
+    }
+    elapsed(at = this.net.now) {
+      return at - this.epoch;
+    }
+    /** Let one thing happen. True when a bridge learnt or decided something by it. */
+    advance() {
+      const h = this.net.step();
+      const verdict = this.net.verdict();
+      if (verdict.done) this.outcome = this.result(verdict);
+      return !!h?.news;
+    }
+    /** How far each drawn BPDU has got by the shown clock. */
+    moveTransits() {
+      for (const t of state.simulation.transits) if (t.due) t.progress = Math.min(1, Math.max(0, (this.clock - t.due.sent) / (t.due.lands - t.due.sent)));
+    }
+    announce(text2) {
+      const device = state.devices.find((d) => this.topology.bridges.has(d.id));
+      if (device) logStep(device, "sim-stp", `${seconds(this.elapsed())}: ${text2}`);
+    }
+    happened(h) {
+      const device = getDevice(h.bridge);
+      if (!device) {
+        if (h.arrival?.ref) this.landed(h.arrival.ref);
+        return;
+      }
+      if (h.news) state.simulation.stepIndex++;
+      this.cause = void 0;
+      const said = h.decisions.map((d) => ({ text: this.describe(device, d), repeat: d.note === "heard" && (d.verdict === "refresh" || d.verdict === "own" || d.verdict === "inferior") }));
+      if (this.starting) said.unshift({ text: this.starting, repeat: false });
+      if (h.timer?.what === "hello" && !h.decisions.length) said.push({ text: `As the root it sends a BPDU every ${HELLO_MS / 1e3} s, so the others know it is still there`, repeat: true });
+      if (h.timer?.what === "tcn" && !h.decisions.length) said.push({ text: "Its topology change notification has not been acknowledged, so it sends it again", repeat: true });
+      this.lines = said.map((s) => ({ device: device.name, kind: "sim-stp", text: `${seconds(this.elapsed())}: ${s.text}` }));
+      if (h.arrival) {
+        this.landed(h.arrival.ref);
+        const row = this.host.record(h.arrival.ref);
+        if (row) {
+          row.at = this.elapsed();
+          row.outcome = this.lines;
+          this.cause = row.no;
+          this.heardOn.set(`${h.bridge} ${h.arrival.slot}`, row.no);
+        }
+        if (!h.news && this.repeats++ === 0) this.repeatsSince = this.elapsed();
+      } else if (h.timer?.what === "expiry") {
+        this.cause = this.heardOn.get(`${h.bridge} ${h.timer.slot}`);
+      }
+      if (h.news && this.repeats) {
+        if (this.elapsed() - this.repeatsSince >= HELLO_MS) logStep(device, "sim-stp", `${seconds(this.elapsed())}: Since ${seconds(this.repeatsSince)}, ${this.repeats} ${this.repeats === 1 ? "BPDU has" : "BPDUs have"} only repeated what was already known`);
+        this.repeats = 0;
+      }
+      said.forEach((s, i) => {
+        if (!s.repeat) logStep(device, "sim-stp", this.lines[i].text);
+      });
+      if (h.flush && Array.isArray(device.config?.macTable)) device.config.macTable = device.config.macTable.filter((e) => e.type === "STATIC");
+    }
+    send(from, to, linkId, latency, message, news) {
+      const device = getDevice(from.bridge), link = linkById(linkId);
+      this.sent[message.kind]++;
+      if (!device || !link) {
+        this.lost++;
+        return false;
+      }
+      const frame = bpduFrame(bridgeMacOf(device), message);
+      if (!this.host.admit(device, link, frame)) {
+        this.lost++;
+        return false;
+      }
+      const silent = state.options.silentStp;
+      const transit = {
+        frame,
+        linkId,
+        fromDeviceId: from.bridge,
+        toDeviceId: to.bridge,
+        progress: 0,
+        startTime: 0,
+        silent,
+        why: this.lines,
+        ...this.cause != null ? { cause: this.cause } : {},
+        due: { sent: this.net.now, lands: this.net.now + latency }
+      };
+      if (news && !silent) state.simulation.transits.push(transit);
+      return transit;
+    }
+    landed(transit) {
+      const sim = state.simulation;
+      if (sim.transits.includes(transit)) sim.transits = sim.transits.filter((t) => t !== transit);
+    }
+    name(id) {
+      for (const [device, bridge] of this.net.bridges) if (compareBid(bridge.id, id) === 0) return getDevice(device)?.name ?? bidText(id);
+      return bidText(id);
+    }
+    describe(device, d) {
+      const port = "slot" in d && d.slot != null ? portName(d.slot) : "";
+      switch (d.note) {
+        case "heard": {
+          const { root, cost, sender } = d.vector;
+          const claim = `${port} hears ${this.name(sender)} ${compareBid(root, sender) === 0 ? "claim to be the root" : `say the root is ${this.name(root)}, at cost ${cost}`}`;
+          switch (d.verdict) {
+            case "better":
+              return `${claim} \u2014 better than what it had (${FIELD[d.field ?? "root"]})`;
+            case "changed":
+              return `${claim} \u2014 worse than before, but ${this.name(sender)} speaks for that cable, so it is believed`;
+            case "answered":
+              return `${claim} \u2014 it knows better, and answers with what it knows`;
+            case "refresh":
+              return `${claim} \u2014 as before, so that stays good for another ${MAX_AGE_MS / 1e3} s, less its age`;
+            case "inferior":
+              return `${claim} \u2014 worse than what it has from another bridge there, so it is ignored`;
+            case "own":
+              return `${port} hears its own BPDU \u2014 ignored`;
+            case "too-old":
+              return `${claim} \u2014 ${MAX_AGE_MS / 1e3} s old, too old to use`;
+          }
+        }
+        case "root": {
+          const same = compareBid(d.from.root, d.to.root) === 0;
+          if (d.to.rootPort == null) return `It knows of no better bridge now, so it claims to be the root itself`;
+          const way = `at cost ${d.to.cost}, through ${portName(d.to.rootPort)}`;
+          return same ? `Its way to the root ${this.name(d.to.root)} is now ${way}` : `It takes ${this.name(d.to.root)} as the root, ${way}`;
+        }
+        case "role":
+          if (d.to === "root") return `${port} is its root port: the best way to the root`;
+          if (d.to === "designated") return `${port} is designated: it speaks for that cable${d.field && d.peer ? ` ahead of ${this.name(d.peer)} (${FIELD[d.field]})` : ""}`;
+          return `${port} is an alternate port: ${d.peer ? this.name(d.peer) : "the other end"} speaks for that cable${d.field ? ` (${FIELD[d.field]})` : ""}, and it has a better way to the root`;
+        case "phase":
+          if (d.phase === "blocking") return `${port} blocks: it carries no data, but goes on hearing BPDUs`;
+          if (d.phase === "forwarding") return `${port} is forwarding: it carries data`;
+          return `${port} is ${d.phase}${d.phase === "learning" ? " addresses" : ""}, and may carry data at ${seconds(this.elapsed(d.opensAt))}`;
+        case "expired":
+          return `${port} has heard nothing fresh for the maximum age (${MAX_AGE_MS / 1e3} s, less the age it arrived with): what ${this.name(d.vector.sender)} said has expired`;
+        case "topology-change": {
+          const bridge = this.net.bridges.get(device.id);
+          const tell = bridge && isRoot(bridge) ? "as the root, it tells every switch to do the same" : "it notifies the root";
+          const now = !port ? "Data may go another way now" : `${port} ${bridge?.ports.get(d.slot)?.phase === "forwarding" ? "now carries data" : "no longer carries data"}`;
+          return `${now}: it forgets the addresses it has learnt, and ${tell}`;
+        }
+        case "tcn-heard":
+          return `${port} hears that the topology changed, and acknowledges it`;
+        case "tcn-acknowledged":
+          return "Its topology change notification has been acknowledged";
+      }
+    }
+    result(verdict) {
+      const blocked = [...this.net.bridges].flatMap(([id, bridge]) => [...bridge.ports.values()].filter((p) => p.role === "alternate").map((p) => ({
+        device: getDevice(id)?.name ?? "?",
+        port: portName(p.slot),
+        peer: getDevice(this.net.farEnd({ bridge: id, slot: p.slot })?.bridge ?? null)?.name ?? "?"
+      })));
+      return {
+        ok: verdict.settled,
+        elapsed: this.elapsed(),
+        lastChange: this.elapsed(this.net.lastChange),
+        roots: [...this.net.bridges].filter(([, b]) => isRoot(b)).map(([id]) => getDevice(id)?.name ?? "?"),
+        blocked,
+        sent: this.sent,
+        lost: this.lost,
+        problems: verdict.settled ? [] : [this.problem(verdict.why, verdict.gaveUp)]
+      };
+    }
+    problem(why, gaveUp) {
+      const name = (id) => getDevice(id)?.name ?? "?";
+      const lost = this.lost ? ` ${this.lost} ${this.lost === 1 ? "BPDU was" : "BPDUs were"} lost on the way.` : "";
+      switch (why.what) {
+        case "aged":
+          return `${name(why.bridge)} is too far from the root. News of the root is ${RELAY_AGE_MS / 1e3} s older for each switch that passes it on, and is dropped at ${MAX_AGE_MS / 1e3} s, so the switches beyond ${name(why.bridge)} cannot keep it. Shorten the longest path to the root to 19 cables or fewer.`;
+        case "roots":
+          return `${name(why.bridge)} and ${name(why.other)} are cabled together but name different roots.${lost}`;
+        case "wire":
+          return `${name(why.wire.a.bridge)} and ${name(why.wire.b.bridge)} do not agree about the cable between them.${lost}`;
+        case "unacknowledged":
+          return `${name(why.bridge)} never had its topology change notification acknowledged.${lost}`;
+        case "moving":
+          return `The bridges were still changing their minds after ${seconds(this.elapsed())}${gaveUp ? ", when the run was stopped" : ""}.${lost}`;
+      }
+    }
+  };
+  function describeChange(from, to) {
+    const name = (id) => getDevice(id)?.name ?? "a removed switch";
+    const between = (w) => `${name(w.a.bridge)}\u2013${name(w.b.bridge)}`;
+    const out = [];
+    for (const id of from.bridges.keys()) if (!to.bridges.has(id)) out.push(`${name(id)} stops running spanning tree`);
+    for (const [id, bid] of to.bridges) {
+      const was = from.bridges.get(id);
+      if (!was) out.push(`${name(id)} starts running spanning tree`);
+      else if (compareBid(was, bid) !== 0) out.push(`${name(id)}'s bridge ID changes from ${bidText(was)} to ${bidText(bid)}, so it starts again`);
+    }
+    for (const [id, w] of from.wires) if (!to.wires.has(id)) out.push(`The cable ${between(w)} goes down`);
+    for (const [id, w] of to.wires) if (!from.wires.has(id)) {
+      const link = linkById(id);
+      out.push(`The cable ${link ? linkName(link) : between(w)} comes up`);
+    }
+    return out;
+  }
+  function bpduFrame(srcMac, message) {
+    if (message.kind === "tcn") return createTcnBpdu(srcMac);
+    const { root, cost, sender, txPort } = message.vector;
+    return createConfigBpdu(srcMac, {
+      rootId: bidText(root),
+      rootCost: cost,
+      bridgeId: bidText(sender),
+      portId: portName(txPort),
+      messageAge: message.messageAge,
+      maxAge: MAX_AGE_MS,
+      helloTime: HELLO_MS,
+      forwardDelay: FORWARD_DELAY_MS,
+      topologyChange: message.tc,
+      topologyChangeAck: message.tca
+    });
+  }
+  var plural2 = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
+  function stpOutcomeLines(o) {
+    const bpdus = `${plural2(o.sent.config + o.sent.tcn, "BPDU")} sent${o.sent.tcn ? ` (${o.sent.tcn} of them topology change notifications)` : ""}${o.lost ? `, ${o.lost} lost` : ""}`;
+    const blocked = o.blocked.length ? o.blocked.map((b) => `${b.device} ${b.port} (toward ${b.peer})`).join(", ") : "none (no loop to break)";
+    return [
+      o.ok ? `Spanning tree converged: the last change was at ${seconds(o.lastChange)}, and nothing has changed since (${seconds(o.elapsed)}).` : `Spanning tree did not converge in ${seconds(o.elapsed)}.`,
+      ...o.problems.map((p) => `  ${p}`),
+      `  Root bridge: ${o.roots.join(", ") || "(none)"}`,
+      `  Blocking ports: ${blocked}`,
+      `  ${bpdus}`,
+      ...o.ok ? [] : ["  The canvas now shows the tree these switches would settle on if no BPDU were lost."]
+    ];
+  }
+
   // src/hints.ts
   function ownerOf(ip) {
     for (const device of state.devices) {
@@ -10080,138 +10968,6 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     if (run2.storm) return null;
     if (!target && kind !== "dhcp") return null;
     return likelyCause({ from, target, kind, port, log: run2.log, diagnosis: run2.diagnosis, resolvedIp: run2.resolvedIp, refused: run2.refused });
-  }
-
-  // src/handlers/shared.ts
-  function linkPeer(device, link) {
-    return getDevice(link.from === device.id ? link.to : link.from);
-  }
-  function ownsIp(device, ip) {
-    const cfg = device.config;
-    return cfg?.ipv4Address === ip || !!cfg?.interfaces?.some((iface) => iface.ipv4Address === ip);
-  }
-  function hostReplyPath(config, dstIp, ingressMac) {
-    const route = hostRoute(config, dstIp);
-    if (route.via === "unreachable") {
-      return { drop: route.reason === NO_GATEWAY ? `Cannot reply to ${dstIp} \u2014 no route (${NO_GATEWAY})` : `Cannot reply to ${dstIp} \u2014 gateway ${config.gatewayIpv4Address} is not on this host's subnet` };
-    }
-    if (route.via !== "gateway") return { dstMac: ingressMac };
-    const entry = (config.arpTable || []).find((e) => e.ipv4Address === route.nextHop);
-    return entry ? { dstMac: entry.macAddress } : { arpFor: route.nextHop };
-  }
-  function emitHostReply(device, config, path, make, fromDeviceId, outgoing, vlanTag) {
-    if ("drop" in path) {
-      logStep(device, "sim-drop", path.drop);
-      return;
-    }
-    if (!fromDeviceId) return;
-    if ("dstMac" in path) {
-      outgoing.push({ frame: make(path.dstMac), toDeviceId: fromDeviceId });
-      return;
-    }
-    const sim = state.simulation;
-    const key = `${device.id}:${path.arpFor}`;
-    (sim.pendingArp[key] ||= []).push(make("00:00:00:00:00:00"));
-    logStep(device, "sim-arp", `Reply must go via the gateway \u2014 sending ARP Request for ${path.arpFor}`);
-    outgoing.push({ frame: createArpRequest(config.macAddress || "", config.ipv4Address || "", path.arpFor, vlanTag), toDeviceId: fromDeviceId });
-  }
-  function hostHasReturnRoute(config, srcIp) {
-    if (!config?.ipv4Address) return false;
-    if (sameSubnet(config.ipv4Address, srcIp, prefixOf(config))) return true;
-    return Boolean(config.gatewayIpv4Address);
-  }
-  var ifaceNameCaches = /* @__PURE__ */ new Map();
-  function resetIfaceNames() {
-    ifaceNameCaches = /* @__PURE__ */ new Map();
-  }
-  var ifaceKey = (peerId, vlanTag) => vlanTag == null ? peerId : `${peerId}#${vlanTag}`;
-  function buildIfaceNames(router) {
-    const names = /* @__PURE__ */ new Map();
-    for (const iface of routerInterfacesWithNames(router, true)) {
-      const key = ifaceKey(iface.peerId, iface.config?.vlanTag);
-      if (!names.has(key)) names.set(key, iface.name);
-      const dot = iface.name.indexOf(".");
-      if (dot > 0 && !names.has(iface.peerId)) names.set(iface.peerId, iface.name.slice(0, dot));
-    }
-    return names;
-  }
-  function ifaceName(router, iface) {
-    const peerId = iface.peerId || "";
-    const key = ifaceKey(peerId, iface.vlanTag);
-    let cache = ifaceNameCaches.get(router.id);
-    const fresh = cache && cache.devices === state.devices && cache.links === state.links && cache.linkCount === state.links.length;
-    if (!cache || !fresh || !cache.names.has(key)) {
-      cache = { devices: state.devices, links: state.links, linkCount: state.links.length, names: buildIfaceNames(router) };
-      ifaceNameCaches.set(router.id, cache);
-    }
-    const name = cache.names.get(key);
-    if (name) return name;
-    const peer = peerId ? getDevice(peerId) : void 0;
-    if (peer) return `the interface to ${peer.name}`;
-    return iface.name || "an unnamed interface";
-  }
-  function learnArp(config, ip, mac) {
-    config.arpTable = normaliseArpTable(config.arpTable || []);
-    const existing = config.arpTable.find((e) => e.ipv4Address === ip);
-    if (existing) {
-      existing.macAddress = mac;
-    } else {
-      config.arpTable.push({ ipv4Address: ip, macAddress: mac });
-    }
-  }
-  function learnOnLinkArp(config, ip, mac) {
-    if (config?.ipv4Address && sameSubnet(config.ipv4Address, ip, prefixOf(config))) learnArp(config, ip, mac);
-  }
-  function isGroupMac(mac) {
-    const first = parseInt(mac.slice(0, 2), 16);
-    return Number.isFinite(first) && (first & 1) === 1;
-  }
-  function learnRouterArp(iface, ip, mac) {
-    iface.arpTable = normaliseArpTable(iface.arpTable || []);
-    const existing = iface.arpTable.find((e) => e.ipv4Address === ip);
-    if (existing) {
-      existing.macAddress = mac;
-    } else {
-      iface.arpTable.push({ ipv4Address: ip, macAddress: mac });
-    }
-  }
-  function noteArpDrop(frame, headedTo, reason) {
-    const arp = frame.payload;
-    if (arp.type !== "arp") return;
-    const ip = arp.operation === "request" ? arp.targetIp : arp.senderIp;
-    (state.simulation.arpDrops[ip] ||= []).push({ reason, atOwner: !!headedTo && ownsIp(headedTo, ip) });
-  }
-  function hostNicDropsTagged(device, frame) {
-    if (frame.vlanTag == null) return false;
-    logStep(device, "sim-drop", `Dropped ${frameLabel(frame)} \u2014 it is tagged VLAN ${frame.vlanTag}, and ${device.name}'s network card is not a VLAN interface (a host belongs on an access port, which removes the tag)`);
-    noteArpDrop(frame, device, `it reached ${device.name} still tagged VLAN ${frame.vlanTag}, and a host's network card takes untagged frames only`);
-    return true;
-  }
-  function hostNicDropsForeign(device, frame) {
-    const payload = frame.payload;
-    if (payload.type !== "ipv4" && payload.type !== "arp") return false;
-    const own = normaliseMacAddress(device.config?.macAddress || "");
-    const dst = normaliseMacAddress(frame.dstMac);
-    if (!isValidMac(own) || dst === own || isGroupMac(dst)) return false;
-    const ip = device.config?.ipv4Address;
-    const forOurIp = !!ip && (payload.type === "ipv4" ? payload.dstIp === ip : payload.targetIp === ip);
-    if (forOurIp) {
-      logStep(device, "sim-drop", `Dropped ${frameLabel(frame)} \u2014 it is addressed to ${dst}, not to this network card (${own}). The packet inside is for ${ip}, so the sender's ARP entry for ${ip} is out of date (clear it on the sender: ip neigh flush all)`);
-      noteArpDrop(frame, device, `it reached ${device.name} addressed to ${dst}, and ${device.name}'s network card is ${own}`);
-    }
-    return true;
-  }
-  function logStep(device, kind, summary) {
-    const sim = state.simulation;
-    const entry = {
-      step: sim.stepIndex,
-      deviceId: device.id,
-      deviceName: device.name,
-      action: summary,
-      kind,
-      summary: `[Step ${sim.stepIndex}] ${device.name}: ${summary}`
-    };
-    sim.log.push(entry);
   }
 
   // src/handlers/firewall.ts
@@ -11041,30 +11797,6 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   }
 
   // src/handlers/switch.ts
-  function handleBpdu(device, frame, fromDeviceId) {
-    const stp = device.config?.stp;
-    if (!stp || !isStpParticipant(device)) return [];
-    const p = frame.payload;
-    const ports = linkedPortsFor(device.id);
-    const ingressIdx = fromDeviceId ? ports.findIndex((pt) => pt?.peer?.id === fromDeviceId) : -1;
-    const ingressPort = ingressIdx >= 0 ? `Ethernet${ingressIdx + 1}` : null;
-    const ingressRole = ingressPort ? stp.ports?.[ingressPort]?.role : void 0;
-    if (p.flavour !== "config" || ingressRole !== "root") {
-      const agree = p.rootId === stp.rootId ? "agrees on root" : "inferior";
-      logStep(device, "sim-stp", `BPDU on ${ingressPort || "?"} (${ingressRole || "edge"}) \u2014 ${agree}, not relayed`);
-      return [];
-    }
-    logStep(device, "sim-stp", `Root BPDU on root port ${ingressPort} \u2014 relaying toward designated ports (cost ${stp.rootCost ?? 0})`);
-    const srcMac = device.config?.macAddress || deriveMac(device.id);
-    const out = [];
-    ports.forEach((pt, idx) => {
-      if (!pt?.peer || !isStpParticipant(pt.peer)) return;
-      const name = `Ethernet${idx + 1}`;
-      if (stp.ports?.[name]?.role !== "designated") return;
-      out.push({ frame: createBpduFrame(srcMac, stp.rootId || "", stp.bridgeId || "", stp.rootCost ?? 0, name), toDeviceId: pt.peer.id });
-    });
-    return out;
-  }
   function processAtSwitch(device, frame, fromDeviceId) {
     const outgoing = [];
     if (device.poweredOff) return outgoing;
@@ -11072,7 +11804,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     if (!config) return outgoing;
     if (device.type === "access-point" && frame.payload.type === "dot11") return handleDot11(device, frame, fromDeviceId);
     if (frame.payload.type === "dot1x") return handleDot1x(device, frame, fromDeviceId);
-    if (frame.payload.type === "bpdu") return handleBpdu(device, frame, fromDeviceId);
+    if (frame.payload.type === "bpdu") return outgoing;
     frame = { ...frame, srcMac: normaliseMacAddress(frame.srcMac), dstMac: normaliseMacAddress(frame.dstMac) };
     const ports = linkedPortsFor(device.id);
     const ingressIdx = fromDeviceId ? ports.findIndex((p) => p?.peer?.id === fromDeviceId) : -1;
@@ -11120,7 +11852,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       }
       if (!fixed) logStep(device, "sim-learn", `MAC learn ${frame.srcMac} \u2192 ${ingressPortName}${managed ? ` (VLAN ${ingressVlan})` : ""}`);
     }
-    const portCarriesVlan = (portName, vlan) => vlanViewCarries(vlanView, portName, vlan);
+    const portCarriesVlan = (portName2, vlan) => vlanViewCarries(vlanView, portName2, vlan);
     const isBroadcast = frame.dstMac === BROADCAST_MAC;
     let forwardPorts = [];
     const floodPorts = () => ports.map((_, idx) => idx).filter((idx) => idx !== ingressIdx).filter((idx) => ingressVlan == null || portCarriesVlan(`Ethernet${idx + 1}`, ingressVlan));
@@ -11328,15 +12060,15 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   var STATE_RANK = { init: 1, "2-way": 2, exstart: 3, exchange: 4, loading: 5, full: 6 };
   var STATE_TEXT = { init: "Init", "2-way": "2-Way", exstart: "ExStart", exchange: "Exchange", loading: "Loading", full: "Full" };
   var synchronising = (n) => STATE_RANK[n.state] >= STATE_RANK.exchange;
-  var plural2 = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
+  var plural3 = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
   var headerOf = (lsa) => ({ kind: lsa.kind, id: lsa.id, advRouter: lsa.advRouter, area: lsa.area, seq: lsa.seq });
   var neighbourKey = (ifaceName2, routerId) => `${ifaceName2}|${routerId}`;
   function speaks(iface) {
     return iface.area !== null && iface.up && !iface.passive && !!iface.iface.peer && !!iface.iface.link;
   }
   function namesOf(lsas) {
-    const shown = lsas.slice(0, 4).map(ospfLsaText).join(", ");
-    return lsas.length > 4 ? `${shown}, \u2026` : shown;
+    const shown2 = lsas.slice(0, 4).map(ospfLsaText).join(", ");
+    return lsas.length > 4 ? `${shown2}, \u2026` : shown2;
   }
   function withSeq(lsas, seq) {
     const lsdb = {};
@@ -11566,7 +12298,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     stillWanted(ctx2.me, n);
     if (n.wanted.length) {
       n.state = "loading";
-      logStep(ctx2.device, "sim-ospf", `Database descriptions exchanged with ${n.name}: it holds ${plural2(n.wanted.length, "LSA")} this router lacks (${namesOf(n.wanted)}) \u2014 requesting ${n.wanted.length === 1 ? "it" : "them"} (Loading)`);
+      logStep(ctx2.device, "sim-ospf", `Database descriptions exchanged with ${n.name}: it holds ${plural3(n.wanted.length, "LSA")} this router lacks (${namesOf(n.wanted)}) \u2014 requesting ${n.wanted.length === 1 ? "it" : "them"} (Loading)`);
       out.push(unicast(ctx2.router, ctx2.iface, n, { packet: "lsr", headers: n.wanted.map(headerOf) }));
     } else {
       n.state = "full";
@@ -11592,7 +12324,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         n.seq = p.seq ?? 0;
         n.state = "exchange";
         const headers = describe(me, iface);
-        logStep(device, "sim-ospf", `${sender.device.name} has the higher router id (${sender.routerIdText} > ${router.routerIdText}), so it is master: adopting its sequence number ${n.seq} and describing this router's database \u2014 ${plural2(headers.length, "LSA header")} (Exchange)`);
+        logStep(device, "sim-ospf", `${sender.device.name} has the higher router id (${sender.routerIdText} > ${router.routerIdText}), so it is master: adopting its sequence number ${n.seq} and describing this router's database \u2014 ${plural3(headers.length, "LSA header")} (Exchange)`);
         out.push(unicast(router, iface, n, { packet: "dbd", init: false, more: false, master: false, seq: n.seq, headers }));
         return out;
       }
@@ -11602,7 +12334,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         const fresh = noteWanted(me, n, p.headers);
         n.seq++;
         const headers = describe(me, iface);
-        logStep(device, "sim-ospf", `${sender.device.name} follows as slave and describes its database: ${plural2(p.headers?.length ?? 0, "LSA header")}, ${fresh} new here. Describing this router's in return \u2014 ${plural2(headers.length, "LSA header")}, sequence ${n.seq} (Exchange)`);
+        logStep(device, "sim-ospf", `${sender.device.name} follows as slave and describes its database: ${plural3(p.headers?.length ?? 0, "LSA header")}, ${fresh} new here. Describing this router's in return \u2014 ${plural3(headers.length, "LSA header")}, sequence ${n.seq} (Exchange)`);
         out.push(unicast(router, iface, n, { packet: "dbd", init: false, more: false, master: true, seq: n.seq, headers }));
         return out;
       }
@@ -11610,7 +12342,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       if (!n.master && p.master && p.seq === n.seq + 1) {
         n.seq = p.seq;
         const fresh = noteWanted(me, n, p.headers);
-        logStep(device, "sim-ospf", `The master ${sender.device.name} describes its database: ${plural2(p.headers?.length ?? 0, "LSA header")}, ${fresh} new here. Echoing sequence ${n.seq} to acknowledge it`);
+        logStep(device, "sim-ospf", `The master ${sender.device.name} describes its database: ${plural3(p.headers?.length ?? 0, "LSA header")}, ${fresh} new here. Echoing sequence ${n.seq} to acknowledge it`);
         out.push(unicast(router, iface, n, { packet: "dbd", init: false, more: false, master: false, seq: n.seq, headers: [] }));
         finishExchange(ctx2, n, out);
         return out;
@@ -11640,7 +12372,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       logStep(device, "sim-drop", `Link State Request from ${sender.device.name} names LSAs this router does not hold \u2014 nothing to send`);
       return [];
     }
-    logStep(device, "sim-ospf", `${sender.device.name} requests ${plural2(lsas.length, "LSA")} (${namesOf(lsas)}) \u2014 sending ${lsas.length === 1 ? "it" : "them"} whole in a Link State Update`);
+    logStep(device, "sim-ospf", `${sender.device.name} requests ${plural3(lsas.length, "LSA")} (${namesOf(lsas)}) \u2014 sending ${lsas.length === 1 ? "it" : "them"} whole in a Link State Update`);
     return [unicast(router, iface, n, { packet: "lsu", lsas })];
   }
   function onLsu(ctx2) {
@@ -11663,8 +12395,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       me.lsdb[key] = lsa;
       fresh.push(lsa);
     }
-    const already = held ? `${fresh.length ? "; " : ""}${plural2(held, "LSA")} already held, so not flooded again` : "";
-    logStep(device, fresh.length ? "sim-ospf" : "sim-learn", `Link State Update from ${sender.device.name}: ${fresh.length ? `installed ${plural2(fresh.length, "new LSA")} (${namesOf(fresh)})` : ""}${already} \u2014 acknowledging`);
+    const already = held ? `${fresh.length ? "; " : ""}${plural3(held, "LSA")} already held, so not flooded again` : "";
+    logStep(device, fresh.length ? "sim-ospf" : "sim-learn", `Link State Update from ${sender.device.name}: ${fresh.length ? `installed ${plural3(fresh.length, "new LSA")} (${namesOf(fresh)})` : ""}${already} \u2014 acknowledging`);
     out.push(unicast(router, iface, n, { packet: "lsack", headers: (p.lsas ?? []).map(headerOf) }));
     if (fresh.length) {
       for (const other of Object.values(me.neighbours)) {
@@ -11692,13 +12424,13 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       if (to.length === 0) continue;
       const designated = !!roles && roles.mine === "DROther";
       const why = arrival ? `back out ${iface.name} as the designated router, so the rest of the segment gets ${scoped.length === 1 ? "it" : "them"}` : `out ${iface.name}`;
-      logStep(device, "sim-forward", `Flooding ${plural2(scoped.length, "new LSA")} ${why} to ${to.map((n) => n.name).join(", ")}${designated ? ` (to the designated routers, ${OSPF_DESIGNATED_IP})` : ""}`);
+      logStep(device, "sim-forward", `Flooding ${plural3(scoped.length, "new LSA")} ${why} to ${to.map((n) => n.name).join(", ")}${designated ? ` (to the designated routers, ${OSPF_DESIGNATED_IP})` : ""}`);
       out.push(send(router, iface, designated ? OSPF_DESIGNATED_MAC : OSPF_ALL_ROUTERS_MAC, designated ? OSPF_DESIGNATED_IP : OSPF_ALL_ROUTERS_IP, { packet: "lsu", lsas: scoped }));
     }
   }
   function onLsAck(ctx2) {
     const count = ctx2.p.headers?.length ?? 0;
-    logStep(ctx2.device, "sim-learn", `${ctx2.sender.device.name} acknowledges ${plural2(count, "LSA")} \u2014 no need to send ${count === 1 ? "it" : "them"} again`);
+    logStep(ctx2.device, "sim-learn", `${ctx2.sender.device.name} acknowledges ${plural3(count, "LSA")} \u2014 no need to send ${count === 1 ? "it" : "them"} again`);
     return [];
   }
   function ospfExchangeOutcome() {
@@ -11730,7 +12462,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       }
       if (missing2.length) {
         const named = model.lsas.filter((lsa) => missing2.includes(ospfLsaKey(lsa)));
-        problems.push(`${router.device.name}: its link-state database lacks ${plural2(missing2.length, "LSA")} it should hold (${namesOf(named)})`);
+        problems.push(`${router.device.name}: its link-state database lacks ${plural3(missing2.length, "LSA")} it should hold (${namesOf(named)})`);
       }
       for (const note of ospfAdjacencyNotes(router.device, model.topology)) {
         if (notes.length < 8 && !notes.includes(`${router.device.name}: ${note}`)) notes.push(`${router.device.name}: ${note}`);
@@ -11742,9 +12474,9 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const adjacencies = `${outcome.full} of ${outcome.expected} ${outcome.expected === 1 ? "adjacency" : "adjacencies"} Full`;
     const lines = [];
     if (outcome.ok) {
-      lines.push(outcome.expected === 0 ? `OSPF: ${plural2(outcome.routers, "router")} sent Hellos, but no two are neighbours \u2014 no adjacency to form.` : `OSPF converged: ${plural2(outcome.routers, "router")}, ${adjacencies}, every link-state database synchronised (${plural2(outcome.lsas, "LSA")}).`);
+      lines.push(outcome.expected === 0 ? `OSPF: ${plural3(outcome.routers, "router")} sent Hellos, but no two are neighbours \u2014 no adjacency to form.` : `OSPF converged: ${plural3(outcome.routers, "router")}, ${adjacencies}, every link-state database synchronised (${plural3(outcome.lsas, "LSA")}).`);
     } else {
-      lines.push(`OSPF exchange incomplete: ${plural2(outcome.routers, "router")}, ${adjacencies}.`);
+      lines.push(`OSPF exchange incomplete: ${plural3(outcome.routers, "router")}, ${adjacencies}.`);
       for (const problem of outcome.problems.slice(0, 8)) lines.push(`  ${problem}`);
       if (outcome.problems.length > 8) lines.push(`  \u2026 and ${outcome.problems.length - 8} more`);
       lines.push("  The routing table is computed from the configuration, not from these packets, so `show ip route` still lists the OSPF routes: find what stopped the packets (the Sim Log names each drop).");
@@ -11775,11 +12507,11 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     if (!model) MODELS2.set(run2, model = buildModel());
     return model;
   }
-  var plural3 = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
+  var plural4 = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
   var networkText = (network) => network === DEFAULT_ROUTE ? "the default route" : network;
   function namesOf2(networks) {
-    const shown = networks.slice(0, 4).map(networkText).join(", ");
-    return networks.length > 4 ? `${shown}, \u2026` : shown;
+    const shown2 = networks.slice(0, 4).map(networkText).join(", ");
+    return networks.length > 4 ? `${shown2}, \u2026` : shown2;
   }
   var addressOf = (iface) => iface.iface.config.ipv4Address || "";
   var macOf2 = (iface) => normaliseMacAddress(iface.iface.config.macAddress || "");
@@ -11908,8 +12640,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       logStep(device, "sim-learn", `Request from ${sender.device.name} on ${facing.iface.name}: this router has no route to offer there \u2014 nothing to answer`);
       return [];
     }
-    const withheld = ad.splitHorizon ? `; ${plural3(ad.splitHorizon, "route")} learned on ${facing.iface.name} itself ${ad.splitHorizon === 1 ? "is" : "are"} left out (split horizon: a route is never advertised back the way it came)` : "";
-    logStep(device, "sim-rip", `Request from ${sender.device.name} (${ipv4.srcIp}) on ${facing.iface.name}: it asks for the whole routing table \u2014 answering it directly with ${plural3(ad.entries.length, "route")} (${namesOf2(ad.entries.map((e) => e.network))})${withheld}`);
+    const withheld = ad.splitHorizon ? `; ${plural4(ad.splitHorizon, "route")} learned on ${facing.iface.name} itself ${ad.splitHorizon === 1 ? "is" : "are"} left out (split horizon: a route is never advertised back the way it came)` : "";
+    logStep(device, "sim-rip", `Request from ${sender.device.name} (${ipv4.srcIp}) on ${facing.iface.name}: it asks for the whole routing table \u2014 answering it directly with ${plural4(ad.entries.length, "route")} (${namesOf2(ad.entries.map((e) => e.network))})${withheld}`);
     return [send2(facing, frame.srcMac, ipv4.srcIp, { command: "response", routes: ad.entries })];
   }
   function onResponse(ctx2) {
@@ -11944,11 +12676,11 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const parts = [];
     if (installed.length) parts.push(`installed ${installed.join(", ")} via ${ipv4.srcIp}`);
     if (improved.length) parts.push(`a shorter path to ${improved.join(", ")} via ${ipv4.srcIp}`);
-    if (known2) parts.push(`${plural3(known2, "route")} already known at an equal or better metric`);
-    if (connected) parts.push(`${plural3(connected, "network")} directly connected here, so not learned`);
+    if (known2) parts.push(`${plural4(known2, "route")} already known at an equal or better metric`);
+    if (connected) parts.push(`${plural4(connected, "network")} directly connected here, so not learned`);
     if (ownDefault) parts.push("the default route ignored \u2014 this router has its own way out to the internet");
     const what = p.triggered ? "Triggered update" : "Response";
-    logStep(device, changed.length ? "sim-rip" : "sim-learn", `${what} from ${sender.device.name} on ${facing.iface.name} (${plural3(p.routes.length, "route")}): ${parts.join("; ") || "nothing in it"}${changed.length ? "" : " \u2014 the table is unchanged, so there is nothing to pass on"}`);
+    logStep(device, changed.length ? "sim-rip" : "sim-learn", `${what} from ${sender.device.name} on ${facing.iface.name} (${plural4(p.routes.length, "route")}): ${parts.join("; ") || "nothing in it"}${changed.length ? "" : " \u2014 the table is unchanged, so there is nothing to pass on"}`);
     if (changed.length === 0) return [];
     const only = new Set(changed.map((route) => route.network));
     const out = [];
@@ -11964,7 +12696,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       out.push(send2(iface, RIP_GROUP_MAC, RIP_GROUP_IP, { command: "response", routes: ad.entries, triggered: true }));
     }
     if (out.length) {
-      logStep(device, "sim-forward", `The table changed, so ${device.name} tells its neighbours at once (a triggered update, to ${RIP_GROUP_IP}): ${plural3(only.size, "changed route")} out ${sentOn.join(", ")}, each one hop further${quiet.map((q) => `; ${q}`).join("")}`);
+      logStep(device, "sim-forward", `The table changed, so ${device.name} tells its neighbours at once (a triggered update, to ${RIP_GROUP_IP}): ${plural4(only.size, "changed route")} out ${sentOn.join(", ")}, each one hop further${quiet.map((q) => `; ${q}`).join("")}`);
     } else {
       logStep(device, "sim-learn", `The table changed, but ${device.name} has nobody to tell: ${quiet.join("; ") || "no interface sends RIP"}`);
     }
@@ -11994,7 +12726,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       const name = view.device.name;
       if (missing2.length) {
         const blocked = view.ripIfaces.map((i) => i.iface.link ? linkDataBlockReason(i.iface.link) : null).find((reason) => !!reason);
-        problems.push(`${name}: never learned ${plural3(missing2.length, "route")} it should (${namesOf2(missing2)})${blocked ? `. ${blocked}` : ""}`);
+        problems.push(`${name}: never learned ${plural4(missing2.length, "route")} it should (${namesOf2(missing2)})${blocked ? `. ${blocked}` : ""}`);
       }
       if (longer.length) problems.push(`${name}: holds ${longer.slice(0, 4).join(", ")}${longer.length > 4 ? ", \u2026" : ""} \u2014 the update carrying the shorter path never arrived`);
       if (odd.length) problems.push(`${name}: learned ${odd.slice(0, 4).join(", ")}${odd.length > 4 ? ", \u2026" : ""}`);
@@ -12004,9 +12736,9 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   function ripOutcomeLines(outcome) {
     const lines = [];
     if (outcome.ok) {
-      lines.push(outcome.expected === 0 ? `RIP: ${plural3(outcome.routers, "router")} asked for routes, and none had anything to learn \u2014 no two RIP routers exchange routes here.` : `RIP converged: ${plural3(outcome.routers, "router")}, ${plural3(outcome.learned, "route")} learned \u2014 every routing table matches the one computed from the configuration.`);
+      lines.push(outcome.expected === 0 ? `RIP: ${plural4(outcome.routers, "router")} asked for routes, and none had anything to learn \u2014 no two RIP routers exchange routes here.` : `RIP converged: ${plural4(outcome.routers, "router")}, ${plural4(outcome.learned, "route")} learned \u2014 every routing table matches the one computed from the configuration.`);
     } else {
-      lines.push(`RIP exchange incomplete: ${plural3(outcome.routers, "router")}, ${outcome.learned} of ${plural3(outcome.expected, "route")} learned.`);
+      lines.push(`RIP exchange incomplete: ${plural4(outcome.routers, "router")}, ${outcome.learned} of ${plural4(outcome.expected, "route")} learned.`);
       for (const problem of outcome.problems.slice(0, 8)) lines.push(`  ${problem}`);
       if (outcome.problems.length > 8) lines.push(`  \u2026 and ${outcome.problems.length - 8} more`);
       lines.push("  The routing table is computed from the configuration, not from these packets, so `show ip route` still lists the RIP routes: find what stopped the packets (the Sim Log names each drop).");
@@ -12473,6 +13205,10 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const self = setup.loopback ? getDevice(originDeviceId) : void 0;
     if (self) openWith(setup, self, answerOwnAddress(self, setup.dns ? "dns" : mode === "tcp" || mode === "http" ? mode : "ping", targetPort));
     holdBackPoweredOffSenders(setup);
+    if (setup.stp) {
+      sim.stpRun = new StpRun(readTopology(), { admit: admitOnLink, record: recordDelivery }, setup.stp.replay ? topologyBefore() : null);
+      if (!headless) publishRun(sim.stpRun);
+    }
     return null;
   }
   function openWith(setup, source, frames) {
@@ -12490,9 +13226,9 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   }
   function openingReasons(setup, source, frame) {
     const held = frame.payload.type === "arp" ? setup.pendingArp[`${source.id}:${frame.payload.targetIp}`]?.[0] : null;
-    const settled = setup.loopback ? state.simulation.log.filter((entry) => entry.deviceId === source.id && entry.step === 0) : [];
+    const settled2 = setup.loopback ? state.simulation.log.filter((entry) => entry.deviceId === source.id && entry.step === 0) : [];
     return [
-      ...settled.map((entry) => ({ device: entry.deviceName, kind: entry.kind, text: entry.action })),
+      ...settled2.map((entry) => ({ device: entry.deviceName, kind: entry.kind, text: entry.action })),
       { device: source.name, kind: "sim-forward", text: originReason(frame, held) }
     ];
   }
@@ -12556,6 +13292,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     sim.originBlocked = null;
     sim.ospfRun = setup.ospfRun ?? null;
     sim.ripRun = setup.ripRun ?? null;
+    sim.stpRun = null;
+    sim.stpOutcome = null;
     sim.stormDetected = false;
     sim.diagnosis = [];
     sim.arpDrops = {};
@@ -12592,7 +13330,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       case "dot1x":
         return `802.1X authenticating ${target || "supplicant"}...`;
       case "stp":
-        return "Spanning tree: advertising BPDUs from the root bridge...";
+        return "Spanning tree: the switches exchange BPDUs to agree on a root...";
       case "ospf":
         return sim.ospfRun?.restart ? `OSPF: ${getDevice(sim.ospfRun.restart)?.name ?? "the router"} restarts and multicasts a Hello on each OSPF interface...` : "OSPF: every router multicasts a Hello on each OSPF interface to find its neighbours...";
       case "rip":
@@ -12619,7 +13357,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       case "dot1x":
         return sim.dot1xAuthorized;
       case "stp":
-        return !sim.stormDetected;
+        return sim.stpOutcome?.ok ?? false;
       case "ospf":
         return !sim.stormDetected && (ospfExchangeOutcome()?.ok ?? false);
       case "rip":
@@ -12658,12 +13396,12 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     sync().syncTerminal();
     sync().syncSimLog();
     updateSimControls();
-    if (sim.transits.length === 0 && sim.events.length === 0) {
+    if (sim.transits.length === 0 && sim.events.length === 0 && !sim.stpRun) {
       processNextStep();
       return null;
     }
     startAnimationLoop();
-    if (sim.autoPlay && sim.transits.length === 0) processNextStep();
+    if (sim.autoPlay && sim.transits.length === 0 && !sim.stpRun) processNextStep();
     return null;
   }
   function stopSimulation() {
@@ -12675,6 +13413,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     sim.capture = [];
     sim.transits = [];
     sim.pendingArp = {};
+    endStpRun();
     bootQueue = [];
     pendingBootRun = false;
     bootRunActive = false;
@@ -12705,7 +13444,8 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       }
       updateSimControls();
       sync().syncTerminal();
-      if (state.simulation.transits.length === 0) processNextStep();
+      if (state.simulation.stpRun) state.simulation.stpRun.wall = null;
+      else if (state.simulation.transits.length === 0) processNextStep();
       if (state.simulation.status === "running") startAnimationLoop();
     }
   }
@@ -12715,7 +13455,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const wasRunning = sim.status === "running";
     sim.status = "paused";
     if (wasRunning) sync().syncTerminal();
-    if (sim.transits.length > 0) {
+    if (sim.transits.length > 0 && !sim.stpRun) {
       for (const t of sim.transits) t.progress = 1;
       deliverCompletedTransits();
     }
@@ -12753,6 +13493,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         sim.events = [];
         sim.transits = [];
         sim.pendingArp = {};
+        endStpRun();
       }
       sim.headless = false;
     }
@@ -12782,6 +13523,7 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       assignedGateway: sim.dhcpAssignedGateway,
       storm: sim.stormDetected,
       diagnosis: sim.diagnosis,
+      ...sim.stpOutcome ? { stp: sim.stpOutcome } : {},
       log: sim.log,
       steps: sim.stepIndex,
       ...sim.trace ? { trace: sim.trace } : {}
@@ -12926,6 +13668,12 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       animFrameId = null;
       return;
     }
+    if (sim.stpRun) {
+      tickStp(sim.stpRun, now);
+      sync().render();
+      animFrameId = runActive() && sim.status === "running" ? requestAnimationFrame(animationTick) : null;
+      return;
+    }
     for (const t of sim.transits) {
       t.progress = t.silent ? 1 : Math.min(1, (now - t.startTime) / (sim.speed * (t.latencyFactor ?? 1)));
     }
@@ -12944,42 +13692,97 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
       animFrameId = null;
     }
   }
+  function stepStp(run2) {
+    const sim = state.simulation;
+    do {
+      while (!run2.outcome && !run2.advance()) {
+      }
+    } while (sim.headless && !run2.outcome);
+    if (run2.outcome) {
+      finishSimulation();
+      return;
+    }
+    run2.clock = run2.net.now;
+    run2.moveTransits();
+    publishRun(run2);
+    stepViewsDirty = true;
+  }
+  function tickStp(run2, now) {
+    const sim = state.simulation;
+    const elapsed = run2.wall == null ? 0 : Math.min(now - run2.wall, sim.speed);
+    run2.wall = now;
+    if (run2.hold > 0) {
+      run2.hold -= elapsed;
+      return;
+    }
+    if (!sim.transits.length) {
+      if (!sim.autoPlay) return;
+      processNextStep();
+      if (sim.stpRun === run2 && !sim.transits.length && !state.options.silentStp) run2.hold = sim.speed / 2;
+      return;
+    }
+    const next = () => run2.net.nextTime() ?? run2.clock;
+    if (run2.segment.to !== next()) run2.segment = { from: run2.clock, to: next() };
+    run2.clock += elapsed * Math.max(10, run2.segment.to - run2.segment.from) / sim.speed;
+    let news = false;
+    while (!run2.outcome && sim.transits.length && next() <= run2.clock) news = run2.advance() || news;
+    if (run2.outcome) {
+      finishSimulation();
+      return;
+    }
+    run2.moveTransits();
+    if (news) {
+      publishRun(run2);
+      sync().syncSimLog();
+    }
+  }
+  function endStpRun() {
+    if (!state.simulation.stpRun) return;
+    state.simulation.stpRun = null;
+    networkEdited();
+  }
+  function recordDelivery(t) {
+    const sim = state.simulation;
+    let row = null;
+    const rows = sim.headless ? sim.trace : t.silent ? null : sim.capture;
+    if (rows) {
+      const wireLink = linkById(t.linkId);
+      const macsec = !!wireLink && !isControlFrame(t.frame) && macsecState(wireLink) === "secured";
+      const lastNo = rows.length ? rows[rows.length - 1].no : 0;
+      rows.push(row = {
+        no: lastNo + 1,
+        step: sim.stepIndex,
+        frame: t.frame,
+        fromDeviceId: t.fromDeviceId,
+        toDeviceId: t.toDeviceId,
+        linkId: t.linkId,
+        ...sim.run ? { run: sim.run } : {},
+        ...macsec ? { macsec: true } : {},
+        ...t.why?.length ? { why: t.why } : {},
+        ...t.cause != null ? { cause: t.cause } : {}
+      });
+      if (rows.length > 1e3) rows.shift();
+    }
+    const link = linkById(t.linkId);
+    if (link) {
+      if (!link.frameHistory) link.frameHistory = [];
+      link.frameHistory.push({
+        step: sim.stepIndex,
+        frame: t.frame,
+        fromDeviceId: t.fromDeviceId,
+        toDeviceId: t.toDeviceId,
+        timestamp: Date.now()
+      });
+      if (link.frameHistory.length > 200) link.frameHistory.splice(0, link.frameHistory.length - 200);
+    }
+    return row;
+  }
   function deliverCompletedTransits() {
     const sim = state.simulation;
     const completed = sim.transits.filter((t) => t.progress >= 1);
     sim.transits = sim.transits.filter((t) => t.progress < 1);
     for (const t of completed) {
-      const rows = sim.headless ? sim.trace : t.silent ? null : sim.capture;
-      if (rows) {
-        const wireLink = linkById(t.linkId);
-        const macsec = !!wireLink && !isControlFrame(t.frame) && macsecState(wireLink) === "secured";
-        const lastNo = rows.length ? rows[rows.length - 1].no : 0;
-        rows.push({
-          no: lastNo + 1,
-          step: sim.stepIndex,
-          frame: t.frame,
-          fromDeviceId: t.fromDeviceId,
-          toDeviceId: t.toDeviceId,
-          linkId: t.linkId,
-          ...sim.run ? { run: sim.run } : {},
-          ...macsec ? { macsec: true } : {},
-          ...t.why?.length ? { why: t.why } : {},
-          ...t.cause != null ? { cause: t.cause } : {}
-        });
-        if (rows.length > 1e3) rows.shift();
-      }
-      const link = linkById(t.linkId);
-      if (link) {
-        if (!link.frameHistory) link.frameHistory = [];
-        link.frameHistory.push({
-          step: sim.stepIndex,
-          frame: t.frame,
-          fromDeviceId: t.fromDeviceId,
-          toDeviceId: t.toDeviceId,
-          timestamp: Date.now()
-        });
-        if (link.frameHistory.length > 200) link.frameHistory.splice(0, link.frameHistory.length - 200);
-      }
+      recordDelivery(t);
       sim.events.push({
         type: "frame_arrive",
         frame: t.frame,
@@ -13024,6 +13827,10 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
   function runNextStep() {
     const sim = state.simulation;
     if (!sim.headless) splitRunUndo();
+    if (sim.stpRun) {
+      stepStp(sim.stpRun);
+      return;
+    }
     if (sim.events.length === 0) {
       finishSimulation();
       return;
@@ -13347,9 +14154,9 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         const gw = device.config?.gatewayIpv4Address;
         for (const e of entries) if (e.ip === gw) reasons2.push(explainUnansweredArp(device, e.ip, e.frames));
         const rest = entries.filter((e) => e.ip !== gw);
-        const shown = rest.slice(0, 4).map((e) => e.ip).join(", ") + (rest.length > 4 ? ", \u2026" : "");
+        const shown2 = rest.slice(0, 4).map((e) => e.ip).join(", ") + (rest.length > 4 ? ", \u2026" : "");
         const queued = rest.reduce((n, e) => n + e.frames.length, 0);
-        reasons2.push(`ARP got no reply from ${rest.length} addresses (${shown}) \u2014 ${queued} queued frames never sent: no device on this subnet answered for them`);
+        reasons2.push(`ARP got no reply from ${rest.length} addresses (${shown2}) \u2014 ${queued} queued frames never sent: no device on this subnet answered for them`);
       } else {
         for (const e of entries) reasons2.push(explainUnansweredArp(device, e.ip, e.frames));
       }
@@ -13365,6 +14172,10 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
     const sim = state.simulation;
     const originSession = sessionFor(sim.originDeviceId);
     const out = (kind, text2) => appendSessionLine(originSession ?? state.terminal, { kind, text: text2 });
+    if (sim.stpRun) {
+      sim.stpOutcome = sim.stpRun.outcome;
+      endStpRun();
+    }
     const originArpUnanswered = Object.keys(sim.pendingArp).some((k) => sim.pendingArp[k].length > 0 && k.startsWith(`${sim.originDeviceId}:`));
     const succeeded = runSucceeded(sim.mode);
     sim.diagnosis = runPostMortem(succeeded);
@@ -13374,13 +14185,14 @@ Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode</pr
         dom.modeLabel.textContent = "Broadcast storm detected \u2014 an L2 loop with no spanning tree.";
       }
     } else if (sim.mode === "stp") {
-      if (!sim.headless) {
-        const blocked = state.links.filter((l) => l.stpBlocked).length;
-        const roots = state.devices.filter((d) => d.type === "switch" && d.config?.stp?.bridgeId && d.config.stp.bridgeId === d.config.stp.rootId);
-        const rootNames = roots.map((r) => r.name).join(", ") || "(none)";
-        out("", `Spanning tree converged.
-  Root bridge: ${rootNames}
-  Blocking ports: ${blocked} (${blocked === 1 ? "1 redundant link cut" : blocked === 0 ? "no loop to break" : blocked + " redundant links cut"})`);
+      const outcome = sim.stpOutcome;
+      if (outcome) {
+        sim.diagnosis.push(...outcome.problems);
+        if (!sim.headless) {
+          const lines = stpOutcomeLines(outcome);
+          out(outcome.ok ? "" : "error", lines.join("\n"));
+          dom.modeLabel.textContent = lines[0];
+        }
       }
     } else if (sim.mode === "ospf") {
       const outcome = ospfExchangeOutcome();
@@ -15896,15 +16708,14 @@ No RIP routes.`;
   function showSwitchSpanningTree(device) {
     if (!device.config?.managed) return "Spanning tree runs only on a managed switch.";
     if (device.config.stp && device.config.stp.enabled === false) return "Spanning tree is administratively disabled on this bridge.";
-    runStpConvergence();
     const s = device.config?.stp;
-    const isRoot = !!s?.bridgeId && s.bridgeId === s.rootId;
+    const isRoot2 = !!s?.bridgeId && s.bridgeId === s.rootId;
     const ports = s?.ports || {};
     const cap = (w) => w.charAt(0).toUpperCase() + w.slice(1);
     return [
       "Spanning tree (IEEE 802.1D)",
       `  Bridge ID  ${s?.bridgeId || "-"}`,
-      `  Root ID    ${s?.rootId || "-"}${isRoot ? "  (this bridge is the root)" : `  root path cost ${s?.rootCost ?? "-"}`}`,
+      `  Root ID    ${s?.rootId || "-"}${isRoot2 ? "  (this bridge is the root)" : `  root path cost ${s?.rootCost ?? "-"}`}`,
       "",
       "Interface   Role        State        Cost  Connected to",
       ...switchInterfacesWithNames(device).filter((i) => i.peer).map((i) => {
@@ -15916,6 +16727,10 @@ No RIP routes.`;
           "1".padEnd(6),
           i.peer?.name || "-"
         ].join("");
+      }),
+      ...switchInterfacesWithNames(device).flatMap((i) => {
+        const lines = i.peer && ports[i.name] ? stpPortNotes(ports[i.name]) : [];
+        return lines.length ? ["", `${i.name}`, ...lines.map((line) => `  ${line}`)] : [];
       })
     ].join("\n");
   }
@@ -16055,33 +16870,33 @@ No RIP routes.`;
     sync().render();
     return true;
   }
-  var switchPort = (device, portName) => switchInterfacesWithNames(device).find((port) => port.name.toLowerCase() === String(portName || "").toLowerCase());
-  function setSwitchPortVlan(device, portName, vlanId) {
+  var switchPort = (device, portName2) => switchInterfacesWithNames(device).find((port) => port.name.toLowerCase() === String(portName2 || "").toLowerCase());
+  function setSwitchPortVlan(device, portName2, vlanId) {
     const id = normaliseVlanId(vlanId);
-    const iface = switchPort(device, portName);
-    if (!iface) return `Unknown interface ${portName}.`;
+    const iface = switchPort(device, portName2);
+    if (!iface) return `Unknown interface ${portName2}.`;
     if (!id) return `Invalid VLAN ID: ${vlanId}`;
     if (!applyPortSettings(device, iface.name, { access: id }, id)) return `${iface.name} is already in VLAN ${id}.`;
     return `Assigned ${iface.name} to VLAN ${id}.`;
   }
-  function setSwitchPortMode(device, portName, mode) {
-    const iface = switchPort(device, portName);
-    if (!iface) return `Unknown interface ${portName}.`;
+  function setSwitchPortMode(device, portName2, mode) {
+    const iface = switchPort(device, portName2);
+    if (!iface) return `Unknown interface ${portName2}.`;
     if (!applyPortSettings(device, iface.name, { mode })) return `${iface.name} is already in ${mode} mode.`;
     return `Set ${iface.name} to ${mode} mode.`;
   }
-  function setSwitchTrunkNative(device, portName, vlanId) {
+  function setSwitchTrunkNative(device, portName2, vlanId) {
     const id = normaliseVlanId(vlanId);
-    const iface = switchPort(device, portName);
-    if (!iface) return `Unknown interface ${portName}.`;
+    const iface = switchPort(device, portName2);
+    if (!iface) return `Unknown interface ${portName2}.`;
     if (!id) return `Invalid VLAN ID: ${vlanId}`;
     if (!applyPortSettings(device, iface.name, { native: id })) return `${iface.name} trunk native VLAN is already ${id}.`;
     return `Set ${iface.name} trunk native VLAN to ${id}.`;
   }
-  function modifySwitchTrunkAllowed(device, portName, vlanId, action) {
+  function modifySwitchTrunkAllowed(device, portName2, vlanId, action) {
     const id = normaliseVlanId(vlanId);
-    const iface = switchPort(device, portName);
-    if (!iface) return `Unknown interface ${portName}.`;
+    const iface = switchPort(device, portName2);
+    if (!iface) return `Unknown interface ${portName2}.`;
     if (!id) return `Invalid VLAN ID: ${vlanId}`;
     const { allowed } = portSettings(device, iface.name);
     const next = action === "add" ? [...allowed, id] : allowed.filter((v) => v !== id);
@@ -16093,9 +16908,9 @@ No RIP routes.`;
   function switchVlanExists(device, id) {
     return id === 1 || normaliseVlans(device.config?.vlans || []).some((v) => v.id === id);
   }
-  function sonicVlanMemberAdd(device, vlanId, portName, tagged) {
-    const iface = switchIfaceByName(device, portName);
-    if (!iface) return `Unknown interface ${portName}.`;
+  function sonicVlanMemberAdd(device, vlanId, portName2, tagged) {
+    const iface = switchIfaceByName(device, portName2);
+    if (!iface) return `Unknown interface ${portName2}.`;
     const id = normaliseVlanId(vlanId);
     if (!id) return `Invalid VLAN ID: ${vlanId}`;
     if (!switchVlanExists(device, id)) return `Error: Vlan${id} doesn't exist`;
@@ -16111,9 +16926,9 @@ No RIP routes.`;
     const how = tagged ? "a tagged" : "an untagged";
     return applyPortSettings(device, name, next) ? `Added ${name} as ${how} member of VLAN ${id}.` : `${name} is already ${how} member of VLAN ${id}.`;
   }
-  function sonicVlanMemberDel(device, vlanId, portName) {
-    const iface = switchIfaceByName(device, portName);
-    if (!iface) return `Unknown interface ${portName}.`;
+  function sonicVlanMemberDel(device, vlanId, portName2) {
+    const iface = switchIfaceByName(device, portName2);
+    if (!iface) return `Unknown interface ${portName2}.`;
     const id = normaliseVlanId(vlanId);
     if (!id) return `Invalid VLAN ID: ${vlanId}`;
     const name = iface.name;
@@ -16684,9 +17499,9 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     if (!help) return { line, candidates: [] };
     const grammar = shellGrammar(help);
     const start = line.search(/\S*$/);
-    const before = line.slice(0, start);
+    const before3 = line.slice(0, start);
     let current = line.slice(start);
-    const previous = before.trim() ? before.trim().split(/\s+/) : [];
+    const previous = before3.trim() ? before3.trim().split(/\s+/) : [];
     let prefix = "";
     const options = [];
     const stems = /* @__PURE__ */ new Set();
@@ -16715,7 +17530,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     const candidates = [...new Set(options.filter((o) => o.toLowerCase().startsWith(typed)))].sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
     if (!candidates.length) return { line, candidates };
     const word = candidates.length === 1 ? candidates[0] + (stems.has(candidates[0]) ? "" : " ") : commonPrefix(candidates);
-    return { line: before + prefix + word, candidates: candidates.map((c) => prefix + c) };
+    return { line: before3 + prefix + word, candidates: candidates.map((c) => prefix + c) };
   }
 
   // src/terminal/core.ts
@@ -17565,6 +18380,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       macsec: !!entry.macsec,
       no: entry.no,
       step: entry.step,
+      at: entry.at,
       fromId: entry.fromDeviceId,
       toId: entry.toDeviceId,
       fromName: getDevice(entry.fromDeviceId)?.name ?? entry.run?.names.get(entry.fromDeviceId) ?? "?",
@@ -17584,7 +18400,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       const selected = (selectedEntry ? selectInPane && selectedEntry.no === row.no : state.inspectedFrame === row.frame) ? " selected" : "";
       return `<tr class="pkt-row pkt-${escapeHtml(cols.tone)}${selected}" data-no="${row.no}" data-cap="${escapeHtml(capId)}" tabindex="0" aria-selected="${selected ? "true" : "false"}">
       <td class="pkt-num">${row.no}</td>
-      <td class="pkt-num">${row.step}</td>
+      <td class="pkt-num">${row.step}${row.at != null ? ` \xB7 ${escapeHtml(seconds(row.at))}` : ""}</td>
       <td>${escapeHtml(cols.src)}</td>
       <td>${escapeHtml(cols.dst)}</td>
       <td><span class="pkt-glyph" aria-hidden="true">${escapeHtml(toneGlyph(cols.tone))}</span>${escapeHtml(cols.protocol)}</td>
@@ -17834,6 +18650,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
         </div>
       </div>`;
   }
+  var STP_BADGE = { blocking: "Block", listening: "Listen", learning: "Learn" };
   function renderSwitchPorts(device) {
     const interfaces = switchInterfacesWithNames(device);
     const isManaged = Boolean(device.config?.managed);
@@ -17844,7 +18661,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       const port = ports[index];
       const peer = port?.peer;
       const si = peer ? stpPorts[iface.name] : null;
-      const stpBadge = si ? `<span class="port-stp port-stp-${si.state === "blocking" ? "block" : si.role}" title="Spanning tree: ${si.role} port, ${si.state}">${si.state === "blocking" ? "Block" : si.role === "root" ? "Root" : "Desig"}</span>` : "";
+      const stpBadge = si ? `<span class="port-stp port-stp-${si.state === "forwarding" ? si.role : "block"}" title="${escapeHtml([`Spanning tree: ${si.role} port, ${si.state}`, ...stpPortNotes(si)].join("\n"))}">${STP_BADGE[si.state] ?? (si.role === "root" ? "Root" : "Desig")}</span>` : "";
       const removeButton = port ? `
       <button class="port-remove" data-link-id="${escapeHtml(port.link.id)}" title="Remove link to ${escapeHtml(port.peer.name)}" aria-label="Remove link to ${escapeHtml(port.peer.name)}">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
@@ -17872,8 +18689,8 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     const stp = device.config?.stp;
     const enabled = stp ? stp.enabled !== false : true;
     const priority = stp?.priority ?? 32768;
-    const isRoot = enabled && !!stp?.bridgeId && stp.bridgeId === stp.rootId;
-    const status = !enabled ? "disabled" : isRoot ? "this switch is the root bridge" : stp?.rootId ? `root ${escapeHtml(stp.rootId)} \xB7 path cost ${stp?.rootCost ?? "?"}` : "no loop to resolve";
+    const isRoot2 = enabled && !!stp?.bridgeId && stp.bridgeId === stp.rootId;
+    const status = !enabled ? "disabled" : isRoot2 ? "this switch is the root bridge" : stp?.rootId ? `root ${escapeHtml(stp.rootId)} \xB7 path cost ${stp?.rootCost ?? "?"}` : "no loop to resolve";
     return `
     <div class="field">
       <label>Spanning tree</label>
@@ -18697,13 +19514,23 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       rows.push(["802.1X subtype", p.subtype]);
       if (p.identity) rows.push(["Identity", p.identity]);
     } else if (p.type === "bpdu") {
-      rows.push(
-        ["BPDU", p.flavour === "tcn" ? "Topology Change Notification" : "Configuration"],
-        ["Root bridge id", p.rootId],
-        ["Sending bridge id", p.bridgeId],
-        ["Root path cost", String(p.rootCost)],
-        ["Sending port", p.portId]
-      );
+      if (p.flavour === "tcn") rows.push(["BPDU", "Topology Change Notification"]);
+      else {
+        rows.push(
+          ["BPDU", "Configuration"],
+          ["Root bridge id", p.rootId],
+          ["Sending bridge id", p.bridgeId],
+          ["Root path cost", String(p.rootCost)],
+          ["Sending port", p.portId]
+        );
+        const s = (ms) => `${(ms ?? 0) / 1e3} s`;
+        if (p.messageAge != null) rows.push(
+          ["Message age", `${s(p.messageAge)} of at most ${s(p.maxAge)}`],
+          ["Hello time", s(p.helloTime)],
+          ["Forward delay", s(p.forwardDelay)],
+          ["Flags", [p.topologyChange && "Topology change", p.topologyChangeAck && "Topology change acknowledged"].filter(Boolean).join(", ") || "none"]
+        );
+      }
     } else if (p.type === "ipv4") {
       rows.push(
         ["Src IP", p.srcIp],
@@ -22985,7 +23812,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     setTool("select");
     fitNetwork();
     flushLearnedMacs();
-    runStpConvergence();
+    networkReplaced();
     syncPanel();
     syncTerminal();
     sync().syncScenarioPanel();
@@ -23148,7 +23975,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
   }
   function nextCommand(app, step, random) {
     const devices = app.devices.filter((device) => device.type !== "lan" && device.type !== "group");
-    const shown = app.devices.filter((device) => !device.hidden);
+    const shown2 = app.devices.filter((device) => !device.hidden);
     const hosts = devices.filter((device) => isHost(device.type));
     const switches = devices.filter((device) => device.type === "switch");
     const groups = app.devices.filter((device) => device.type === "group");
@@ -23165,11 +23992,11 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       const type = pick(["computer", "server", "switch", "router", "firewall", "hub"], random);
       return `add ${type} Stress-${step} at ${integer(random, 20, 900)} ${integer(random, 20, 650)}`;
     }
-    if (roll === 1 && shown.length) {
-      return `move ${ref(pick(shown, random))} ${integer(random, -200, 1200)} ${integer(random, -200, 900)}`;
+    if (roll === 1 && shown2.length) {
+      return `move ${ref(pick(shown2, random))} ${integer(random, -200, 1200)} ${integer(random, -200, 900)}`;
     }
     if (roll === 2) {
-      const pair = differentPair(random() < 0.8 ? shown : devices, random);
+      const pair = differentPair(random() < 0.8 ? shown2 : devices, random);
       if (pair) return `link ${ref(pair[0])} ${ref(pair[1])}`;
     }
     if (roll === 3 && visibleLinks.length) {
@@ -23556,10 +24383,10 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       state.terminal = ensureSession(device);
     }
     const session = state.terminal;
-    const before = session.lines.length;
+    const before3 = session.lines.length;
     const result = runTerminalCommand(line);
     sync().syncTerminal();
-    return { ok: result.ok, output: session.lines.slice(before).map((l) => l.text) };
+    return { ok: result.ok, output: session.lines.slice(before3).map((l) => l.text) };
   }
   function cmdPing(args) {
     const src = resolveDevice(args[0]);
@@ -23857,13 +24684,14 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     return err("Usage: redteam <node> target <ip> | attacks <scan,sweep,arp-spoof> | spoof <ip>");
   }
   function cmdStp(args) {
-    if (args.length === 0) {
+    const replay2 = args.length === 1 && args[0].toLowerCase() === "replay";
+    if (args.length === 0 || replay2) {
       const busy = animatedRunBlockReason();
       if (busy) return err(busy);
-      const setup = buildStpEvents();
+      const setup = buildStpEvents(replay2);
       if (typeof setup === "string") return err(setup);
-      startSimulation(setup, setup.events[0]?.fromDeviceId || "", "", "stp");
-      return ok("Spanning-tree BPDU exchange started.");
+      startSimulation(setup, "", "", "stp");
+      return ok(replay2 ? "Replaying the last change to the network, from the tree as it was before it." : "Spanning-tree BPDU exchange started: every switch begins by claiming to be the root.");
     }
     const sw = resolveDevice(args[0]);
     if (typeof sw === "string") return err(sw);
@@ -23930,15 +24758,13 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     const mode = (args[0] || "").toLowerCase();
     const purpose = `the console's \`run ${mode}\``;
     if (mode === "stp") {
-      const setup = buildStpEvents();
+      if (args[1] && args[1].toLowerCase() !== "replay") return err("Usage: run stp [replay]");
+      const setup = buildStpEvents(!!args[1]);
       if (typeof setup === "string") return err(setup);
-      const r = runSimulationHeadless(setup, setup.events[0]?.fromDeviceId || "", "", "stp", null, purpose, RUN_TRACE);
-      const blocked = state.links.filter((l) => l.stpBlocked).length;
-      return {
-        ok: r.success,
-        data: r,
-        output: [r.success ? `stp: spanning tree converged \u2014 ${blocked} port(s) blocking (${r.steps} BPDUs)` : "stp: broadcast storm \u2014 no spanning tree to break the loop"]
-      };
+      const r = runSimulationHeadless(setup, "", "", "stp", null, purpose, RUN_TRACE);
+      const lines = r.stp ? stpOutcomeLines(r.stp) : ["no result"];
+      lines[0] = `stp: ${lines[0]}`;
+      return { ok: r.success, data: r, output: lines };
     }
     if (mode === "ospf") {
       let restart;
@@ -24024,9 +24850,9 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
       if (typeof host === "string") return err(host);
       const setup = buildDhcpEvents(host);
       if (typeof setup === "string") return refused(host, setup, "", "dhcp");
-      const before = networkSnapshot();
+      const before3 = networkSnapshot();
       const r = runSimulationHeadless(setup, host.id, "", "dhcp", null, purpose, RUN_TRACE);
-      if (!state.isApplyingCompositeChange && networkSnapshot() !== before) pushUndoSnapshot(before);
+      if (!state.isApplyingCompositeChange && networkSnapshot() !== before3) pushUndoSnapshot(before3);
       return runOutput(r, r.success ? `dhcp: assigned ${r.assignedIp} (gw ${r.assignedGateway})` : "dhcp: no response", { from: host, target: "", kind: "dhcp" });
     }
     if (mode === "resolve" || mode === "dns") {
@@ -24485,7 +25311,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     rulelang: "rulelang <firewall|router> iptables|nftables (which language its view / add-rule form / export speak; both shells always parse either)",
     ospf: "ospf (animate the OSPF packets: every router starts cold \u2014 Hellos, database exchange, link-state updates) | ospf <router> (that router restarts; the rest stay converged). Configure OSPF in the router's shell: cli <router> router ospf",
     rip: "rip (animate the RIP packets: every router starts with an empty table \u2014 Requests, Responses, triggered updates) | rip <router> (that router restarts; the rest stay converged). Configure RIP in the router's shell: cli <router> router rip",
-    stp: "stp (animate the BPDU exchange) | stp <switch> on|off | stp <switch> priority <n> (default on for managed switches)",
+    stp: "stp (animate the BPDU exchange, from every switch claiming to be the root) | stp replay (the last change to the network again, from the tree as it was) | stp <switch> on|off | stp <switch> priority <n> (default on for managed switches)",
     mirror: "mirror <switch> <dst-port> [src-port\u2026] | mirror <switch> off (SPAN: copy traffic to a monitor port for an IDS)",
     web: "web <server> on|off [title] (enable/disable the server's HTTP service)",
     idsrule: "idsrule <ids> <snort rule> | idsrule <ids> clear (manage a Snort IDS sensor's rules)",
@@ -24497,7 +25323,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     connect: "connect <src> <dst> <port> (animated TCP handshake)",
     http: "http <src> <host>[:port][/path] [path] (animated HTTP GET over the TCP handshake)",
     associate: "associate <laptop> (animate the 802.11 join: probe/auth/assoc + WPA2 if secured)",
-    run: "run ping <src> <dst> | run connect <src> <dst> <port> | run http <src> <host> | run resolve <src> <name> | run dhcp <host> | run associate <laptop> | run dot1x <host> | run stp | run ospf [router] | run rip [router] (headless, returns result)",
+    run: "run ping <src> <dst> | run connect <src> <dst> <port> | run http <src> <host> | run resolve <src> <name> | run dhcp <host> | run associate <laptop> | run dot1x <host> | run stp [replay] | run ospf [router] | run rip [router] (headless, returns result)",
     traceroute: "traceroute <src> <dst> (hop-by-hop via TTL)",
     play: "resume",
     pause: "pause",
@@ -25312,7 +26138,7 @@ Snort successfully validated the configuration${bad ? " (with errors)" : "."}`);
     // Recompute the spanning tree, then redraw so blocked links/roles show live
     // (the sim path recomputes too — see startSimulation/runSimulationHeadless).
     recomputeStp: () => {
-      runStpConvergence();
+      networkEdited();
       render();
     },
     syncSimLog,

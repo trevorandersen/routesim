@@ -11,7 +11,9 @@ import { processAttacker, buildAttackReport } from "./security/offensive/engine-
 import type { PingSetup } from "./simulation";
 import { routingLookup, runRipConvergence, buildRoutingTable } from "./routing";
 import { runOspfConvergence } from "./ospf";
-import { runStpConvergence } from "./stp";
+import { runStpConvergence, networkEdited, publishRun, readTopology, topologyBefore } from "./stp";
+import { StpRun, stpOutcomeLines } from "./stp-run";
+import type { StpOutcome } from "./stp-run";
 import { isBootable, isHost } from "./device-registry";
 import type { CaptureEntry, ExplainLine, RunRecord, NatEvent } from "./types";
 import { originReason } from "./explain";
@@ -183,6 +185,10 @@ function beginRun(setup: PingSetup, originDeviceId: string, targetIp: string, mo
   const self = setup.loopback ? getDevice(originDeviceId) : undefined;
   if (self) openWith(setup, self, answerOwnAddress(self, setup.dns ? "dns" : mode === "tcp" || mode === "http" ? mode : "ping", targetPort));
   holdBackPoweredOffSenders(setup);
+  if (setup.stp) {
+    sim.stpRun = new StpRun(readTopology(), { admit: admitOnLink, record: recordDelivery }, setup.stp.replay ? topologyBefore() : null);
+    if (!headless) publishRun(sim.stpRun);
+  }
   return null;
 }
 
@@ -289,6 +295,8 @@ function resetRunState(setup: PingSetup, originDeviceId: string, targetIp: strin
   sim.originBlocked = null;
   sim.ospfRun = setup.ospfRun ?? null;
   sim.ripRun = setup.ripRun ?? null;
+  sim.stpRun = null;   // beginRun starts it once the rest is reset
+  sim.stpOutcome = null;
   sim.stormDetected = false;
   sim.diagnosis = [];
   sim.arpDrops = {};
@@ -325,7 +333,7 @@ function runLabel(mode: SimMode, target: string): string {
     case "dns": return `Resolving ${target}...`;
     case "associate": return `Associating to ${target || "WiFi"}...`;
     case "dot1x": return `802.1X authenticating ${target || "supplicant"}...`;
-    case "stp": return "Spanning tree: advertising BPDUs from the root bridge...";
+    case "stp": return "Spanning tree: the switches exchange BPDUs to agree on a root...";
     case "ospf": return sim.ospfRun?.restart
       ? `OSPF: ${getDevice(sim.ospfRun.restart)?.name ?? "the router"} restarts and multicasts a Hello on each OSPF interface...`
       : "OSPF: every router multicasts a Hello on each OSPF interface to find its neighbours...";
@@ -347,7 +355,7 @@ function runSucceeded(mode: SimMode): boolean {
     case "dns": return sim.dnsResolvedIp != null;
     case "associate": return sim.wifiAssociated;
     case "dot1x": return sim.dot1xAuthorized;
-    case "stp": return !sim.stormDetected;
+    case "stp": return sim.stpOutcome?.ok ?? false;
     case "ospf": return !sim.stormDetected && (ospfExchangeOutcome()?.ok ?? false);
     case "rip": return !sim.stormDetected && (ripExchangeOutcome()?.ok ?? false);
     case "attack": return sim.scanOpen.length > 0 || sim.sweepLive.length > 0 || sim.arpPoisoned.length > 0;
@@ -398,11 +406,11 @@ export function startSimulation(setup: PingSetup, originDeviceId: string, target
   // A run with no frames at all (a host pinging its own address) has nothing
   // to animate: it ends here, through the ordinary finish, rather than starting
   // a frame loop that has nothing to move.
-  if (sim.transits.length === 0 && sim.events.length === 0) { processNextStep(); return null; }
+  if (sim.transits.length === 0 && sim.events.length === 0 && !sim.stpRun) { processNextStep(); return null; }
   startAnimationLoop();
   // With a seeded first-leg transit, the animation loop drives processing once
   // it lands; only kick the queue directly if nothing was seeded.
-  if (sim.autoPlay && sim.transits.length === 0) processNextStep();
+  if (sim.autoPlay && sim.transits.length === 0 && !sim.stpRun) processNextStep();
   return null;
 }
 
@@ -415,6 +423,7 @@ export function stopSimulation(): void {
   sim.capture = [];
   sim.transits = [];
   sim.pendingArp = {};
+  endStpRun();
   bootQueue = [];          // stop also cancels any in-flight network-boot chain
   pendingBootRun = false;
   bootRunActive = false;
@@ -456,7 +465,8 @@ export function resumeSimulation(): void {
     }
     updateSimControls();
     sync().syncTerminal();
-    if (state.simulation.transits.length === 0) processNextStep();
+    if (state.simulation.stpRun) state.simulation.stpRun.wall = null;   // its clock starts again from where it stopped
+    else if (state.simulation.transits.length === 0) processNextStep();
     // processNextStep may have ended the run (no events left → finishSimulation).
     if (state.simulation.status === "running") startAnimationLoop();
   }
@@ -469,7 +479,8 @@ export function stepOnce(): void {
   sim.status = "paused";
   if (wasRunning) sync().syncTerminal();   // the busy shell's placeholder says "paused"
   // If transits are in progress, complete them instantly
-  if (sim.transits.length > 0) {
+  // (a spanning-tree run lands them itself, each in its own time).
+  if (sim.transits.length > 0 && !sim.stpRun) {
     for (const t of sim.transits) t.progress = 1;
     deliverCompletedTransits();
   }
@@ -497,6 +508,7 @@ export interface SimResult {
   storm: boolean;                // the run hit the broadcast-storm cap (an L2 loop with no spanning tree)
   diagnosis: string[];           // the post-mortem: why the flow failed, when no single step says so (empty on success, bar a storm)
   trace?: CaptureEntry[];        // the run's frames with their "Why?" data — only when the caller asked (options.trace)
+  stp?: StpOutcome;              // what a spanning-tree run came to (mode "stp")
   log: SimLogEntry[];
   steps: number;
 }
@@ -545,6 +557,7 @@ export function runSimulationHeadless(
       sim.events = [];
       sim.transits = [];
       sim.pendingArp = {};
+      endStpRun();
     }
     sim.headless = false;   // the flag belongs to the run, not to whatever comes after it
   }
@@ -583,6 +596,7 @@ function drainHeadless(mode: SimMode): SimResult {
     assignedGateway: sim.dhcpAssignedGateway,
     storm: sim.stormDetected,
     diagnosis: sim.diagnosis,
+    ...(sim.stpOutcome ? { stp: sim.stpOutcome } : {}),
     log: sim.log,
     steps: sim.stepIndex,
     ...(sim.trace ? { trace: sim.trace } : {}),
@@ -828,6 +842,13 @@ export function animationTick(now: number): void {
     return;
   }
 
+  if (sim.stpRun) {
+    tickStp(sim.stpRun, now);
+    sync().render();
+    animFrameId = runActive() && sim.status === "running" ? requestAnimationFrame(animationTick) : null;
+    return;
+  }
+
   // Update transit progress (per-link latency stretches a dot's crossing time).
   // Silent frames jump straight to delivered — no visible crossing.
   for (const t of sim.transits) {
@@ -856,56 +877,119 @@ export function animationTick(now: number): void {
   }
 }
 
+// ─── The spanning-tree run ───────────────────────────────────────────────────
+
+// Unlike every other run, this one has a clock (stp-run.ts): BPDUs cross links
+// in milliseconds, hellos go out every 2 s and a port waits 30 s to open. The
+// run holds its own queue; the engine decides only when to let it move.
+
+// One step: up to the next thing that tells some bridge something. The time in
+// between, and hellos that only repeat what is known, are passed over.
+function stepStp(run: StpRun): void {
+  const sim = state.simulation;
+  do {
+    while (!run.outcome && !run.advance()) { /* nothing new yet */ }
+  } while (sim.headless && !run.outcome);
+  if (run.outcome) { finishSimulation(); return; }
+  run.clock = run.net.now;
+  run.moveTransits();
+  publishRun(run);
+  stepViewsDirty = true;
+}
+
+// One animation frame. While BPDUs are crossing, the shown clock runs, at the
+// speed that takes a 10 ms link one Speed setting to cross, and never longer
+// than that from one event to the next (a 500 ms link would take a minute).
+// With nothing to watch it skips to the next thing that matters, and rests
+// there a moment so that it can be seen.
+function tickStp(run: StpRun, now: number): void {
+  const sim = state.simulation;
+  const elapsed = run.wall == null ? 0 : Math.min(now - run.wall, sim.speed);
+  run.wall = now;
+  if (run.hold > 0) { run.hold -= elapsed; return; }
+  if (!sim.transits.length) {
+    if (!sim.autoPlay) return;
+    processNextStep();
+    if (sim.stpRun === run && !sim.transits.length && !state.options.silentStp) run.hold = sim.speed / 2;
+    return;
+  }
+  const next = () => run.net.nextTime() ?? run.clock;
+  if (run.segment.to !== next()) run.segment = { from: run.clock, to: next() };
+  run.clock += elapsed * Math.max(10, run.segment.to - run.segment.from) / sim.speed;
+  let news = false;
+  while (!run.outcome && sim.transits.length && next() <= run.clock) news = run.advance() || news;
+  if (run.outcome) { finishSimulation(); return; }
+  run.moveTransits();
+  if (news) { publishRun(run); sync().syncSimLog(); }
+}
+
+// The run is over, however it ended: its bridges are no longer the live ones,
+// and the network goes back to the tree it settles on by itself.
+function endStpRun(): void {
+  if (!state.simulation.stpRun) return;
+  state.simulation.stpRun = null;
+  networkEdited();
+}
+
 // ─── Event processing ────────────────────────────────────────────────────────
+
+// File a frame that has crossed its link: a row in the packet list (returned,
+// when one is kept) and the link's own history.
+function recordDelivery(t: ActiveTransit): CaptureEntry | null {
+  const sim = state.simulation;
+  // Packet list: one capture entry per wire traversal (animated runs only —
+  // headless probes like traceroute/scenario checks stay invisible). Silent
+  // frames (ARP/DHCP/DNS, per the settings) are delivered but never listed.
+  // …and a TRACED headless run keeps the same rows in sim.trace, so the
+  // console's `run` can be explained too.
+  let row: CaptureEntry | null = null;
+  const rows = sim.headless ? sim.trace : (t.silent ? null : sim.capture);
+  if (rows) {
+    const wireLink = linkById(t.linkId);
+    // A frame crossing a MACsec-secured link is protected on the wire — shown
+    // encrypted in the packet list (the engine still processes the real inner
+    // frame at the far end, where MACsec would have decrypted it).
+    const macsec = !!wireLink && !isControlFrame(t.frame) && macsecState(wireLink) === "secured";
+    // A strictly increasing capture number — derived from the last entry, not
+    // the array length, so it stays unique after the 1000-entry cap shifts
+    // older rows out (the packet list keys row clicks + selection on it).
+    const lastNo = rows.length ? rows[rows.length - 1].no : 0;
+    rows.push(row = {
+      no: lastNo + 1,
+      step: sim.stepIndex,
+      frame: t.frame,
+      fromDeviceId: t.fromDeviceId,
+      toDeviceId: t.toDeviceId,
+      linkId: t.linkId,
+      ...(sim.run ? { run: sim.run } : {}),
+      ...(macsec ? { macsec: true } : {}),
+      ...(t.why?.length ? { why: t.why } : {}),
+      ...(t.cause != null ? { cause: t.cause } : {}),
+    });
+    if (rows.length > 1000) rows.shift();
+  }
+  // Record frame on link
+  const link = linkById(t.linkId);
+  if (link) {
+    if (!link.frameHistory) link.frameHistory = [];
+    link.frameHistory.push({
+      step: sim.stepIndex,
+      frame: t.frame,
+      fromDeviceId: t.fromDeviceId,
+      toDeviceId: t.toDeviceId,
+      timestamp: Date.now()
+    });
+    if (link.frameHistory.length > 200) link.frameHistory.splice(0, link.frameHistory.length - 200);
+  }
+  return row;
+}
 
 function deliverCompletedTransits(): void {
   const sim = state.simulation;
   const completed = sim.transits.filter(t => t.progress >= 1);
   sim.transits = sim.transits.filter(t => t.progress < 1);
   for (const t of completed) {
-    // Packet list: one capture entry per wire traversal (animated runs only —
-    // headless probes like traceroute/scenario checks stay invisible). Silent
-    // frames (ARP/DHCP/DNS, per the settings) are delivered but never listed.
-    // …and a TRACED headless run keeps the same rows in sim.trace, so the
-    // console's `run` can be explained too.
-    const rows = sim.headless ? sim.trace : (t.silent ? null : sim.capture);
-    if (rows) {
-      const wireLink = linkById(t.linkId);
-      // A frame crossing a MACsec-secured link is protected on the wire — shown
-      // encrypted in the packet list (the engine still processes the real inner
-      // frame at the far end, where MACsec would have decrypted it).
-      const macsec = !!wireLink && !isControlFrame(t.frame) && macsecState(wireLink) === "secured";
-      // A strictly increasing capture number — derived from the last entry, not
-      // the array length, so it stays unique after the 1000-entry cap shifts
-      // older rows out (the packet list keys row clicks + selection on it).
-      const lastNo = rows.length ? rows[rows.length - 1].no : 0;
-      rows.push({
-        no: lastNo + 1,
-        step: sim.stepIndex,
-        frame: t.frame,
-        fromDeviceId: t.fromDeviceId,
-        toDeviceId: t.toDeviceId,
-        linkId: t.linkId,
-        ...(sim.run ? { run: sim.run } : {}),
-        ...(macsec ? { macsec: true } : {}),
-        ...(t.why?.length ? { why: t.why } : {}),
-        ...(t.cause != null ? { cause: t.cause } : {}),
-      });
-      if (rows.length > 1000) rows.shift();
-    }
-    // Record frame on link
-    const link = linkById(t.linkId);
-    if (link) {
-      if (!link.frameHistory) link.frameHistory = [];
-      link.frameHistory.push({
-        step: sim.stepIndex,
-        frame: t.frame,
-        fromDeviceId: t.fromDeviceId,
-        toDeviceId: t.toDeviceId,
-        timestamp: Date.now()
-      });
-      if (link.frameHistory.length > 200) link.frameHistory.splice(0, link.frameHistory.length - 200);
-    }
+    recordDelivery(t);
     sim.events.push({
       type: "frame_arrive",
       frame: t.frame,
@@ -970,6 +1054,7 @@ function runNextStep(): void {
   // An edit made since the last step is a step of history of its own: what the
   // run changes from here is undone separately (splitRunUndo, state.ts).
   if (!sim.headless) splitRunUndo();
+  if (sim.stpRun) { stepStp(sim.stpRun); return; }
   if (sim.events.length === 0) {
     // No more events — simulation complete
     finishSimulation();
@@ -1409,6 +1494,7 @@ function finishSimulation(): void {
   const out = (kind: string, text: string) =>
     appendSessionLine(originSession ?? state.terminal, { kind, text });
 
+  if (sim.stpRun) { sim.stpOutcome = sim.stpRun.outcome; endStpRun(); }
   // Explain the failure before the queues holding the evidence are cleared.
   const originArpUnanswered = Object.keys(sim.pendingArp).some(k => sim.pendingArp[k].length > 0 && k.startsWith(`${sim.originDeviceId}:`));
   const succeeded = runSucceeded(sim.mode);
@@ -1423,11 +1509,14 @@ function finishSimulation(): void {
       dom.modeLabel.textContent = "Broadcast storm detected — an L2 loop with no spanning tree.";
     }
   } else if (sim.mode === "stp") {
-    if (!sim.headless) {
-      const blocked = state.links.filter(l => l.stpBlocked).length;
-      const roots = state.devices.filter(d => d.type === "switch" && d.config?.stp?.bridgeId && d.config.stp.bridgeId === d.config.stp.rootId);
-      const rootNames = roots.map(r => r.name).join(", ") || "(none)";
-      out("", `Spanning tree converged.\n  Root bridge: ${rootNames}\n  Blocking ports: ${blocked} (${blocked === 1 ? "1 redundant link cut" : blocked === 0 ? "no loop to break" : blocked + " redundant links cut"})`);
+    const outcome = sim.stpOutcome;
+    if (outcome) {
+      sim.diagnosis.push(...outcome.problems);
+      if (!sim.headless) {
+        const lines = stpOutcomeLines(outcome);
+        out(outcome.ok ? "" : "error", lines.join("\n"));
+        dom.modeLabel.textContent = lines[0];
+      }
     }
   } else if (sim.mode === "ospf") {
     // Where the exchange got to, against what the configuration converges to.

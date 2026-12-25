@@ -1,3 +1,5 @@
+import type { StpRun, StpOutcome } from "./stp-run";
+
 export type DeviceType = "computer" | "laptop" | "kali" | "server" | "switch" | "router" | "firewall" | "hub" | "access-point" | "internet" | "ids" | "attacker" | "lan" | "group";
 export type PortMode = "access" | "trunk";
 
@@ -316,13 +318,17 @@ export interface ServerConfig extends ComputerConfig {
 
 // Spanning Tree (802.1D) per managed switch. `enabled` and `priority` are
 // configuration (persisted, round-tripped through JSON/script). Everything else
-// is *derived* by runStpConvergence (stp.ts) before each run and is NOT
-// serialised — it recomputes from the live topology, like RIP's learnedRoutes.
+// is *derived*: where the bridges' own exchange of BPDUs has got to (stp.ts),
+// republished before each run and NOT serialised, like RIP's learnedRoutes.
 export type StpRole = "root" | "designated" | "alternate" | "disabled";
-export type StpState = "forwarding" | "blocking";
+export type StpState = "blocking" | "listening" | "learning" | "forwarding";
 export interface StpPortInfo {
   role: StpRole;
-  state: StpState;
+  state: StpState;       // only a forwarding port carries data; listening and learning are seen only during an `stp` run
+  opensAt?: number;      // when it will forward, on the run's clock (virtual ms), while it waits
+  // The last BPDU it holds, and the first field in which that differs from what
+  // this bridge would advertise there: why the port has the role it has.
+  heard?: { root: string; cost: number; bridge: string; port: string; field?: "root" | "cost" | "sender" | "txPort" | "slot" };
 }
 export interface StpConfig {
   enabled: boolean;
@@ -894,18 +900,27 @@ export interface Dot1xPayload {
 }
 
 // A Spanning Tree (802.1D) BPDU exchanged between bridges. A Configuration BPDU
-// carries the sender's view of the tree — the root it knows, its cost to that
-// root, and its own bridge + port id — which is how bridges elect a root and
-// settle port roles. Real BPDUs are LLC-encapsulated to the bridge group
+// carries the sender's view of the tree: the root it knows, its cost to that
+// root, its own bridge and port id, and how old that news is. That is all a
+// bridge ever learns of the network. A Topology Change Notification carries
+// nothing but its kind. Real BPDUs are LLC-encapsulated to the bridge group
 // address 01:80:C2:00:00:00 with no EtherType; we keep that faithful
 // destination MAC and tag the frame with a sentinel EtherType (0x0802).
-export interface BpduPayload {
+export type BpduPayload = ConfigBpdu | { type: "bpdu"; flavour: "tcn" };
+export interface ConfigBpdu {
   type: "bpdu";
-  flavour: "config" | "tcn";   // Configuration BPDU, or a Topology Change Notification
+  flavour: "config";
   rootId: string;              // the root bridge id this BPDU advertises
   bridgeId: string;            // the sending bridge's id
   rootCost: number;            // the sending bridge's cost to the root
   portId: string;              // the sending port (e.g. "Ethernet2")
+  // Times in ms. Absent on a capture saved before BPDUs carried them.
+  messageAge?: number;         // since the root sent this news (+1 s for each bridge that passed it on)
+  maxAge?: number;
+  helloTime?: number;
+  forwardDelay?: number;
+  topologyChange?: boolean;    // forget learnt addresses
+  topologyChangeAck?: boolean; // your notification arrived
 }
 
 export interface EthernetFrame {
@@ -937,6 +952,7 @@ export interface ActiveTransit {
   prevFrame?: EthernetFrame;  // the frame this hop was derived from — for the callout's rewrite diff (issue #2)
   why?: ExplainLine[];        // the sender's reasons for this frame — carried onto its CaptureEntry
   cause?: number;             // capture `no` of the frame the sender was handling
+  due?: { sent: number; lands: number };  // in a run with a clock (spanning tree): when it left and lands, in virtual ms
 }
 
 // One reason a device gave for what it did, as the "Why?" view shows it
@@ -976,6 +992,7 @@ export interface CaptureEntry {
   outcome?: ExplainLine[];  // what the receiver logged while handling it
   cause?: number;           // capture `no` of the frame whose arrival made the sender act
   run?: RunRecord;
+  at?: number;              // when it landed, in virtual ms from the start of the run (spanning-tree runs)
 }
 
 // The kind of run a simulation is — one name for the union both run entry
@@ -1050,6 +1067,10 @@ export interface SimulationState {
   originBlocked: string | null;
   // The animated OSPF exchange's state (mode "ospf"); null in every other run.
   ospfRun: OspfRunState | null;
+  // The animated spanning-tree run (mode "stp"), with the live bridges in it;
+  // null in every other run and once it is over. `stpOutcome` is what it came to.
+  stpRun: StpRun | null;
+  stpOutcome: StpOutcome | null;
   // The animated RIP exchange's state (mode "rip"); null in every other run.
   ripRun: RipRunState | null;
   stormDetected: boolean;            // a frame came back round a switching loop (no spanning tree), or the run hit the storm backstop

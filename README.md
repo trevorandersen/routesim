@@ -49,7 +49,11 @@ routesim/
     ├── handlers/       # Per-device frame processing: host, switch, router, NAT, firewall, DHCP
     ├── routing.ts      # Routing table, longest-prefix match, RIP convergence
     ├── ospf.ts         # OSPF: adjacencies, shortest paths by cost, areas, the LSA database
-    ├── stp.ts          # Spanning Tree (802.1D): root election, port roles, loop-breaking
+    ├── clock.ts        # Virtual time: a queue of events ordered by when they are due
+    ├── stp-bridge.ts   # One spanning-tree bridge (802.1D): what it knows and decides, from BPDUs alone
+    ├── stp-network.ts  # Bridges, cables and the clock; judges whether they have settled
+    ├── stp.ts          # Spanning tree on the live network: settles it, publishes roles and blocks
+    ├── stp-run.ts      # The spanning-tree run a learner watches
     ├── snort.ts        # Snort rule parse/match for the passive IDS sensor
     ├── simulation.ts   # Event builders (ping/TCP/DNS/DHCP, Red Team attacks), L2 reachability
     ├── frame.ts        # Ethernet frame factories, labels, colours
@@ -99,7 +103,9 @@ Modules are organized to keep concerns separate while producing a flat IIFE bund
 | `devices.ts` | Add/remove/move devices and links, LAN group logic |
 | `engine.ts` + `handlers/` + `routing.ts` | Frame-level simulation: the run loop, per-device processors (`handlers/`), headless runs, traceroute, routing/RIP |
 | `ospf.ts` | OSPF link-state routing: neighbours, cost-based shortest paths, areas through the backbone |
-| `stp.ts` | Spanning Tree (802.1D): root election, port roles/states, loop-breaking + broadcast-storm detection |
+| `clock.ts` | Virtual time: a queue of events ordered by when they are due |
+| `stp-bridge.ts`, `stp-network.ts` | Spanning Tree (802.1D): bridges that elect their own root by exchanging BPDUs |
+| `stp.ts`, `stp-run.ts` | Spanning tree on the live network, and the run that animates it |
 | `simulation.ts` | Event builders (`buildPingEvents`/`buildConnectEvents`/`buildResolveEvents`/`buildDhcpEvents`), L2 BFS reachability |
 | `diagnostics.ts` + `stress.ts` | Runtime state invariants and deterministic command-mutation stress testing |
 | `terminal/` | Per-device-type CLIs (PC: Linux; server: dnsmasq; router: FRRouting; switch: SONiC; firewall: iptables) |
@@ -148,7 +154,7 @@ sync().render();
 - **HTTP** — `curl http://<host>[:port][/path]` (or `http <src> <host>`) runs a real HTTP GET **on top of** the TCP handshake: SYN/SYN-ACK/ACK, then `GET /` and `200 OK` animate as HTTP frames in the packet list. A server answers only when its **web service** is on (`web <host> on`, the inspector toggle, or the Web-server tool) — an open port with no service connects but gives an "empty reply", a closed port is "connection refused"
 - **Subnet-aware ping** — same-subnet uses L2 BFS; cross-subnet routes through a gateway router
 - **VLAN enforcement** — managed switches enforce VLAN membership on L2 paths
-- **Spanning Tree (802.1D)** — managed switches run STP by default: they elect a root bridge (lowest priority + MAC), assign port roles, and **block one redundant port** to break an L2 loop (drawn dashed-amber "STP blocked"; the root carries an "R" badge). `stp` animates the BPDU exchange; turn it off (`stp <switch> off`) on a looped topology and watch the **broadcast storm** form instead — the sim log names the wire where a frame came back round the loop, and the verdict is the same on animated and headless runs (a large loop-free LAN never trips it). Bridge priority and per-port Root/Designated/Blocking roles show in the inspector and `show spanning_tree`
+- **Spanning Tree (802.1D)** — managed switches run STP by default: they elect a root bridge (lowest priority + MAC), assign port roles, and **block one redundant port** to break an L2 loop (drawn dashed-amber "STP blocked"; the root carries an "R" badge). The switches work this out for themselves, one BPDU at a time: `stp` animates the exchange from cold, with the time and the reason for each decision, and `stp replay` shows the last change to the network again. Turn it off (`stp <switch> off`) on a looped topology and watch the **broadcast storm** form instead — the sim log names the wire where a frame came back round the loop, and the verdict is the same on animated and headless runs (a large loop-free LAN never trips it). Bridge priority and per-port Root/Designated/Blocking roles show in the inspector and `show spanning_tree`
 - **ARP/MAC learning** — ping populates ARP tables on hosts and routers, MAC tables on switches; adding, removing or shutting a cable flushes the learnt MAC entries on that LAN (like a spanning-tree topology change), so a moved host is re-learnt rather than stranded
 - **Failures explain themselves** — a run that fails says why, in the terminal, the console and the sim log: "Network is unreachable" names the real cause (a shut cable, a wrong WiFi SSID or password, an unauthorized 802.1X port, a failed MACsec link, a spanning-tree block, a powered-off peer) instead of "no link"; an ARP nobody answered is called out at the end of the run, naming the default gateway when that is the culprit, or the real cause when the ARP was dropped on the way (an unauthorized 802.1X port, a failed MACsec link, a shut cable, link loss); a traceroute that goes silent says why after the hop list; a failed ping prints `From … Time to live exceeded` / `Destination Port Unreachable` / `Destination Host Unreachable` like Linux; a broadcast storm is reported by headless `run`s and `traceroute` too; and `nc` to a router port with no service is refused rather than timing out
 - **Firewall editing** — add/delete iptables rules and set the chain policy from the Configure pane (routers: INPUT + FORWARD; firewall: FORWARD), or via the terminal

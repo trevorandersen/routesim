@@ -899,6 +899,21 @@ describe("bench: STP convergence", () => {
     });
   }
 
+  // After an edit the switches elect a root again from cold: about 35 virtual
+  // seconds of hellos. One per edit, never per run, so 10 ms is unnoticeable.
+  it("cold election after an edit — 30 switches", () => {
+    const topo = switchRing(30);
+    state.devices = topo.devices as any;
+    state.links = topo.links as any;
+    let n = 0;
+    results.push(bench("cold election after an edit — 30 switches", () => {
+      state.links[0].latency = 10 + (++n % 2);   // a different topology every time
+      runStpConvergence();
+    }, { budget: 10000, warmup: 10, minTime: 1500 }));
+    expect(results[results.length - 1].passed).toBe(true);
+    expect(state.links.filter(l => l.stpBlocked).length).toBe(topo.links.length - 29);
+  });
+
   // linksChanged's MAC flush runs on every cable add/remove/shut (and every
   // scripted `link`/`unlink`): a BFS over the whole L2 domain from both ends,
   // dropping each bridge's learnt entries. Worst case — one 30-switch domain,

@@ -133,6 +133,8 @@ export function freshSimulationState(): AppState["simulation"] {
     dot1xAuthorized: false,
     dot1xFailure: null,
     ospfRun: null,
+    stpRun: null,
+    stpOutcome: null,
     ripRun: null,
     wifiFailure: null,
     originBlocked: null,

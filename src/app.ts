@@ -8,7 +8,7 @@ import { syncConsole } from "./console";
 import { syncScenarioPanel } from "./scenario-ui";
 import { setupUI, setTool, setTheme, syncCoordReadout, applyLevel } from "./ui";
 import { loadDefaultConfig } from "./config";
-import { runStpConvergence } from "./stp";
+import { networkEdited } from "./stp";
 import { setupTutorial } from "./tutorial";
 import { runConsoleCommand, runConsoleScript, exportTopologyScript } from "./commands";
 import { stopSimulation } from "./engine";
@@ -31,7 +31,7 @@ registerCallbacks({
   syncOptionControls,
   // Recompute the spanning tree, then redraw so blocked links/roles show live
   // (the sim path recomputes too — see startSimulation/runSimulationHeadless).
-  recomputeStp: () => { runStpConvergence(); render(); },
+  recomputeStp: () => { networkEdited(); render(); },
   syncSimLog,
   stopSimulation,
   syncDock,

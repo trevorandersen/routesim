@@ -3,7 +3,7 @@ import { state, colors } from "./state";
 import { dom } from "./dom";
 import { cssColor, prefixOf } from "./utils";
 import { DEVICE_SPECS, isHost } from "./device-registry";
-import { getDevice, isVisibleDevice, routerInterfacesWithNames, linkedPortsFor, wifiLinkAuthenticated, macsecState, placementPreview, findDeviceAt, aggregateCables, cablesBehind, groupMembers, isPoweredOff, GROUP_DEFAULT_SIZE } from "./devices";
+import { getDevice, isVisibleDevice, routerInterfacesWithNames, linkedPortsFor, stpHeldEnds, wifiLinkAuthenticated, macsecState, placementPreview, findDeviceAt, aggregateCables, cablesBehind, groupMembers, isPoweredOff, GROUP_DEFAULT_SIZE } from "./devices";
 import { isRootBridge } from "./stp";
 import { memoPortModes } from "./normalise";
 import { getVlanForDevice } from "./simulation";
@@ -108,18 +108,27 @@ export function isTrunkLink(from: Device, to: Device): boolean {
   return hasTrunkPort(from, to.id) || hasTrunkPort(to, from.id);
 }
 
+// What spanning tree is doing with a link it holds back, naming the end that
+// blocks: one side of the cable does, and which one is the lesson.
+export function stpHeldText(link: Link): string {
+  const held = stpHeldEnds(link);
+  const blocking = held.find(end => end.info.state === "blocking");
+  if (blocking) return `blocked at ${blocking.device.name}`;
+  return held.some(end => end.info.state === "listening") ? "listening" : held.length ? "learning" : "blocked";
+}
+
 // The non-colour, always-drawn partner for a link's state. Colour alone is not
 // perceivable by everyone (CLAUDE.md), so an unauthenticated WiFi link, a failed
 // or secured MACsec link and a shut/blocked link each carry a midpoint text
 // marker. Precedence mirrors the colour precedence in drawLink. Pure and exported
 // so the precedence is unit-testable — drawLink itself needs a live canvas.
 export function linkStatusLabel(
-  s: { shut?: boolean; unauth?: boolean; blocked?: boolean; macsec?: string | null },
+  s: { shut?: boolean; unauth?: boolean; blocked?: boolean; heldBy?: string; macsec?: string | null },
 ): { text: string; tone: "danger" | "stp" | "secure" | "muted" } | null {
   if (s.shut) return { text: "down", tone: "danger" };
   if (s.unauth) return { text: "auth failed", tone: "danger" };
   if (s.macsec === "failed") return { text: "MACsec ✗", tone: "danger" };
-  if (s.blocked) return { text: "STP blocked", tone: "stp" };
+  if (s.blocked) return { text: s.heldBy ? `STP ${s.heldBy}` : "STP blocked", tone: "stp" };
   if (s.macsec === "secured") return { text: "MACsec ✓", tone: "secure" };
   return null;
 }
@@ -378,7 +387,7 @@ export function drawLink(link: Link): void {
   // blocked") — linkLabelText. Drawn unconditionally — like "down"/"STP
   // blocked" always were — so selecting an endpoint (which repaints the wire
   // the active colour) can no longer hide the cue.
-  const status = linkStatusLabel({ shut, unauth, blocked, macsec });
+  const status = linkStatusLabel({ shut, unauth, blocked, heldBy: blocked ? stpHeldText(link) : undefined, macsec });
   const label = bundle.length
     ? [aggregateLabel(bundle.length, downCount), shut ? null : status?.text].filter(Boolean).join(" · ")
     : linkLabelText(link, status?.text ?? null);

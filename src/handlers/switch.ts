@@ -5,51 +5,17 @@
  * loop, link admission and the `PROCESSORS` map. Handlers never import
  * engine.ts, so the engine stays out of every import cycle. See docs/src/engine.md.
  */
-import type { EthernetFrame, BpduPayload, Device } from "../types";
+import type { EthernetFrame, Device } from "../types";
 import { linkedPortsFor, switchVlanView, vlanViewCarries } from "../devices";
 import { normalisePortVlans, normalisePortModes, normaliseTrunkAllowedVlans, normaliseMacTable } from "../normalise";
 import { normaliseMacAddress, deriveMac } from "../utils";
-import { createBpduFrame, BROADCAST_MAC, frameLabel } from "../frame";
-import { isStpParticipant } from "../stp";
+import { BROADCAST_MAC, frameLabel } from "../frame";
 import { runIdsRules } from "../snort";
 import { logStep, isGroupMac } from "./shared";
 import type { OutgoingFrame } from "./shared";
 import { handleDot11, handleDot1x } from "./access";
 
 // ─── Spanning-tree BPDU relay ────────────────────────────────────────────────
-
-// A switch receives a Configuration BPDU. The tree is already computed
-// (runStpConvergence, at sim start), so this animates the steady-state flood:
-// a BPDU arriving on the root port is relayed out the designated ports toward
-// the leaves, each advertising THIS bridge's own root path cost (the root
-// advertises 0; the receiver adds the link cost). A BPDU on any other port is
-// consumed (an inferior/own advertisement). BPDUs never loop — they follow the tree.
-function handleBpdu(device: Device, frame: EthernetFrame, fromDeviceId: string | null): OutgoingFrame[] {
-  const stp = device.config?.stp;
-  if (!stp || !isStpParticipant(device)) return [];
-  const p = frame.payload as BpduPayload;
-  const ports = linkedPortsFor(device.id);
-  const ingressIdx = fromDeviceId ? ports.findIndex(pt => pt?.peer?.id === fromDeviceId) : -1;
-  const ingressPort = ingressIdx >= 0 ? `Ethernet${ingressIdx + 1}` : null;
-  const ingressRole = ingressPort ? stp.ports?.[ingressPort]?.role : undefined;
-
-  if (p.flavour !== "config" || ingressRole !== "root") {
-    const agree = p.rootId === stp.rootId ? "agrees on root" : "inferior";
-    logStep(device, "sim-stp", `BPDU on ${ingressPort || "?"} (${ingressRole || "edge"}) — ${agree}, not relayed`);
-    return [];
-  }
-
-  logStep(device, "sim-stp", `Root BPDU on root port ${ingressPort} — relaying toward designated ports (cost ${(stp.rootCost ?? 0)})`);
-  const srcMac = device.config?.macAddress || deriveMac(device.id);
-  const out: OutgoingFrame[] = [];
-  ports.forEach((pt, idx) => {
-    if (!pt?.peer || !isStpParticipant(pt.peer)) return;   // relay along the inter-switch tree only
-    const name = `Ethernet${idx + 1}`;
-    if (stp.ports?.[name]?.role !== "designated") return;
-    out.push({ frame: createBpduFrame(srcMac, stp.rootId || "", stp.bridgeId || "", stp.rootCost ?? 0, name), toDeviceId: pt.peer.id });
-  });
-  return out;
-}
 
 // ─── Switch processing ───────────────────────────────────────────────────────
 
@@ -64,9 +30,9 @@ export function processAtSwitch(device: Device, frame: EthernetFrame, fromDevice
   // A managed switch is the 802.1X authenticator — it terminates EAPOL (it never
   // floods these) and relays to RADIUS.
   if (frame.payload.type === "dot1x") return handleDot1x(device, frame, fromDeviceId);
-  // BPDUs are spanning-tree control frames: terminated and re-originated along
-  // the tree, never flooded as data (their dst is the bridge group, not broadcast).
-  if (frame.payload.type === "bpdu") return handleBpdu(device, frame, fromDeviceId);
+  // A BPDU is for the bridge itself (stp-run.ts delivers it there): it is never
+  // flooded or learnt from as data.
+  if (frame.payload.type === "bpdu") return outgoing;
 
   frame = { ...frame, srcMac: normaliseMacAddress(frame.srcMac), dstMac: normaliseMacAddress(frame.dstMac) };
 

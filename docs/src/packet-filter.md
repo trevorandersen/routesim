@@ -35,7 +35,7 @@ protocol names where they exist:
 | `arp` | ARP frames |
 | `ip` / `ipv4` | any IPv4 frame (not ARP/BPDU/802.11) |
 | `icmp` `tcp` `dns` `dhcp` | the IPv4 payload kind |
-| `http` | the rows the packet list labels HTTP — a TCP data segment carrying a request or a response (`tcp` matches them too, as in Wireshark; `tcp && !http` is the handshake alone) |
+| `http` | the rows the packet list labels HTTP — a TCP data segment carrying a request or a response (`tcp` matches them too, as in Wireshark; `tcp && !http` is the rest: the handshake, bare acknowledgements, closing, and the later segments of a long message) |
 | `udp` | DNS, DHCP or RIP (IP protocol 17) |
 | `rip` | RIP messages (UDP port 520) — Request, Response; `udp` matches them too |
 | `ospf` | OSPF packets (IP protocol 89) — Hello, DBD, LSR, LSU, LSAck |

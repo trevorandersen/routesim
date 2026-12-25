@@ -14,7 +14,7 @@ import { createArpRequest, createArpReply, createIcmpEchoReply, createIcmpTimeEx
 import { applicationOf } from "../transport/wire";
 import { recordArpPoison } from "../security/offensive/engine-logic";
 import { routingLookup, buildRoutingTable } from "../routing";
-import { logStep, noteArpDrop, isGroupMac, learnRouterArp, ifaceName } from "./shared";
+import { logStep, noteArpDrop, isGroupMac, learnRouterArp, ifaceName, holdForArp } from "./shared";
 import type { OutgoingFrame } from "./shared";
 import { firewallUsesConntrack, connectionState, trackConnection, rejectResponse, evaluateFirewall } from "./firewall";
 import { natTranslateOutbound, natRestoreInbound, dnatInbound, dnatReturn } from "./nat";
@@ -113,8 +113,7 @@ export function processAtInternet(device: Device, frame: EthernetFrame, fromDevi
       logStep(device, "sim-drop", inner.type === "tcp"
         ? `TCP SYN to ${ipv4.dstIp}:${inner.dstPort} — the internet gateway answers ping only, no service listens there; sending RST`
         : `DNS query to ${ipv4.dstIp} — the internet gateway answers ping only, it runs no DNS service (UDP/53 closed); sending ICMP Port Unreachable`);
-      state.simulation.answeredBy = device.id;
-      const resp = rejectResponse(frame, ipv4, cloudMac, ipv4.dstIp, null, fromDeviceId);
+      const resp = rejectResponse(frame, ipv4, cloudMac, ipv4.dstIp, null, fromDeviceId, device.id);
       if (resp) out.push(resp);
     } else {
       logStep(device, "sim-drop", `${frameLabel(frame)} addressed to the internet gateway itself (${ipv4.dstIp}) — it answers ping only, dropped`);
@@ -424,8 +423,7 @@ function routeIpv4Frame(device: Device, frame: EthernetFrame, ifaces: RouterInte
       logStep(device, "sim-drop", inner.type === "tcp"
         ? `TCP SYN to ${ipv4.dstIp}:${inner.dstPort} — no service listens on this port of the router, sending RST`
         : `DNS query to ${ipv4.dstIp} — the router runs no DNS service (UDP/53 closed), sending ICMP Port Unreachable`);
-      state.simulation.answeredBy = device.id;
-      const resp = rejectResponse(frame, ipv4, ingressIface.macAddress, selfIface.ipv4Address, ingressIface.vlanTag ?? null, fromDeviceId);
+      const resp = rejectResponse(frame, ipv4, ingressIface.macAddress, selfIface.ipv4Address, ingressIface.vlanTag ?? null, fromDeviceId, device.id);
       if (resp) outgoing.push(resp);
     } else {
       logStep(device, "sim-drop", `${frameLabel(frame)} addressed to the router itself (${ipv4.dstIp}) — nothing on the router handles it, dropped`);
@@ -515,8 +513,7 @@ function routeIpv4Frame(device: Device, frame: EthernetFrame, ifaces: RouterInte
   } else {
     // Need ARP for next-hop — buffer the (already-translated) frame and ARP
     const pendingKey = `${device.id}:${nextHopIp}`;
-    if (!sim.pendingArp[pendingKey]) sim.pendingArp[pendingKey] = [];
-    sim.pendingArp[pendingKey].push({ ...frame, id: frame.id + "-buffered" });
+    holdForArp(pendingKey, { ...frame, id: frame.id + "-buffered" });
     logStep(device, "sim-arp", `ARP miss for ${nextHopIp} on ${ifaceName(device, egressIface)} — buffering frame, sending ARP Request`);
 
     const arpReq = createArpRequest(egressIface.macAddress, egressIface.ipv4Address, nextHopIp, egressVlanTag);

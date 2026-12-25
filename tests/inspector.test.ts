@@ -10,7 +10,8 @@ import { renderSwitchPorts, renderSwitchVlans, renderRouterInterfaces, renderFra
 import { DEVICE_SPECS, USER_ADDABLE_TYPES } from "../src/device-registry";
 import { addDevice, collapseLan, linkedPortsFor } from "../src/devices";
 import { findTransitAt } from "../src/canvas";
-import { createIcmpEchoRequest, createTcpSegment, createHttpRequest, createHttpResponse, createDhcpDiscover, createDhcpRequest, createDhcpAck } from "../src/frame";
+import { createIcmpEchoRequest, createTcpSegment, createDhcpDiscover, createDhcpRequest, createDhcpAck } from "../src/frame";
+import { createHttpRequest, createHttpResponse } from "./fixtures/http-segments";
 import { dom } from "../src/dom";
 import { runConsoleScript, runConsoleCommand as exec, exportTopologyScript } from "../src/commands";
 import { setDhcpRange, setDhcpRouterOption, setListeningPorts } from "../src/terminal";

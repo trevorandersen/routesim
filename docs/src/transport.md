@@ -64,5 +64,7 @@ The module imports nothing at run time. `tests/architecture.test.ts` holds it to
 |---|---|
 | 1 · UDP vertical slice | Built, as above |
 | 2 · Datagram services | DHCP and RIP carry real ports. A general UDP command, echo and sink services, and UDP goals are not built |
-| 3 · Scheduling | The queue is built ([scheduler.md](scheduler.md)) and spanning tree uses it. Transport runs do not use it yet: they still go hop by hop with no clock |
-| 4 · Stateful TCP, 5 · Streams, 6 · Interactive lab | Not built. `nc` succeeds when the client has the SYN-ACK, as a real client does, but the server keeps no connection of its own. So a lost final ACK is never noticed or sent again |
+| 3 · Scheduling | Built ([scheduler.md](scheduler.md)). Spanning tree and every TCP run use it, with the ARP and DNS that go before one. Ping, DHCP and a lookup on its own still go hop by hop with no clock |
+| 4 · Stateful TCP | Built ([tcp.md](tcp.md)) |
+| 5 · Streams | Built, as a run: `stream`, `echo … \| nc`. There is no scenario goal about a transfer |
+| 6 · Interactive lab | Not built. A connection lasts as long as its run; none can be left open and typed into |

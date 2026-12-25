@@ -99,6 +99,10 @@ Every source file, grouped by layer. Line counts are approximate and indicate we
 | `device-registry.ts` | 300 | One spec per device type: label, name prefix, size, palette, icon paths, default config, default Ethernet port count, and the capability **roles** (host, single NIC, bootable, 802.1X supplicant, hostname, terminal). Code asks the role helpers instead of listing device types. | `DEVICE_SPECS`, `DEVICE_TYPES`, `freshNameCounters`, `defaultConfigFor`, `defaultPortCount`, `isHost`, `hasSingleNic`, `isBootable`, `isDot1xSupplicant`, `hasHostname`, `offersTerminal` | [devices.md](src/devices.md) |
 | `frame.ts` | 470 | Factories for every frame kind plus label, colour and packet-list column helpers. | `createArpRequest`, `createIcmpEchoRequest`, `createConfigBpdu`, `frameLabel`, `frameColor` | [frame.md](src/frame.md) |
 | `transport/wire.ts` | 60 | UDP datagrams, and the one place transport ports are read from a packet. Pure. | `applicationOf`, `transportTuple`, `icmpOriginalOf` | [transport.md](src/transport.md) |
+| `transport/tcp.ts` | 500 | One end of one TCP connection, as a pure state machine: it never sees the other end, the network or a clock. | `connect`, `accept`, `receive`, `write`, `timerExpired`, `flush` | [tcp.md](src/tcp.md) |
+| `transport/endpoint.ts` | 50 | The connections of one device, and which of them a segment is for. | `newEndpoint`, `deliver` | [tcp.md](src/tcp.md) |
+| `services/tcp-apps.ts` | 130 | The programs at the ends of a stream: echo, sink, web server, web client, sender. | `serviceOn`, `Sender`, `WebClient` | [tcp.md](src/tcp.md) |
+| `services/http.ts` | 50 | HTTP messages as text: written, and read as they arrive. | `encodeRequest`, `readMessage` | [tcp.md](src/tcp.md) |
 | `prng.ts` | 60 | Per-run seeded PRNG for ports and transaction ids. Clock-seeded by default; `seed <n>` pins it. | `mulberry32`, `seedSimRng`, `simRandomInt`, `setSeedOverride` | [prng.md](src/prng.md) |
 | `tokenize.ts` | 70 | Quote-aware tokenizer for the console language, and its inverse for export. | `tokenizeCommand`, `quoteArg` | [tokenize.md](src/tokenize.md) |
 | `snort.ts` | 220 | A faithful subset of the Snort rule language: parse, match a frame, format a fast alert. | `parseRules`, `runIdsRules`, `formatAlert` | [ids.md](src/ids.md) |
@@ -126,6 +130,8 @@ Every source file, grouped by layer. Line counts are approximate and indicate we
 | `routing.ts` | 310 | Router forwarding: the merged connected, static, internet-default, OSPF and RIP table; longest-prefix lookup; RIP convergence with split horizon. | `buildRoutingTable`, `routingLookup`, `runRipConvergence` | [engine.md](src/engine.md) |
 | `ospf.ts` | 400 | OSPF, the link-state routing protocol: adjacencies (same subnet and area), Dijkstra per area by interface cost, inter-area routes through the backbone, the originated default; the neighbour table and why an adjacency is missing; the link-state database (`ospfDatabase`) the packet exchange is checked against. Learned routes are derived state. | `runOspfConvergence`, `buildOspfTopology`, `ospfNeighbours`, `ospfAdjacencyNotes`, `ospfInterfaceCost`, `ospfDatabase`, `ospfSegmentRoles` | [ospf.md](src/ospf.md) |
 | `clock.ts` | 70 | Virtual time: a queue of events ordered by when they are due. Imports nothing. | `EventQueue` | [scheduler.md](src/scheduler.md) |
+| `run-clock.ts` | 70 | The clock of a TCP run: frames that land, timers that expire, and the moment being drawn. | `RunClock`, `linkDelay` | [scheduler.md](src/scheduler.md) |
+| `tcp-run.ts` | 210 | What a TCP run keeps and what came of it; `sockets`; the `mss` and `lose` options. | `startTcpRun`, `outcomeOf`, `tcpProblems`, `readPlan` | [tcp.md](src/tcp.md) |
 | `stp-bridge.ts` | 330 | One 802.1D bridge as a pure reducer: a local event in, its decisions and sends out. | `receive`, `timerExpired` | [stp.md](src/stp.md) |
 | `stp-network.ts` | 250 | Bridges joined by cables, on the clock; judges whether they have settled. Pure. | `StpNetwork` | [stp.md](src/stp.md) |
 | `stp.ts` | 240 | Spanning tree on the live network: settles it after a change and publishes roles and blocked links into config, like RIP. | `runStpConvergence`, `networkEdited`, `isRootBridge` | [stp.md](src/stp.md) |
@@ -135,9 +141,10 @@ Every source file, grouped by layer. Line counts are approximate and indicate we
 
 | File | Lines | Role | Key exports | Doc |
 |---|---:|---|---|---|
-| `engine.ts` | 1,458 | The run loop (process and animate), link admission (`admitOnLink`), the `PROCESSORS` map, the packet capture and its history, network boot, headless runs, traceroute, the post-mortem. The per-device handlers live in `handlers/` and are re-exported from here. Imports no view and no device shell: results reach the UI through `sync()` and the session/dock helpers in `state.ts`. | `startSimulation`, `stopSimulation`, `stepOnce`, `runSimulationHeadless`, `runTraceroute`, `startNetworkBoot`, `captureEntriesFor` | [engine.md](src/engine.md), [red-team.md](src/red-team.md) |
+| `engine.ts` | 1,830 | The run loop (process and animate), link admission (`admitOnLink`), the `PROCESSORS` map, the packet capture and its history, network boot, headless runs, traceroute, the post-mortem. The per-device handlers live in `handlers/` and are re-exported from here. Imports no view and no device shell: results reach the UI through `sync()` and the session/dock helpers in `state.ts`. | `startSimulation`, `stopSimulation`, `stepOnce`, `runSimulationHeadless`, `runTraceroute`, `startNetworkBoot`, `captureEntriesFor` | [engine.md](src/engine.md), [red-team.md](src/red-team.md) |
 | `handlers/shared.ts` | 187 | Helpers every handler shares: the step log (`logStep`), ARP learning, router interface names, a host's reply path, and the `OutgoingFrame` type. | `logStep`, `learnArp`, `ifaceName`, `emitHostReply`, `OutgoingFrame` | [engine.md](src/engine.md) |
 | `handlers/host.ts` | 390 | End systems: the computer/laptop handler and the server (dnsmasq DNS + DHCP, HTTP), plus the `AttackContext` the offensive logic is handed. | `processAtComputer`, `processAtServer`, `attackCtx` | [engine.md](src/engine.md) |
+| `handlers/tcp.ts` | 330 | TCP at a host: segments to connections, their answers to frames, and the log. | `receiveTcp`, `openConnection`, `tcpTimerExpired` | [tcp.md](src/tcp.md) |
 | `handlers/switch.ts` | 272 | Layer 1–2: MAC learning and flooding, VLANs, SPAN; the hub; the passive IDS sensor. | `processAtSwitch`, `processAtHub`, `processAtIds` | [engine.md](src/engine.md) |
 | `handlers/router.ts` | 501 | Layer 3: router ARP/DHCP, TTL and ICMP errors, routing, and the internet transit cloud. | `processAtRouter`, `processAtInternet` | [engine.md](src/engine.md) |
 | `handlers/nat.ts` | 153 | PAT outbound, the restore inbound, and static port-forwarding. | `natRestoreInbound` | [engine.md](src/engine.md) |
@@ -354,7 +361,7 @@ sequenceDiagram
 
 | Handler | Device types | Behaviour |
 |---|---|---|
-| `processAtComputer` | computer, laptop | ARP, ICMP echo, DHCP client, TCP handshake, HTTP, DNS client, WiFi association, 802.1X supplicant |
+| `processAtComputer` | computer, laptop | ARP, ICMP echo, DHCP client, TCP (through `handlers/tcp.ts`), DNS client, WiFi association, 802.1X supplicant |
 | `processAtServer` | server | dnsmasq DNS and DHCP, then everything a computer does |
 | `processAtSwitch` | switch, access-point | MAC learning, flooding, 802.1Q access and trunk ports, SPAN mirroring, 802.1X authenticator |
 | `processAtRouter` | router | L2 admission (only frames to the ingress MAC or a broadcast), ARP, DHCP server, TTL and ICMP errors, routing, NAT and port-forwarding, INPUT and FORWARD filtering |

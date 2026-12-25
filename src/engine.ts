@@ -23,6 +23,12 @@ import { logStep, resetIfaceNames, linkPeer, ownsIp, noteArpDrop } from "./handl
 import type { OutgoingFrame } from "./handlers/shared";
 import { processAtFirewall } from "./handlers/firewall";
 import { generateApipaAddress, assignApipa } from "./handlers/dhcp";
+import { dropLostConnections, openConnection, tcpTimerExpired, timerIsLive } from "./handlers/tcp";
+import type { TcpFlow } from "./handlers/tcp";
+import { RunClock, linkDelay } from "./run-clock";
+import type { Due } from "./run-clock";
+import { isToBeLost, neverSent, newTcpRun, outcomeOf, startTcpRun, streamReport, tcpProblems, tcpWaiting } from "./tcp-run";
+import type { TcpOutcome } from "./tcp-run";
 import { answerOwnAddress, attackCtx, processAtComputer, processAtServer } from "./handlers/host";
 import { processAtSwitch, processAtHub, processAtIds } from "./handlers/switch";
 import { processAtInternet, processAtRouter } from "./handlers/router";
@@ -99,6 +105,7 @@ function runNoun(mode: SimMode): string {
     case "dhcp": return "a DHCP request";
     case "tcp": return "a TCP connect";
     case "http": return "an HTTP request";
+    case "stream": return "a TCP transfer";
     case "dns": return "a DNS lookup";
     case "associate": return "a WiFi association";
     case "dot1x": return "an 802.1X login";
@@ -183,7 +190,9 @@ function beginRun(setup: PingSetup, originDeviceId: string, targetIp: string, mo
   // (reviews D14, R5). A host that is its own NAMESERVER has its answer just as
   // early, and the flow the lookup was for then opens the run.
   const self = setup.loopback ? getDevice(originDeviceId) : undefined;
-  if (self) openWith(setup, self, answerOwnAddress(self, setup.dns ? "dns" : mode === "tcp" || mode === "http" ? mode : "ping", targetPort));
+  if (self) openWith(setup, self, answerOwnAddress(self, setup.dns ? "dns" : tcpFlowOf(mode) ?? "ping", targetPort));
+  const opener = setup.open ? getDevice(originDeviceId) : undefined;
+  if (opener) openWith(setup, opener, openConnection(opener, setup.open!.ip, setup.open!.port, tcpFlowOf(mode) ?? "tcp"));
   holdBackPoweredOffSenders(setup);
   if (setup.stp) {
     sim.stpRun = new StpRun(readTopology(), { admit: admitOnLink, record: recordDelivery }, setup.stp.replay ? topologyBefore() : null);
@@ -191,6 +200,10 @@ function beginRun(setup: PingSetup, originDeviceId: string, targetIp: string, mo
   }
   return null;
 }
+
+// The runs that are a TCP connection. They have a clock (run-clock.ts), because
+// TCP has timers: a segment that is not acknowledged in time is sent again.
+const tcpFlowOf = (mode: SimMode): TcpFlow | null => mode === "tcp" || mode === "http" || mode === "stream" ? mode : null;
 
 // Make `frames` the run's opening frames, leaving `source` by the first hop any
 // builder would use — or, when no cable can carry them, record why, in the
@@ -261,6 +274,8 @@ function resetRunState(setup: PingSetup, originDeviceId: string, targetIp: strin
   sim.trace = null;      // a traced headless run sets its own (runSimulationHeadless)
   sim.transits = [];
   sim.pendingArp = { ...setup.pendingArp };
+  sim.tcp = startTcpRun(setup.plan);
+  sim.clock = tcpFlowOf(mode) ? new RunClock() : null;
   sim.stepIndex = 0;
   sim.originDeviceId = originDeviceId;
   sim.pingTargetIp = setup.dns ? null : targetIp;
@@ -329,6 +344,7 @@ function runLabel(mode: SimMode, target: string): string {
   switch (mode) {
     case "dhcp": return "Requesting DHCP lease...";
     case "tcp": return `Opening TCP connection to ${target}:${sim.tcpTargetPort ?? "?"}...`;
+    case "stream": return `Sending ${sim.tcp.plan.text?.length ?? 0} bytes to ${target}:${sim.tcpTargetPort ?? "?"} over TCP...`;
     case "http": return `Requesting http://${target}${sim.httpPath}...`;
     case "dns": return `Resolving ${target}...`;
     case "associate": return `Associating to ${target || "WiFi"}...`;
@@ -352,6 +368,10 @@ function runSucceeded(mode: SimMode): boolean {
     case "dhcp": return sim.dhcpSuccess;
     case "tcp": return sim.tcpSuccess;
     case "http": return sim.httpSuccess;
+    case "stream": {
+      const transfer = outcomeOf(sim.tcp, 0)?.transfer;
+      return !!transfer?.complete && transfer.echoed !== false;
+    }
     case "dns": return sim.dnsResolvedIp != null;
     case "associate": return sim.wifiAssociated;
     case "dot1x": return sim.dot1xAuthorized;
@@ -380,21 +400,7 @@ export function startSimulation(setup: PingSetup, originDeviceId: string, target
   // appears to originate at the connected switch/router rather than leaving the
   // source. Every later hop already animates this way (a completed transit
   // creates the next arrive event). Headless runs drain the events directly.
-  let seeded = false;
-  const seedNow = performance.now();
-  for (const ev of setup.events) {
-    if (ev.linkId && ev.fromDeviceId && ev.fromDeviceId !== ev.deviceId) {
-      const seedLink = linkById(ev.linkId);
-      const src = getDevice(ev.fromDeviceId);
-      seeded = true;   // the source emitted (or tried to) — it is step 1 either way
-      if (seedLink && src && !admitOnLink(src, seedLink, ev.frame)) continue;   // dropped on the first leg (loss / gate)
-      const why = src ? openingReasons(setup, src, ev.frame) : undefined;
-      sim.transits.push({ frame: ev.frame, linkId: ev.linkId, fromDeviceId: ev.fromDeviceId, toDeviceId: ev.deviceId, progress: 0, startTime: seedNow, latencyFactor: linkLatencyFactor(seedLink), silent: isSilentFrame(ev.frame), why });
-    } else {
-      sim.events.push(ev);
-    }
-  }
-  if (seeded) sim.stepIndex++; // the source emitting is step 1
+  if (seedFirstLeg(setup)) sim.stepIndex++; // the source emitting is step 1
   state.terminal.lines.push({ kind: "sim", text: runLabel(mode, setup.dns ? setup.dns.name : targetIp) });
   // Surface the hop-by-hop log: open the dock on the Sim Log pane if nothing
   // is showing; if the dock is already open, leave the user's tab alone (the
@@ -406,12 +412,42 @@ export function startSimulation(setup: PingSetup, originDeviceId: string, target
   // A run with no frames at all (a host pinging its own address) has nothing
   // to animate: it ends here, through the ordinary finish, rather than starting
   // a frame loop that has nothing to move.
-  if (sim.transits.length === 0 && sim.events.length === 0 && !sim.stpRun) { processNextStep(); return null; }
+  if (sim.transits.length === 0 && sim.events.length === 0 && !sim.stpRun && !tcpWaiting(sim.tcp)) { processNextStep(); return null; }
   startAnimationLoop();
   // With a seeded first-leg transit, the animation loop drives processing once
   // it lands; only kick the queue directly if nothing was seeded.
-  if (sim.autoPlay && sim.transits.length === 0 && !sim.stpRun) processNextStep();
+  if (sim.autoPlay && sim.transits.length === 0 && !sim.stpRun && !sim.clock) processNextStep();
   return null;
+}
+
+// Put the origin's opening frames on their first wire. True when there were any,
+// whether or not they got away.
+function seedFirstLeg(setup: PingSetup): boolean {
+  const sim = state.simulation;
+  let seeded = false;
+  for (const ev of setup.events) {
+    if (ev.linkId && ev.fromDeviceId && ev.fromDeviceId !== ev.deviceId) {
+      const link = linkById(ev.linkId);
+      const src = getDevice(ev.fromDeviceId);
+      seeded = true;   // the source emitted (or tried to) — it is step 1 either way
+      if (link && src && !admitOnLink(src, link, ev.frame)) continue;   // dropped on the first leg (loss / gate)
+      const why = src ? openingReasons(setup, src, ev.frame) : undefined;
+      launch(link, { frame: ev.frame, linkId: ev.linkId, fromDeviceId: ev.fromDeviceId, toDeviceId: ev.deviceId, why });
+    } else {
+      sim.events.push(ev);
+    }
+  }
+  return seeded;
+}
+
+// A frame starts across a link: in a run with a clock it is due at the far end
+// after the link's latency; in the others it takes the animation's time.
+function launch(link: Link | null | undefined, crossing: Pick<ActiveTransit, "frame" | "linkId" | "fromDeviceId" | "toDeviceId" | "why" | "prevFrame">): ActiveTransit {
+  const sim = state.simulation;
+  const transit: ActiveTransit = { ...crossing, progress: 0, startTime: performance.now(), latencyFactor: linkLatencyFactor(link), silent: isSilentFrame(crossing.frame) };
+  sim.transits.push(transit);
+  sim.clock?.lands(transit, linkDelay(link));
+  return transit;
 }
 
 export function stopSimulation(): void {
@@ -423,6 +459,8 @@ export function stopSimulation(): void {
   sim.capture = [];
   sim.transits = [];
   sim.pendingArp = {};
+  sim.tcp = newTcpRun();
+  sim.clock = null;
   endStpRun();
   bootQueue = [];          // stop also cancels any in-flight network-boot chain
   pendingBootRun = false;
@@ -466,6 +504,7 @@ export function resumeSimulation(): void {
     updateSimControls();
     sync().syncTerminal();
     if (state.simulation.stpRun) state.simulation.stpRun.wall = null;   // its clock starts again from where it stopped
+    else if (state.simulation.clock) state.simulation.clock.rest();
     else if (state.simulation.transits.length === 0) processNextStep();
     // processNextStep may have ended the run (no events left → finishSimulation).
     if (state.simulation.status === "running") startAnimationLoop();
@@ -479,12 +518,13 @@ export function stepOnce(): void {
   sim.status = "paused";
   if (wasRunning) sync().syncTerminal();   // the busy shell's placeholder says "paused"
   // If transits are in progress, complete them instantly
-  // (a spanning-tree run lands them itself, each in its own time).
-  if (sim.transits.length > 0 && !sim.stpRun) {
+  // (a run with a clock lands them itself, each in its own time).
+  if (sim.transits.length > 0 && !sim.stpRun && !sim.clock) {
     for (const t of sim.transits) t.progress = 1;
     deliverCompletedTransits();
   }
   processNextStep();
+  if (sim.clock) { sim.clock.shown = sim.clock.now; sim.clock.place(sim.transits); }
   updateSimControls();
   // The paused loop no longer spins to draw the frames this step produced, so
   // render them here (frozen at their source until the next step) — review R10.
@@ -508,6 +548,7 @@ export interface SimResult {
   storm: boolean;                // the run hit the broadcast-storm cap (an L2 loop with no spanning tree)
   diagnosis: string[];           // the post-mortem: why the flow failed, when no single step says so (empty on success, bar a storm)
   trace?: CaptureEntry[];        // the run's frames with their "Why?" data — only when the caller asked (options.trace)
+  tcp?: TcpOutcome;              // the connection the run made, at both ends (modes "tcp", "http", "stream")
   stp?: StpOutcome;              // what a spanning-tree run came to (mode "stp")
   log: SimLogEntry[];
   steps: number;
@@ -528,24 +569,26 @@ export function runSimulationHeadless(
 ): SimResult {
   beginRun(setup, originDeviceId, targetIp, mode, targetPort, true, purpose);
   const sim = state.simulation;
-  if (options?.trace) {
-    sim.trace = [];
-    const run = sim.run = runRecord();
+  if (options?.trace) { sim.trace = []; sim.run = runRecord(); }
+  if (options?.trace && !sim.clock) {
+    const run = sim.run!, trace = sim.trace!;
     // The origin's own first frames reach the first hop with no transit (a
     // headless run drains events directly): give each a row, so every chain
     // has a beginning — the same reason the animated first leg carries.
     for (const ev of setup.events) {
       if (!ev.linkId || !ev.fromDeviceId || ev.fromDeviceId === ev.deviceId) continue;
       const src = getDevice(ev.fromDeviceId);
-      sim.trace.push({
-        no: sim.trace.length + 1, step: 0, frame: ev.frame, fromDeviceId: ev.fromDeviceId, toDeviceId: ev.deviceId, linkId: ev.linkId, run,
+      trace.push({
+        no: trace.length + 1, step: 0, frame: ev.frame, fromDeviceId: ev.fromDeviceId, toDeviceId: ev.deviceId, linkId: ev.linkId, run,
         ...(src ? { why: openingReasons(setup, src, ev.frame) } : {}),
       });
     }
   }
   // sim.capture is deliberately left alone: headless runs don't capture, and
   // a scenario check (or first-boot chatter) must not wipe the packet list.
-  sim.events = setup.events;
+  // A run with a clock starts on the wire, headless or not: that first crossing takes time too.
+  if (sim.clock) seedFirstLeg(setup);
+  else sim.events = setup.events;
   try {
     return drainHeadless(mode);
   } finally {
@@ -557,6 +600,7 @@ export function runSimulationHeadless(
       sim.events = [];
       sim.transits = [];
       sim.pendingArp = {};
+      sim.clock = null;
       endStpRun();
     }
     sim.headless = false;   // the flag belongs to the run, not to whatever comes after it
@@ -571,6 +615,7 @@ function drainHeadless(mode: SimMode): SimResult {
   // processNextStep's loop detection (and its STORM_BACKSTOP_STEPS backstop) finishes
   // the run — the same checks, at the same step, as the animated path.
   processNextStep();
+  while (sim.clock && sim.status === "running") processNextStep();
   while (sim.transits.length > 0 && sim.status === "running") {
     for (const t of sim.transits) t.progress = 1;
     deliverCompletedTransits();
@@ -596,6 +641,7 @@ function drainHeadless(mode: SimMode): SimResult {
     assignedGateway: sim.dhcpAssignedGateway,
     storm: sim.stormDetected,
     diagnosis: sim.diagnosis,
+    ...(sim.tcp.outcome ? { tcp: sim.tcp.outcome } : {}),
     ...(sim.stpOutcome ? { stp: sim.stpOutcome } : {}),
     log: sim.log,
     steps: sim.stepIndex,
@@ -849,6 +895,13 @@ export function animationTick(now: number): void {
     return;
   }
 
+  if (sim.clock) {
+    tickTimed(sim.clock, now);
+    sync().render();
+    animFrameId = sim.status === "running" ? requestAnimationFrame(animationTick) : null;
+    return;
+  }
+
   // Update transit progress (per-link latency stretches a dot's crossing time).
   // Silent frames jump straight to delivered — no visible crossing.
   for (const t of sim.transits) {
@@ -875,6 +928,46 @@ export function animationTick(now: number): void {
   } else {
     animFrameId = null;
   }
+}
+
+// One animation frame of a run with a clock. Frames cross at the speed that
+// takes a 10 ms link one Speed setting; whatever lands or expires on the way
+// happens at its own time. When nothing is on a wire there is only a timer to
+// wait for: the clock skips to it, and rests there a moment so that it is seen.
+function tickTimed(clock: RunClock, now: number): void {
+  const sim = state.simulation;
+  const elapsed = clock.elapsed(now, sim.speed);
+  if (clock.hold > 0) { clock.hold -= elapsed; return; }
+  if (!sim.autoPlay) return;
+  const visible = () => sim.transits.some(t => !t.silent);
+  const live = () => sim.status === "running" && sim.clock === clock;
+  if (!visible()) {
+    // Frames resolved silently land at once, as in every other run.
+    const waited = !sim.transits.length;
+    while (live() && !visible() && sim.transits.length) processNextStep();
+    if (waited && live()) { processNextStep(); if (live()) clock.hold = sim.speed / 2; }
+    clock.shown = clock.now;
+  } else {
+    clock.run(elapsed, sim.speed, sim.transits);
+    while (live() && sim.transits.length && (clock.queue.nextTime() ?? Infinity) <= clock.shown) processNextStep();
+  }
+  clock.place(sim.transits);
+}
+
+// The next thing due: a frame that lands, or a timer that still means anything.
+function takeDue(clock: RunClock): Due | null {
+  const sim = state.simulation;
+  for (let next = clock.queue.take(); next; next = clock.queue.take()) {
+    const due = next.item;
+    if (due.kind === "timer" && !timerIsLive(due)) continue;
+    clock.last = clock.now;
+    if (due.kind === "lands") {
+      sim.transits = sim.transits.filter(t => t !== due.transit);
+      recordDelivery(due.transit);
+    }
+    return due;
+  }
+  return null;
 }
 
 // ─── The spanning-tree run ───────────────────────────────────────────────────
@@ -1007,14 +1100,14 @@ function deliverCompletedTransits(): void {
 // is what lets the view walk the chain back. Animated runs, and a headless run
 // that asked for a trace; an ordinary headless run keeps no rows, and this
 // stays off its hot path.
-function tagExplanation(device: Device, frame: EthernetFrame, logMark: number, sent: ActiveTransit[]): void {
+function tagExplanation(device: Device, frame: EthernetFrame | undefined, logMark: number, sent: ActiveTransit[]): void {
   const sim = state.simulation;
   const lines = sim.log.slice(logMark).map(entry => ({ device: entry.deviceName, kind: entry.kind, text: entry.action }));
   // The row this frame arrived on: the newest capture of this very frame object
   // into this device (a silent frame has no row — the chain stops there).
   const rows = sim.headless ? sim.trace! : sim.capture;
   let arrival: CaptureEntry | undefined;
-  for (let i = rows.length - 1; i >= 0; i--) {
+  for (let i = frame ? rows.length - 1 : -1; i >= 0; i--) {
     const entry = rows[i];
     if (entry.frame === frame && entry.toDeviceId === device.id) { arrival = entry; break; }
   }
@@ -1044,6 +1137,7 @@ function processNextStep(): void {
     if (--stepDepth === 0 && stepViewsDirty) {
       stepViewsDirty = false;
       sync().syncSimLog();
+      if (state.inspectedFrame) sync().syncPanel();   // what became of it, and the two ends of its connection, have moved on
       sync().render();
     }
   }
@@ -1055,6 +1149,21 @@ function runNextStep(): void {
   // run changes from here is undone separately (splitRunUndo, state.ts).
   if (!sim.headless) splitRunUndo();
   if (sim.stpRun) { stepStp(sim.stpRun); return; }
+  if (sim.clock) {
+    dropLostConnections();
+    const due = takeDue(sim.clock);
+    if (due?.kind === "timer") {
+      sim.stepIndex++;
+      const device = getDevice(due.device)!;   // its connections went with it, if it is gone (dropLostConnections)
+      const logMark = sim.log.length;
+      sendOut(device, tcpTimerExpired(device, due.connection), logMark);
+      return;
+    }
+    if (due) {
+      const t = due.transit;
+      sim.events.push({ type: "frame_arrive", frame: t.frame, deviceId: t.toDeviceId, fromDeviceId: t.fromDeviceId, linkId: t.linkId });
+    }
+  }
   if (sim.events.length === 0) {
     // No more events — simulation complete
     finishSimulation();
@@ -1079,7 +1188,6 @@ function runNextStep(): void {
   // so the drop is explained (the processors' own poweredOff early-outs stay as
   // defence for direct callers, but no longer swallow a run's frames silently).
   const logMark = sim.log.length;       // everything logged from here is about this frame
-  const sent: ActiveTransit[] = [];
   let outgoing: OutgoingFrame[];
   if (device.poweredOff) {
     logStep(device, "sim-drop", `${device.name} is powered off — ${frameLabel(event.frame)} dropped`);
@@ -1089,10 +1197,17 @@ function runNextStep(): void {
     outgoing = PROCESSORS[device.type]?.(device, event.frame, event.fromDeviceId) ?? [];
   }
 
-  // Create transits for outgoing frames
-  const now = performance.now();
+  sendOut(device, outgoing, logMark, event.frame);
+}
+
+// The rest of a step: put what the device sends on its wires, file why it sent
+// it, and see whether the run goes on. `received` is the frame it was handling;
+// there is none when a timer set it off.
+function sendOut(device: Device, outgoing: OutgoingFrame[], logMark: number, received?: EthernetFrame): void {
+  const sim = state.simulation;
+  const sent: ActiveTransit[] = [];
   for (const out of outgoing) {
-    const link = findLinkBetween(event.deviceId, out.toDeviceId);
+    const link = findLinkBetween(device.id, out.toDeviceId);
     if (!link) continue;
     if (link.shutdown) {
       // Administratively down — the cable's there but it carries no traffic,
@@ -1111,24 +1226,12 @@ function runNextStep(): void {
       sim.stormDetected = true;
       break;
     }
-    const transit: ActiveTransit = {
-      frame: out.frame,
-      linkId: link.id,
-      fromDeviceId: event.deviceId,
-      toDeviceId: out.toDeviceId,
-      progress: 0,
-      startTime: now,
-      latencyFactor: linkLatencyFactor(link),
-      silent: isSilentFrame(out.frame),
-      // The frame this device received, so the callout can flash the fields the
-      // device rewrote on the way out (MACs at every hop, src IP/port at NAT) —
-      // issue #2. The first leg has none (nothing was rewritten yet).
-      prevFrame: event.frame
-    };
-    sim.transits.push(transit);
-    sent.push(transit);
+    // `prevFrame` is the frame this device received, so the callout can flash
+    // the fields it rewrote on the way out (MACs at every hop, src IP/port at
+    // NAT) — issue #2. The first leg has none (nothing was rewritten yet).
+    sent.push(launch(link, { frame: out.frame, linkId: link.id, fromDeviceId: device.id, toDeviceId: out.toDeviceId, prevFrame: received }));
   }
-  if (!sim.headless || sim.trace) tagExplanation(device, event.frame, logMark, sent);
+  if (!sim.headless || sim.trace) tagExplanation(device, received, logMark, sent);
 
   // A broadcast storm ends the run on both paths at this same step: a frame
   // came back round a loop (above), or — the backstop — frames are still being
@@ -1198,6 +1301,10 @@ function runsInRounds(mode: SimMode): boolean {
 // run is done. Shared by the normal path and the deleted-device drop above.
 function settleStep(): void {
   const sim = state.simulation;
+  if (sim.clock) {   // over when nothing is on a wire and nobody is waiting for an answer
+    if (sim.transits.length === 0 && !tcpWaiting(sim.tcp) && sim.status !== "done") finishSimulation();
+    return;
+  }
   if (sim.events.length > 0 && sim.status === "running" && (sim.transits.length === 0 || runsInRounds(sim.mode))) {
     processNextStep();
     return;
@@ -1244,6 +1351,11 @@ function admitOnLink(device: Device, link: Link, frame: EthernetFrame): boolean 
     if (!link.stpBlocked) noteArpDrop(frame, linkPeer(device, link), blocked);
     return false;
   }
+  const tcp = frame.payload.type === "ipv4" && frame.payload.payload.type === "tcp" ? frame.payload.payload : null;
+  if (tcp && isToBeLost(sim.tcp, tcp.note)) {
+    logStep(device, "sim-drop", `${linkName(link)} lost ${frameLabel(frame)}, as this run was asked to`);
+    return false;
+  }
   if (!sim.headless && Number(link.loss) > 0 && lossRandom() * 100 < Number(link.loss)) {
     logStep(device, "sim-drop", `${linkName(link)} dropped ${frameLabel(frame)} (${link.loss}% loss)`);
     noteArpDrop(frame, linkPeer(device, link), `${linkName(link)} lost it (${link.loss}% loss on that link — try the run again)`);
@@ -1279,6 +1391,8 @@ function captureLabel(): string {
   switch (sim.mode) {
     case "dhcp": verb = "dhcp"; mark = sim.dhcpSuccess ? " ✓" : " ✗"; break;
     case "tcp": verb = `tcp:${sim.tcpTargetPort ?? "?"}`; mark = sim.tcpSuccess ? " ✓" : " ✗"; break;
+    case "http": verb = "http"; mark = sim.httpSuccess ? " ✓" : " ✗"; break;
+    case "stream": verb = `stream:${sim.tcpTargetPort ?? "?"}`; mark = runSucceeded("stream") ? " ✓" : " ✗"; break;
     case "dns": verb = "dns"; mark = sim.dnsResolvedIp ? " ✓" : " ✗"; break;
     case "associate": verb = "wifi"; mark = sim.wifiAssociated ? " ✓" : " ✗"; break;
     case "dot1x": verb = "802.1x"; mark = sim.dot1xAuthorized ? " ✓" : " ✗"; break;
@@ -1483,7 +1597,7 @@ function runPostMortem(succeeded: boolean): string[] {
 }
 
 // The flows a likely-cause hint knows how to probe (hints.ts).
-const HINT_KINDS: Partial<Record<SimMode, FailedFlow["kind"]>> = { ping: "ping", tcp: "tcp", http: "http", dns: "dns", dhcp: "dhcp" };
+const HINT_KINDS: Partial<Record<SimMode, FailedFlow["kind"]>> = { ping: "ping", tcp: "tcp", stream: "tcp", http: "http", dns: "dns", dhcp: "dhcp" };
 
 function finishSimulation(): void {
   const sim = state.simulation;
@@ -1499,6 +1613,10 @@ function finishSimulation(): void {
   const originArpUnanswered = Object.keys(sim.pendingArp).some(k => sim.pendingArp[k].length > 0 && k.startsWith(`${sim.originDeviceId}:`));
   const succeeded = runSucceeded(sim.mode);
   sim.diagnosis = runPostMortem(succeeded);
+  if (sim.clock) {
+    const outcome = sim.tcp.outcome = outcomeOf(sim.tcp, sim.clock.last);
+    if (outcome && !succeeded && !sim.stormDetected) sim.diagnosis.push(...tcpProblems(outcome));
+  }
 
   if (sim.stormDetected) {
     // A switching loop multiplied frames without bound: no spanning tree to
@@ -1596,13 +1714,19 @@ function finishSimulation(): void {
       const port = sim.tcpTargetPort ?? "?";
       if (sim.dnsName && !sim.dnsResolvedIp) {
         out("error", `nc: getaddrinfo for host "${sim.dnsName}" port ${port}: Name or service not known`);
-      } else if (sim.tcpSuccess) {
-        out("", `Connection to ${target} ${port} port [tcp/*] succeeded!`);
+      } else if (sim.tcp.outcome?.connectedAt != null) {
+        out("", `Connection to ${target} ${port} port [tcp/*] succeeded!`);   // as far as nc knows: the diagnosis says when the other end disagrees
       } else if (sim.tcpRefused) {
         out("error", `nc: connect to ${target} port ${port} (tcp) failed: Connection refused`);
       } else {
         out("error", `nc: connect to ${target} port ${port} (tcp) failed: Operation timed out`);
       }
+    }
+  } else if (sim.mode === "stream") {
+    if (!sim.headless) {
+      const lines = streamReport(sim);
+      out(succeeded ? "" : "error", lines.join("\n"));
+      dom.modeLabel.textContent = lines[0];
     }
   } else if (sim.mode === "http") {
     if (!sim.headless) {
@@ -1614,6 +1738,8 @@ function finishSimulation(): void {
         out("error", `curl: (7) Failed to connect to ${target} port ${sim.tcpTargetPort ?? 80}: Connection refused`);
       } else if (sim.httpStatus != null) {
         out("", `> GET ${sim.httpPath || "/"} HTTP/1.1\n< HTTP/1.1 ${sim.httpStatus} ${sim.httpStatusText}\n\n${sim.httpServerTitle || ""}`);
+      } else if (sim.tcpSuccess && sim.tcp.outcome?.server?.program !== "no service") {
+        out("error", `curl: (28) Operation timed out: connected to ${target}, but the response did not arrive`);
       } else if (sim.tcpSuccess) {
         out("error", `curl: (52) Empty reply from server (${url} — connected, but no web service is listening)`);
       } else {
@@ -1646,9 +1772,10 @@ function finishSimulation(): void {
     }
   }
 
+  if (!sim.headless && sim.tcp.outcome?.notLost.length) out("muted", neverSent(sim.tcp.outcome.notLost));
   // The post-mortem's reasons follow a failed flow's result in the origin's
   // terminal (a storm already printed its own explanation above).
-  const flowMode = sim.mode === "ping" || sim.mode === "tcp" || sim.mode === "http" || sim.mode === "dns";
+  const flowMode = sim.mode === "ping" || tcpFlowOf(sim.mode) != null || sim.mode === "dns";
   if (!sim.headless && flowMode && !succeeded && !sim.stormDetected && sim.diagnosis.length) {
     out("error", sim.diagnosis.join("\n"));
   }
@@ -1668,6 +1795,7 @@ function finishSimulation(): void {
   sim.events = [];
   sim.transits = [];
   sim.pendingArp = {};
+  sim.clock = null;   // (its connections stay to be looked at, until the next run)
   sim.status = "done";
   // Headless runs don't touch the DOM/terminal — the caller renders the result.
   if (sim.headless) return;

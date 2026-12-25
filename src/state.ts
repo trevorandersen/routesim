@@ -1,3 +1,4 @@
+import { newTcpRun } from "./tcp-run";
 import type { AppState, Device, DockTab, TerminalLine, TerminalSession } from "./types";
 import { shiftToPositive } from "./normalise";
 import { freshNameCounters } from "./device-registry";
@@ -99,6 +100,8 @@ export function freshSimulationState(): AppState["simulation"] {
     run: null,
     transits: [],
     pendingArp: {},
+    tcp: newTcpRun(),
+    clock: null,
     speed: 1000,
     autoPlay: true,
     stepIndex: 0,

@@ -14,6 +14,7 @@
  *                   `dns || icmp && !arp`, `ip.addr == 10.0.0.0/24`,
  *                   `tcp.port == 22 && device contains PC`.
  */
+import { httpIn } from "./services/http";
 import { EthernetFrame, LogFilter } from "./types";
 import { cidrContains, isValidIpv4, isValidMac, normaliseMacAddress } from "./utils";
 import { applicationOf } from "./transport/wire";
@@ -88,7 +89,7 @@ export function frameMatchesToken(row: FilterRow, token: string): boolean {
     case "tcp": return p.type === "ipv4" && p.payload.type === "tcp";
     // The rows the packet list labels HTTP: a TCP data segment carrying a
     // request or a response. (As in Wireshark, `tcp` matches them too.)
-    case "http": return p.type === "ipv4" && p.payload.type === "tcp" && !!p.payload.http;
+    case "http": return p.type === "ipv4" && p.payload.type === "tcp" && !!httpIn(p.payload.data);
     case "dns": return p.type === "ipv4" && applicationOf(p).type === "dns";
     case "dhcp": return p.type === "ipv4" && applicationOf(p).type === "dhcp";
     case "ospf": return p.type === "ipv4" && p.payload.type === "ospf";

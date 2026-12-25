@@ -71,6 +71,26 @@ export function emitHostReply(device: Device, config: DeviceConfig, path: ReplyP
   outgoing.push({ frame: createArpRequest(config.macAddress || "", config.ipv4Address || "", path.arpFor, vlanTag), toDeviceId: fromDeviceId });
 }
 
+/** Keep a frame until the ARP for its next hop is answered. A TCP segment sent
+ *  again takes the place of the copy still waiting. True when something was
+ *  already waiting on the same address, so it has been asked for. */
+export function holdForArp(key: string, frame: EthernetFrame): boolean {
+  const waiting = (state.simulation.pendingArp[key] ||= []);
+  const asked = waiting.length > 0;
+  const same = waiting.findIndex(held => isSameSegment(held, frame));
+  if (same < 0) waiting.push(frame);
+  else waiting[same] = frame;
+  return asked;
+}
+
+function isSameSegment(a: EthernetFrame, b: EthernetFrame): boolean {
+  if (a.payload.type !== "ipv4" || b.payload.type !== "ipv4") return false;
+  const p = a.payload.payload, q = b.payload.payload;
+  return p.type === "tcp" && q.type === "tcp" && a.payload.srcIp === b.payload.srcIp && a.payload.dstIp === b.payload.dstIp
+    && p.srcPort === q.srcPort && p.dstPort === q.dstPort && p.flags === q.flags && p.seq === q.seq && p.data.length === q.data.length
+    && (p.flags !== "ack" || p.data !== "" || p.ack === q.ack);
+}
+
 export function hostHasReturnRoute(config: DeviceConfig | undefined, srcIp: string): boolean {
   if (!config?.ipv4Address) return false;
   if (sameSubnet(config.ipv4Address, srcIp, prefixOf(config))) return true;

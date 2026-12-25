@@ -14,7 +14,8 @@ import { showIdsRules, addIdsRule, runIdsTerminalCommand } from "../src/terminal
 import { renderMirrorSection } from "../src/inspector";
 import { buildConfigPayload } from "../src/config";
 import { normaliseConfig } from "../src/normalise";
-import { createIcmpEchoRequest, createIcmpEchoReply, createTcpSegment, createArpRequest, createDnsQuery, createHttpRequest, createHttpResponse } from "../src/frame";
+import { createIcmpEchoRequest, createIcmpEchoReply, createTcpSegment, createArpRequest, createDnsQuery } from "../src/frame";
+import { createHttpRequest, createHttpResponse } from "./fixtures/http-segments";
 import { registerNoopCallbacks, resetState } from "./helpers";
 import { freshNameCounters } from "../src/device-registry";
 

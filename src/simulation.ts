@@ -1,11 +1,11 @@
-import type { DnsQueryRecord, SimEvent, EthernetFrame, Device, NamedRouterIface, OspfRunState, RipRunState } from "./types";
+import type { ConnectionPlan, DnsQueryRecord, SimEvent, EthernetFrame, Device, NamedRouterIface, OspfRunState, RipRunState } from "./types";
 import { state } from "./state";
 import { getDevice, linkedPortsFor, linksFor, linkAuthorizedForData, linkDataBlockReason, linkName, linkPortName, dot1xLinkInfo, isPhysicalLink, switchPortCarries } from "./devices";
 import { runStpConvergence, readTopology, topologyBefore } from "./stp";
 import { duplicateBridges } from "./stp-network";
 import { normalisePortVlans, normalisePortModes, normaliseTrunkAllowedVlans, memoPortVlans } from "./normalise";
 import { isValidIpv4, sameSubnet, prefixOf, hostRoute, deriveMac, networkOf, prefixLengthOfCidr, ipv4ToInt, intToIpv4 } from "./utils";
-import { createArpRequest, createArpReply, createIcmpEchoRequest, createDhcpDiscover, createTcpSegment, createDnsQuery, createDot11Frame, createDot1xFrame, BROADCAST_MAC } from "./frame";
+import { createArpRequest, createArpReply, createIcmpEchoRequest, createDhcpDiscover, createDnsQuery, createDot11Frame, createDot1xFrame, BROADCAST_MAC } from "./frame";
 import { simRandomInt, ephemeralPort, seedSimRng } from "./prng";
 import { isHost, isDot1xSupplicant } from "./device-registry";
 
@@ -15,10 +15,13 @@ export interface PingSetup {
   // Present when the flow starts with a DNS resolution: the name being
   // resolved and the follow-on flow ("ping"/"tcp"/"http") the origin should
   // launch once the answer arrives (null = bare lookup, e.g. nslookup).
-  dns?: { name: string; then: "ping" | "tcp" | "http" | null; port: number | null; query?: DnsQueryRecord };
-  // The requested path for an HTTP flow (mode "http"); the engine sends the GET
-  // once the TCP handshake completes.
+  dns?: { name: string; then: "ping" | "tcp" | "http" | "stream" | null; port: number | null; query?: DnsQueryRecord };
+  // The requested path for an HTTP flow (mode "http").
   httpPath?: string;
+  // The TCP connection to open as the run starts (openConnection,
+  // handlers/tcp.ts, which makes its frames), and how to go about it.
+  open?: { ip: string; port: number };
+  plan?: ConnectionPlan;
   // The host is reaching its OWN address — as the destination, or (with `dns`)
   // as its nameserver: the builder has no frames to give, and that leg is
   // settled the moment the run starts (answerOwnAddress, handlers/host.ts). A
@@ -280,10 +283,11 @@ function openingFrame(source: Device, nextHop: string, pendingArp: Record<string
 /**
  * Validates a TCP connect (`nc <host> <port>`) and generates its initial
  * events: a SYN to the target (same subnet) or via the default gateway —
- * ARP-ing first when the next-hop MAC is unknown, exactly like ping. The
- * handshake itself (SYN-ACK / ACK / RST) runs in the engine.
+ * ARP-ing first when the next-hop MAC is unknown, exactly like ping. What can
+ * be refused is refused here; the connection itself, its SYN included, is made
+ * when the run starts (openConnection, handlers/tcp.ts).
  */
-export function buildConnectEvents(source: Device, targetText: string, port: number): PingSetup | string {
+export function buildConnectEvents(source: Device, targetText: string, port: number, plan?: ConnectionPlan): PingSetup | string {
   const off = originRefusal(source); if (off) return off;   // a powered-off machine sends nothing (review D16)
   seedSimRng();   // reseed the run's PRNG (also covers buildHttpEvents, which delegates here)
   if (!source.config?.ipv4Address) return `${source.name}: eth0 has no IPv4 address.`;
@@ -291,42 +295,34 @@ export function buildConnectEvents(source: Device, targetText: string, port: num
   if (!Number.isInteger(port) || port < 1 || port > 65535) return `nc: invalid port ${port}`;
 
   const srcIp = source.config.ipv4Address;
-  const srcMac = source.config.macAddress;
-  const srcPort = ephemeralPort();
-
   const how = resolveTarget(source, targetText);   // the same rule as ping (and as the hints)
   if (how.via === "unaddressed") return `${how.device.name}: eth0 has no IPv4 address.`;
-  if (how.via === "dns") return buildResolveEvents(source, targetText.trim(), "tcp", port);
+  if (how.via === "dns") {
+    const lookup = buildResolveEvents(source, targetText.trim(), "tcp", port);
+    return typeof lookup === "string" ? lookup : { ...lookup, plan };
+  }
   if (how.via === "none") return `nc: cannot resolve ${targetText}`;
   const dstIp = how.ip;
-  if (dstIp === srcIp) return { events: [], pendingArp: {}, loopback: srcIp };   // its own address: no frames, as with ping
+  if (dstIp === srcIp) return { events: [], pendingArp: {}, loopback: srcIp, plan };   // its own address: no frames, as with ping
 
-  const pendingArp: Record<string, EthernetFrame[]> = {};
   const firstHop = findFirstHop(source);
   if ("blocked" in firstHop) return `nc: Network is unreachable (${firstHop.blocked})`;
-
-  const syn = (dstMac: string) => createTcpSegment(srcMac, dstMac, srcIp, dstIp, srcPort, port, "syn");
-
   const route = hostRoute(source.config, dstIp);   // the same decision as ping
   if (route.via === "unreachable") return `nc: connect: Network is unreachable (${route.reason})`;
-  const initialFrame = openingFrame(source, route.via === "local" ? dstIp : route.nextHop, pendingArp, syn);
+  return { events: [], pendingArp: {}, open: { ip: dstIp, port }, plan };
+}
 
-  return {
-    events: [{
-      type: "frame_arrive" as const,
-      frame: initialFrame,
-      deviceId: firstHop.peerId,
-      fromDeviceId: source.id,
-      linkId: firstHop.linkId
-    }],
-    pendingArp
-  };
+/** `echo text | nc <host> <port>`: connect, send the text, and close (mode "stream"). */
+export function buildStreamEvents(source: Device, targetText: string, port: number, plan: ConnectionPlan): PingSetup | string {
+  const setup = buildConnectEvents(source, targetText, port, plan);
+  if (typeof setup !== "string" && setup.dns) setup.dns.then = "stream";
+  return setup;
 }
 
 /**
  * Builds the initial events for an HTTP request: the TCP three-way handshake to
- * the web port (default 80), after which the engine sends the GET once the
- * connection is established (mode "http"). Reuses buildConnectEvents for the
+ * the web port (default 80), after which the client's program sends the GET
+ * (mode "http", services/tcp-apps.ts). Reuses buildConnectEvents for the
  * handshake/ARP/DNS plumbing and just tags the flow with the requested path.
  */
 // Parse an HTTP target into host / port / path. Accepts a bare host/IP, a
@@ -349,8 +345,8 @@ export function parseHttpTarget(text: string, fallbackPath = "/"): { host: strin
   return { host: s, port, path };
 }
 
-export function buildHttpEvents(source: Device, targetText: string, port = 80, path = "/"): PingSetup | string {
-  const setup = buildConnectEvents(source, targetText, port);
+export function buildHttpEvents(source: Device, targetText: string, port = 80, path = "/", plan?: ConnectionPlan): PingSetup | string {
+  const setup = buildConnectEvents(source, targetText, port, plan);
   if (typeof setup === "string") return setup;
   setup.httpPath = path || "/";
   if (setup.dns) setup.dns.then = "http"; // by-name: resolve, then run HTTP (not a bare connect)
@@ -364,7 +360,7 @@ export function buildHttpEvents(source: Device, targetText: string, port = 80, p
  * the answer arrives — "ping"/"tcp" for ping/nc-by-name, null for a bare
  * lookup (nslookup). The engine handles the response (engine.ts).
  */
-export function buildResolveEvents(source: Device, name: string, then: "ping" | "tcp" | "http" | null = null, port: number | null = null): PingSetup | string {
+export function buildResolveEvents(source: Device, name: string, then: "ping" | "tcp" | "http" | "stream" | null = null, port: number | null = null): PingSetup | string {
   const off = originRefusal(source); if (off) return off;   // a powered-off machine sends nothing (review D16)
   seedSimRng();   // reseed the run's PRNG (the DNS transaction id draws from it)
   if (!source.config?.ipv4Address) return `${source.name}: eth0 has no IPv4 address.`;

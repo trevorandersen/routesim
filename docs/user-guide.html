@@ -193,7 +193,7 @@ bun test-server.ts       # optional: serve on http://localhost:8767</code></pre>
 <table>
   <thead><tr><th>Device</th><th>Shell</th><th>Examples</th></tr></thead>
   <tbody>
-  <tr><td>PC, laptop</td><td>Linux</td><td><code>ip addr</code>, <code>ip route</code>, <code>ping</code>, <code>traceroute</code>, <code>nslookup</code>, <code>curl http://host</code>, <code>nc -z host 22</code>, <code>arp -n</code>, <code>ip neigh flush all</code></td></tr>
+  <tr><td>PC, laptop</td><td>Linux</td><td><code>ip addr</code>, <code>ip route</code>, <code>ping</code>, <code>traceroute</code>, <code>nslookup</code>, <code>curl http://host</code>, <code>nc -z host 22</code>, <code>echo hello | nc host 7</code>, <code>ss</code>, <code>arp -n</code>, <code>ip neigh flush all</code></td></tr>
   <tr><td>Server</td><td>Linux + dnsmasq</td><td>Edit <code>/etc/dnsmasq.conf</code> (<code>address=</code>, <code>dhcp-range=</code>), then <code>systemctl</code></td></tr>
   <tr><td>Router</td><td>FRRouting (vtysh)</td><td><code>configure terminal</code>, <code>interface</code>, <code>ip route</code>, <code>router rip</code>, <code>ip nat inside</code>, <code>show ip route</code></td></tr>
   <tr><td>Managed switch</td><td>SONiC</td><td><code>config vlan add 10</code>, <code>config vlan member add 10 Ethernet1</code>, <code>show spanning_tree</code></td></tr>
@@ -207,7 +207,7 @@ bun test-server.ts       # optional: serve on http://localhost:8767</code></pre>
 <p>There are three ways to start a run, and they all produce the same frames.</p>
 <ul>
   <li><strong>From a terminal.</strong> <code>ping</code>, <code>traceroute</code>, <code>nc</code>, <code>curl</code>, <code>nslookup</code>, <code>dhcp</code>. The result is written to the terminal that started the run.</li>
-  <li><strong>From the console.</strong> <code>ping PC1 PC2</code>, <code>connect PC1 Server1 80</code>, <code>http PC1 Server1</code>, <code>associate Laptop1</code>, <code>stp</code>.</li>
+  <li><strong>From the console.</strong> <code>ping PC1 PC2</code>, <code>connect PC1 Server1 80</code>, <code>http PC1 Server1</code>, <code>stream PC1 Server1 7 hello</code>, <code>associate Laptop1</code>, <code>stp</code>.</li>
   <li><strong>Play.</strong> On an idle network Play <em>boots</em> any unconfigured, cabled, powered-on hosts, one at a time (see Settings), and then launches any ready Red Team actor. During a run it pauses and resumes.</li>
 </ul>
 <p>The transport controls are Play/Pause, <strong>Step</strong> (advance one hop at a time, useful for following a single frame), <strong>Stop</strong> (<kbd>Ctrl+C</kbd> in a terminal does the same) and a <strong>Speed</strong> setting in milliseconds per hop (default 1000).</p>
@@ -457,7 +457,10 @@ help           # every command; "help ping" for one</code></pre>
 <h4>DNS</h4>
 <p>Name resolution is a real UDP/53 query that crosses switches, routers, firewalls and NAT. When a host pings or connects by name, it resolves first and launches the ICMP or TCP flow on the answer. An NXDOMAIN reply is drawn red. A server answers from its manual records and from an automatic zone containing every device&rsquo;s hostname. A server that is its own nameserver answers itself, with nothing on the wire for the lookup; a PC that names itself has no DNS service, so its lookup is refused. <strong>Instant DNS</strong> short-circuits the query for beginners; turning it off requires a reachable nameserver, as in the real world.</p>
 <h4>TCP and HTTP</h4>
-<p><code>nc -z host port</code> runs a genuine three-way handshake: SYN, then SYN-ACK if the port is listening (RST if not), then ACK. A silent drop produces a timeout, which reads differently from a refusal; that difference is what makes firewall DROP versus REJECT instructive. HTTP rides on top of the handshake: once established, the client sends a GET as a data segment and a server with its web service on answers <em>200 OK</em>. An open port with no web service connects but gives an &ldquo;empty reply&rdquo;; a closed port is &ldquo;connection refused&rdquo;.</p>
+<p><code>nc -z host port</code> runs a genuine three-way handshake: SYN, then SYN-ACK if the port is listening (RST if not), then ACK. A silent drop produces a timeout, which reads differently from a refusal; that difference is what makes firewall DROP versus REJECT instructive. Each end keeps its own record of the connection, so the two can disagree.</p>
+<p>Click any TCP packet and the panel shows <strong>The two ends</strong> side by side. To see them differ, run <code>connect PC1 Server1 80</code>, press Pause, and Step until Server1 has sent its SYN-ACK and PC1 has received it. PC1 holds the connection to be open; Server1 is still waiting for the ACK.</p>
+<p><code>stream PC1 Server1 7 HELLO mss 3 lose data</code> sends five bytes in two segments and loses the first. Server1 keeps the second, goes on asking for byte 1, and PC1 sends it again after a second. <code>lose</code> also takes <code>syn</code>, <code>syn-ack</code>, <code>ack</code>, <code>server-ack</code>, <code>reply</code>, <code>fin</code> and <code>server-fin</code>. <code>sockets Server1</code> in the console, or <code>ss</code> in a terminal, lists a host&rsquo;s connections.</p>
+<p>HTTP is text sent over a connection: once it is open, the client sends a GET and a server with its web service on answers <em>200 OK</em>. An open port with no web service connects but gives an &ldquo;empty reply&rdquo;; a closed port is &ldquo;connection refused&rdquo;.</p>
 
 <h3 id="m-nat">7. NAT and firewalling</h3>
 <h4>NAT and PAT</h4>
@@ -495,7 +498,8 @@ help           # every command; "help ping" for one</code></pre>
 <div class="scroll"><table>
   <thead><tr><th>Area</th><th>What the simulator does</th><th>Real networks</th></tr></thead>
   <tbody>
-  <tr><td>Time</td><td>No clock, except in a spanning-tree run. ARP never ages out; a MAC leaving the wire takes its cached ARP entries with it.</td><td>Entries expire on timers.</td></tr>
+  <tr><td>Time</td><td>A clock only in spanning-tree and TCP runs, and only for as long as the run lasts. ARP never ages out; a MAC leaving the wire takes its cached ARP entries with it.</td><td>Entries expire on timers.</td></tr>
+  <tr><td>TCP</td><td>A connection lasts as long as its run. The first retransmission comes after 1 second, and an end gives up after 3. At most four segments are unacknowledged at once.</td><td>Timeouts measured from the path, congestion control, selective acknowledgement, connections that stay open for days.</td></tr>
   <tr><td>Hosts</td><td>One NIC per computer or server, so one cable.</td><td>Multi-homed hosts.</td></tr>
   <tr><td>Spanning tree</td><td>One tree per bridge (no per-VLAN trees), a fixed cost of 1 per link, fixed standard timers, loops across directly linked managed switches. Time passes only during an <code>stp</code> run, and no other traffic can be sent in one.</td><td>PVST/RSTP, path costs, changing the timers.</td></tr>
   <tr><td>OSPF</td><td>Neighbours, shortest paths and inter-area routes are computed from the configuration before each run; one best path per destination. The packet exchange is a run of its own, started by hand, and is checked against that result rather than producing it.</td><td>Routes computed from the exchanged database; Hello and dead timers, retransmission and LSA ageing; network LSAs; equal-cost multipath, stub areas, authentication.</td></tr>

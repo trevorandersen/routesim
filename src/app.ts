@@ -1,3 +1,4 @@
+import { connectionsOf } from "./tcp-run";
 import { state, registerCallbacks, DEFAULT_THEME } from "./state";
 import { registerDeviceCallbacks } from "./devices";
 import { dom } from "./dom";
@@ -59,7 +60,8 @@ setupTutorial();
   exec: (line: string) => runConsoleCommand(line),
   run: (script: string) => runConsoleScript(script),
   export: () => exportTopologyScript(),
-  snapshot: () => ({ devices: state.devices, links: state.links, simulation: state.simulation }),
+  // (of the TCP connections, what each end knows — not its buffers and timers)
+  snapshot: () => ({ devices: state.devices, links: state.links, simulation: { ...state.simulation, tcp: { connections: connectionsOf(state.simulation.tcp), outcome: state.simulation.tcp.outcome }, clock: state.simulation.clock && { now: state.simulation.clock.now } } }),
   diagnose: () => diagnoseRuntimeState(),
   exportConfig: io.exportConfig, importConfig: io.importConfig,
   exportScenarios: io.exportScenarios, importScenario: io.importScenario,

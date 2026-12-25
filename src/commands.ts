@@ -6,7 +6,7 @@
  * reused by the panel (`console.ts`), the `window.routesim` API (`app.ts`), and
  * tests. See docs/scripting.md for the command reference.
  */
-import type { Device, DeviceType, SerialisedLink, RouterInterface } from "./types";
+import type { ConnectionPlan, Device, DeviceType, SerialisedLink, RouterInterface } from "./types";
 import { state, undo, redo, undoBlockReason, sync, pushUndo, pushUndoSnapshot, networkSnapshot, THEMES, linksChanged, undoMark, retractEmptyUndo, editCount } from "./state";
 import { USER_ADDABLE_TYPES, isHost, isDot1xSupplicant, defaultPortCount, isContainer } from "./device-registry";
 import { dom } from "./dom";
@@ -23,10 +23,11 @@ import { explainCapture, explanationText, storyEnd } from "./explain";
 import type { SimResult } from "./engine";
 import { refusalHint, runHint, hintLine } from "./hints";
 import type { FailedFlow } from "./hints";
-import { buildPingEvents, buildDhcpEvents, buildConnectEvents, buildResolveEvents, buildHttpEvents, parseHttpTarget, buildAssociationEvents, buildDot1xEvents, buildStpEvents, associatedAp, findPingTarget } from "./simulation";
+import { buildPingEvents, buildDhcpEvents, buildConnectEvents, buildStreamEvents, buildResolveEvents, buildHttpEvents, parseHttpTarget, buildAssociationEvents, buildDot1xEvents, buildStpEvents, associatedAp, findPingTarget } from "./simulation";
 import { buildScanEvents, buildSweepEvents, buildArpSpoofEvents, buildAttackEvents } from "./security/offensive/attacks";
 import { DEFAULT_BRIDGE_PRIORITY } from "./stp";
 import { stpOutcomeLines } from "./stp-run";
+import { neverSent, readPlan, socketsText, streamReport } from "./tcp-run";
 import {
   setHostIp, setHostGateway, setHostDns, setRouterInterfaceIp, addSwitchVlan, removeSwitchVlan,
   setSwitchPortVlan, setSwitchPortMode, setSwitchTrunkNative, modifySwitchTrunkAllowed, setSwitchMirror, setSwitchStp, addIdsRule,
@@ -474,23 +475,66 @@ function cmdConnect(args: string[]): CommandResult {
   if (typeof src === "string") return err(src);
   const dst = args[1];
   const port = Number(args[2]);
-  if (!dst || !args[2]) return err(`connect: expected "connect <src> <dst> <port>".`);
+  if (!dst || !args[2]) return err(`connect: expected "connect <src> <dst> <port> ${LOSE_USAGE}".`);
+  const plan = planFrom("connect", args.slice(3));
+  if (typeof plan === "string") return err(plan);
   const busy = animatedRunBlockReason(); if (busy) return err(busy);
-  const setup = buildConnectEvents(src, dst, port);
+  const setup = buildConnectEvents(src, dst, port, plan);
   if (typeof setup === "string") return refused(src, setup, dst, "tcp", port);
   startSimulation(setup, src.id, targetIpFor(dst), "tcp", port);
   return ok(`TCP connect ${src.name} → ${dst}:${port} started.`);
 }
 
+const LOSE_USAGE = "[lose <piece>[,<piece>…]]";
+const STREAM_USAGE = `<src> <dst> <port> <text> [mss <bytes>] ${LOSE_USAGE}`;
+
+const isLose = (arg: string | undefined) => arg?.toLowerCase() === "lose";
+
+// The options after a connection's own arguments: `mss 3 lose data,fin:all`.
+function planFrom(verb: string, options: string[], text?: string): ConnectionPlan | string {
+  const given: { text?: string; mss?: string; lose?: string } = text == null ? {} : { text };
+  for (let i = 0; i < options.length; i += 2) {
+    const name = options[i].toLowerCase();
+    if (name !== "lose" && (name !== "mss" || text == null)) return `${verb}: unexpected "${options[i]}"${text != null ? " (put text with spaces in quotes)" : ""}.`;
+    if (options[i + 1] == null) return `${verb}: ${name} needs a value.`;
+    given[name] = options[i + 1];
+  }
+  return readPlan(given);
+}
+
+function cmdStream(args: string[]): CommandResult {
+  const src = resolveDevice(args[0]);
+  if (typeof src === "string") return err(src);
+  const [, dst, portText, text] = args;
+  if (!dst || !portText || text == null) return err(`stream: expected "stream ${STREAM_USAGE}".`);
+  const plan = planFrom("stream", args.slice(4), text);
+  if (typeof plan === "string") return err(plan);
+  const busy = animatedRunBlockReason(); if (busy) return err(busy);
+  const port = Number(portText);
+  const setup = buildStreamEvents(src, dst, port, plan);
+  if (typeof setup === "string") return refused(src, setup, dst, "tcp", port);
+  startSimulation(setup, src.id, targetIpFor(dst), "stream", port);
+  return ok(`TCP stream ${src.name} → ${dst}:${port} started: ${plan.text!.length} bytes.`);
+}
+
+function cmdSockets(args: string[]): CommandResult {
+  const host = resolveDevice(args[0]);
+  if (typeof host === "string") return err(host);
+  if (!isHost(host.type)) return err(`sockets: ${host.name} is not a host.`);
+  return ok(...socketsText(state.simulation.tcp, host).split("\n"));
+}
+
 function cmdHttp(args: string[]): CommandResult {
   const src = resolveDevice(args[0]);
   if (typeof src === "string") return err(src);
-  if (!args[1]) return err(`http: expected "http <src> <host>[:port][/path] [path]".`);
-  const { host, port, path } = parseHttpTarget(args[1], args[2] || "/");
+  if (!args[1]) return err(`http: expected "http <src> <host>[:port][/path] [path] ${LOSE_USAGE}".`);
+  const { host, port, path } = parseHttpTarget(args[1], isLose(args[2]) ? "/" : args[2] || "/");
+  const plan = planFrom("http", args.slice(isLose(args[2]) ? 2 : 3));
+  if (typeof plan === "string") return err(plan);
   if (!host) return err(`http: no host specified.`);
   if (!Number.isInteger(port) || port < 1 || port > 65535) return err(`http: invalid port in "${args[1]}".`);
   const busy = animatedRunBlockReason(); if (busy) return err(busy);
-  const setup = buildHttpEvents(src, host, port, path);
+  const setup = buildHttpEvents(src, host, port, path, plan);
   if (typeof setup === "string") return refused(src, setup, host, "http", port);
   startSimulation(setup, src.id, targetIpFor(host), "http", port);
   return ok(`HTTP GET ${src.name} → http://${host}:${port}${path} started.`);
@@ -881,11 +925,12 @@ const RUN_TRACE = { trace: true } as const;
 // `flow` names the flow for the likely-cause probe (hints.ts) — given for the
 // runs it knows how to read (ping / connect / http / resolve / dhcp).
 function runOutput(r: SimResult, line: string, flow?: { from: Device; target: string; kind: FailedFlow["kind"]; port?: number | null }): CommandResult {
-  if (r.success) return { ok: true, data: r, output: [line] };
+  const never = r.tcp?.notLost.length ? [neverSent(r.tcp.notLost)] : [];
+  if (r.success) return { ok: true, data: r, output: [line, ...never] };
   const cause = flow ? runHint(flow.from, flow.target, flow.kind, flow.port ?? null, r) : null;
   // A failed run points at its own explanation (the frames it did send).
   const why = r.trace?.length ? ["Type `why` to see how it got there."] : [];
-  return { ok: false, data: r, output: [line, ...r.diagnosis, ...(cause ? [hintLine(cause)] : []), ...why] };
+  return { ok: false, data: r, output: [line, ...never, ...r.diagnosis, ...(cause ? [hintLine(cause)] : []), ...why] };
 }
 
 // Which ICMP error, if any, a failed ping got back (Linux ping's wording).
@@ -969,20 +1014,40 @@ function cmdRun(args: string[]): CommandResult {
     if (typeof src === "string") return err(src);
     const dst = args[2];
     const port = Number(args[3]);
-    if (!dst || !args[3]) return err(`run connect: expected "run connect <src> <dst> <port>".`);
-    const setup = buildConnectEvents(src, dst, port);
+    if (!dst || !args[3]) return err(`run connect: expected "run connect <src> <dst> <port> ${LOSE_USAGE}".`);
+    const plan = planFrom("run connect", args.slice(4));
+    if (typeof plan === "string") return err(plan);
+    const setup = buildConnectEvents(src, dst, port, plan);
     if (typeof setup === "string") return refused(src, setup, dst, "tcp", port);
     const r = runSimulationHeadless(setup, src.id, targetIpFor(dst), "tcp", port, purpose, RUN_TRACE);
-    return runOutput(r, `connect ${dst}:${port}: ${r.success ? "open (handshake completed)" : r.refused ? "refused (RST)" : "timed out"} — ${r.steps} steps`, { from: src, target: dst, kind: "tcp", port });
+    return runOutput(r, `connect ${dst}:${port}: ${r.success ? "open (handshake completed)" : r.refused ? "refused (RST)" : r.tcp?.connectedAt != null ? "open at one end only" : "timed out"} — ${r.steps} steps`, { from: src, target: dst, kind: "tcp", port });
+  }
+  if (mode === "stream") {
+    const src = resolveDevice(args[1]);
+    if (typeof src === "string") return err(src);
+    const [, , dst, portText, text] = args;
+    if (!dst || !portText || text == null) return err(`run stream: expected "run stream ${STREAM_USAGE}".`);
+    const plan = planFrom("run stream", args.slice(5), text);
+    if (typeof plan === "string") return err(plan);
+    const port = Number(portText);
+    const setup = buildStreamEvents(src, dst, port, plan);
+    if (typeof setup === "string") return refused(src, setup, dst, "tcp", port);
+    const r = runSimulationHeadless(setup, src.id, targetIpFor(dst), "stream", port, purpose, RUN_TRACE);
+    const [first, ...rest] = streamReport(state.simulation);
+    const out = runOutput(r, `stream ${dst}:${port}: ${first} — ${r.steps} steps`, { from: src, target: dst, kind: "tcp", port });
+    out.output.splice(1, 0, ...rest);
+    return out;
   }
   if (mode === "http") {
     const src = resolveDevice(args[1]);
     if (typeof src === "string") return err(src);
-    if (!args[2]) return err(`run http: expected "run http <src> <host>[:port][/path] [path]".`);
-    const { host, port, path } = parseHttpTarget(args[2], args[3] || "/");
+    if (!args[2]) return err(`run http: expected "run http <src> <host>[:port][/path] [path] ${LOSE_USAGE}".`);
+    const { host, port, path } = parseHttpTarget(args[2], isLose(args[3]) ? "/" : args[3] || "/");
+    const plan = planFrom("run http", args.slice(isLose(args[3]) ? 3 : 4));
+    if (typeof plan === "string") return err(plan);
     if (!host) return err(`run http: no host specified.`);
     if (!Number.isInteger(port) || port < 1 || port > 65535) return err(`run http: invalid port in "${args[2]}".`);
-    const setup = buildHttpEvents(src, host, port, path);
+    const setup = buildHttpEvents(src, host, port, path, plan);
     if (typeof setup === "string") return refused(src, setup, host, "http", port);
     const r = runSimulationHeadless(setup, src.id, targetIpFor(host), "http", port, purpose, RUN_TRACE);
     return runOutput(r, `http http://${host}:${port}${path}: ${r.httpStatus != null ? `${r.httpStatus}` : r.refused ? "refused" : "no response"} — ${r.steps} steps`, { from: src, target: host, kind: "http", port });
@@ -1011,7 +1076,7 @@ function cmdRun(args: string[]): CommandResult {
     const r = runSimulationHeadless(setup, src.id, name, "dns", null, purpose, RUN_TRACE);
     return runOutput(r, `resolve ${name}: ${r.resolvedIp || "no answer"} — ${r.steps} steps`, { from: src, target: name, kind: "dns" });
   }
-  return err(`run: expected "ping <src> <dst>", "connect <src> <dst> <port>", "resolve <src> <name>", or "dhcp <host>".`);
+  return err(`run: expected "ping <src> <dst>", "connect <src> <dst> <port>", "stream <src> <dst> <port> <text>", "resolve <src> <name>", or "dhcp <host>".`);
 }
 
 function cmdTraceroute(args: string[]): CommandResult {
@@ -1392,7 +1457,7 @@ const COMMANDS: Record<string, Handler> = {
   ip: cmdIp, gateway: cmdGateway, nameserver: cmdNameserver, mac: cmdMac, ssid: cmdSsid, interface: cmdInterface, route: cmdRoute,
   supplicant: cmdSupplicant, portauth: cmdPortAuth, radius: cmdRadius, ports: cmdPorts, dot1x: cmdDot1x, macsec: cmdMacsec,
   vlan: cmdVlan, port: cmdPort, managed: cmdManaged, role: cmdRole, rulelang: cmdRuleLang, stp: cmdStp, ospf: cmdOspf, rip: cmdRip, mirror: cmdMirror, web: cmdWeb, idsrule: cmdIdsRule, attack: cmdAttack, redteam: cmdRedteam, cli: cmdCli,
-  ping: cmdPing, dhcp: cmdDhcp, connect: cmdConnect, http: cmdHttp, associate: cmdAssociate, run: cmdRun, traceroute: cmdTraceroute, tracert: cmdTraceroute,
+  ping: cmdPing, dhcp: cmdDhcp, connect: cmdConnect, http: cmdHttp, stream: cmdStream, sockets: cmdSockets, associate: cmdAssociate, run: cmdRun, traceroute: cmdTraceroute, tracert: cmdTraceroute,
   play: cmdPlay, pause: cmdPause, step: cmdStep,
   stop: cmdStop, speed: cmdSpeed, seed: cmdSeed, why: cmdWhy,
   topology: cmdTopology, save: cmdSave, load: cmdLoad, undo: cmdUndo, redo: cmdRedo, export: cmdExport,
@@ -1435,10 +1500,12 @@ const HELP: Record<string, string> = {
   attack: "attack <redteam> [scan|sweep|arp-spoof] [target] (launch a Red Team host's simulated attacks)",
   redteam: "redteam <node> target <ip> | attacks <scan,sweep,arp-spoof> | spoof <ip> (configure a Red Team host)",
   cli: "cli <device> <raw CLI command>",
-  ping: "ping <src> <dst> (animated)", dhcp: "dhcp <host> (animated)", connect: "connect <src> <dst> <port> (animated TCP handshake)",
-  http: "http <src> <host>[:port][/path] [path] (animated HTTP GET over the TCP handshake)",
+  ping: "ping <src> <dst> (animated)", dhcp: "dhcp <host> (animated)", connect: `connect <src> <dst> <port> ${LOSE_USAGE} (animated TCP handshake; lose drops a named segment once: syn, syn-ack, ack — or every time, with :all)`,
+  stream: `stream ${STREAM_USAGE} (animated: connect, send the text, close. Port 7 echoes it back)`,
+  sockets: "sockets <host> (the ports it listens on, and its TCP connections in this run or the last)",
+  http: `http <src> <host>[:port][/path] [path] ${LOSE_USAGE} (animated HTTP GET over a TCP connection)`,
   associate: "associate <laptop> (animate the 802.11 join: probe/auth/assoc + WPA2 if secured)",
-  run: "run ping <src> <dst> | run connect <src> <dst> <port> | run http <src> <host> | run resolve <src> <name> | run dhcp <host> | run associate <laptop> | run dot1x <host> | run stp [replay] | run ospf [router] | run rip [router] (headless, returns result)",
+  run: "run ping <src> <dst> | run connect <src> <dst> <port> | run stream <src> <dst> <port> <text> | run http <src> <host> | run resolve <src> <name> | run dhcp <host> | run associate <laptop> | run dot1x <host> | run stp [replay] | run ospf [router] | run rip [router] (headless, returns result)",
   traceroute: "traceroute <src> <dst> (hop-by-hop via TTL)",
   play: "resume", pause: "pause", step: "advance one hop", stop: "stop", speed: "speed <ms-per-hop>",
   seed: "seed [<n>|off] — pin the run's random seed for reproducible ports/ids (default: clock)",

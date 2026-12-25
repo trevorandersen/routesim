@@ -1,6 +1,7 @@
 import type { EthernetFrame, ArpPayload, Ipv4Payload, IcmpPayload, IcmpOriginal, DhcpPayload, TcpPayload, TcpFlags, HttpInfo, DnsPayload, Dot11Payload, Dot11Subtype, Dot1xPayload, Dot1xSubtype, ConfigBpdu, OspfPayload, OspfLsaHeader, OspfLsa, RipPayload, RipEntry } from "./types";
 import { intToIpv4 } from "./utils";
-import { udpDatagram, applicationOf, DNS_PORT, DHCP_CLIENT_PORT, DHCP_SERVER_PORT, RIP_PORT } from "./transport/wire";
+import { udpDatagram, applicationOf, DNS_PORT, DHCP_CLIENT_PORT, DHCP_SERVER_PORT, RIP_PORT, tcpFlagText } from "./transport/wire";
+import { httpIn } from "./services/http";
 
 let frameCounter = 0;
 function nextFrameId(): string {
@@ -135,46 +136,27 @@ export function createIcmpDestUnreachable(
   return { id: nextFrameId(), srcMac, dstMac, etherType: 0x0800, vlanTag, payload: ipv4 };
 }
 
-// TCP segment (protocol 6) — the simulator models the three-way handshake
-// (SYN / SYN-ACK / ACK) plus RST for refused connections.
+const isReset = (p: TcpPayload) => p.flags === "rst" || p.flags === "rst-ack";
+const isHttpError = (http: HttpInfo) => http.kind === "response" && (http.status == null || http.status >= 400);
+
+/** Sequence numbers counted from the start of each direction, as Wireshark shows
+ *  them; the raw ones for a segment nothing says the start of. */
+export function tcpNumbers(p: TcpPayload): { seq: number; ack: number | null } {
+  const from = (n: number, start: number | undefined) => start == null ? n : (n - start) >>> 0;
+  return { seq: from(p.seq, p.note?.iss), ack: p.flags === "syn" || p.flags === "rst" ? null : from(p.ack, p.note?.irs) };
+}
+
+// TCP segment (protocol 6). What a connection puts in one is decided by
+// transport/tcp.ts; this only wraps it for the wire.
 export function createTcpSegment(
   srcMac: string, dstMac: string,
   srcIp: string, dstIp: string,
   srcPort: number, dstPort: number,
   flags: TcpFlags,
-  ttl = 64, vlanTag: number | null = null
+  ttl = 64, vlanTag: number | null = null,
+  rest: Partial<Pick<TcpPayload, "seq" | "ack" | "window" | "data" | "note">> = {}
 ): EthernetFrame {
-  const tcp: TcpPayload = { type: "tcp", srcPort, dstPort, flags };
-  const ipv4: Ipv4Payload = { type: "ipv4", srcIp, dstIp, ttl, protocol: 6, payload: tcp };
-  return { id: nextFrameId(), srcMac, dstMac, etherType: 0x0800, vlanTag, payload: ipv4 };
-}
-
-// HTTP rides an established TCP connection: the request/response is carried on a
-// data (ACK) segment, tagged with the HTTP payload so the packet list shows it
-// as HTTP. GET request →
-export function createHttpRequest(
-  srcMac: string, dstMac: string,
-  srcIp: string, dstIp: string,
-  srcPort: number, dstPort: number,
-  path: string, host: string,
-  ttl = 64, vlanTag: number | null = null
-): EthernetFrame {
-  const http: HttpInfo = { kind: "request", method: "GET", path, host };
-  const tcp: TcpPayload = { type: "tcp", srcPort, dstPort, flags: "ack", http };
-  const ipv4: Ipv4Payload = { type: "ipv4", srcIp, dstIp, ttl, protocol: 6, payload: tcp };
-  return { id: nextFrameId(), srcMac, dstMac, etherType: 0x0800, vlanTag, payload: ipv4 };
-}
-
-// ← response (status + the served page's one-line body).
-export function createHttpResponse(
-  srcMac: string, dstMac: string,
-  srcIp: string, dstIp: string,
-  srcPort: number, dstPort: number,
-  status: number, statusText: string, title: string,
-  ttl = 64, vlanTag: number | null = null
-): EthernetFrame {
-  const http: HttpInfo = { kind: "response", status, statusText, title };
-  const tcp: TcpPayload = { type: "tcp", srcPort, dstPort, flags: "ack", http };
+  const tcp: TcpPayload = { type: "tcp", srcPort, dstPort, flags, seq: 0, ack: 0, window: 8192, data: "", ...rest };
   const ipv4: Ipv4Payload = { type: "ipv4", srcIp, dstIp, ttl, protocol: 6, payload: tcp };
   return { id: nextFrameId(), srcMac, dstMac, etherType: 0x0800, vlanTag, payload: ipv4 };
 }
@@ -473,15 +455,16 @@ export function packetColumns(frame: EthernetFrame): PacketColumns {
     return { src, dst, protocol: "ICMP", info: "Time-to-live exceeded (Time to live exceeded in transit)", tone: "bad" };
   }
   if (p.type === "tcp") {
-    if (p.http) {
-      const info = p.http.kind === "request"
-        ? `${p.http.method} ${p.http.path} HTTP/1.1  (Host: ${p.http.host})`
-        : `HTTP/1.1 ${p.http.status} ${p.http.statusText}`;
-      const bad = p.http.kind === "response" && (p.http.status == null || p.http.status >= 400);
-      return { src, dst, protocol: "HTTP", info, tone: bad ? "bad" : "http" };
+    const again = p.note?.again ? "[Retransmission] " : "";
+    const http = httpIn(p.data);
+    if (http) {
+      const info = http.kind === "request"
+        ? `${http.method} ${http.path} HTTP/1.1  (Host: ${http.host ?? "?"})`
+        : `HTTP/1.1 ${http.status} ${http.statusText}`;
+      return { src, dst, protocol: "HTTP", info: again + info, tone: isHttpError(http) ? "bad" : "http" };
     }
-    const flags: Record<string, string> = { "syn": "[SYN]", "syn-ack": "[SYN, ACK]", "ack": "[ACK]", "rst": "[RST]" };
-    return { src, dst, protocol: "TCP", info: `${p.srcPort} → ${p.dstPort} ${flags[p.flags] || ""} Len=0`, tone: p.flags === "rst" ? "bad" : "tcp" };
+    const { seq, ack } = tcpNumbers(p);
+    return { src, dst, protocol: "TCP", info: `${again}${p.srcPort} → ${p.dstPort} [${tcpFlagText(p.flags)}] Seq=${seq}${ack != null ? ` Ack=${ack}` : ""} Win=${p.window} Len=${p.data.length}`, tone: isReset(p) ? "bad" : "tcp" };
   }
   if (p.type === "dns") {
     const id = `0x${p.id.toString(16).padStart(4, "0")}`;
@@ -515,12 +498,9 @@ export function frameLabel(frame: EthernetFrame): string {
       const labels: Record<string, string> = { discover: "DHCP Disc", offer: "DHCP Offer", request: "DHCP Req", ack: "DHCP ACK" };
       label = labels[p.messageType] || "DHCP";
     } else if (p.type === "tcp") {
-      if (p.http) {
-        label = p.http.kind === "request" ? "HTTP GET" : `HTTP ${p.http.status}`;
-      } else {
-        const labels: Record<string, string> = { "syn": "TCP SYN", "syn-ack": "TCP SYN-ACK", "ack": "TCP ACK", "rst": "TCP RST" };
-        label = labels[p.flags] || "TCP";
-      }
+      const http = httpIn(p.data);
+      label = http ? (http.kind === "request" ? `HTTP ${http.method}` : `HTTP ${http.status}`)
+        : p.data ? "TCP data" : { "syn": "TCP SYN", "syn-ack": "TCP SYN-ACK", "ack": "TCP ACK", "fin-ack": "TCP FIN", "rst": "TCP RST", "rst-ack": "TCP RST" }[p.flags];
     } else if (p.type === "dns") {
       label = p.op === "query" ? "DNS Query"
         : p.address ? "DNS Answer" : "DNS NXDOMAIN";
@@ -569,11 +549,9 @@ export function frameColor(frame: EthernetFrame): string {
   if (p.type === "rip") return "#c08457";     // tan (RIP)
   if (p.type === "dns") return p.op === "response" && !p.address ? "#ef4444" : "#22d3ee"; // cyan (NXDOMAIN red)
   if (p.type === "tcp") {
-    if (p.http) {
-      const bad = p.http.kind === "response" && (p.http.status == null || p.http.status >= 400);
-      return bad ? "#ef4444" : "#a3e635"; // lime (HTTP); red on a 4xx/5xx
-    }
-    return p.flags === "rst" ? "#ef4444" : "#fb923c"; // orange (RST red)
+    const http = httpIn(p.data);
+    if (http) return isHttpError(http) ? "#ef4444" : "#a3e635"; // lime (HTTP); red on a 4xx/5xx
+    return isReset(p) ? "#ef4444" : "#fb923c"; // orange (RST red)
   }
   if (p.type === "icmp" && p.icmpType === 8) return "#3b82f6"; // blue
   if (p.type === "icmp" && (p.icmpType === 11 || p.icmpType === 3)) return "#ef4444"; // red (TTL exceeded / unreachable)
@@ -639,7 +617,7 @@ export function frameCalloutLines(frame: EthernetFrame, prevFrame?: EthernetFram
     if (inner?.type === "tcp") {
       // A SYN-ACK echoes the handshake's ports (swapped from the SYN).
       const echoed = inner.flags === "syn-ack";
-      lines.push([{ t: `${String(inner.flags).toUpperCase()} ` }, { t: `:${inner.dstPort}`, changed: chg("dstPort"), echoed }, { t: ` ←:${inner.srcPort}`, changed: chg("srcPort"), echoed }]);
+      lines.push([{ t: `${inner.note?.again ? "again: " : ""}${inner.flags.toUpperCase()}${inner.data ? ` +${inner.data.length}` : ""} ` }, { t: `:${inner.dstPort}`, changed: chg("dstPort"), echoed }, { t: ` ←:${inner.srcPort}`, changed: chg("srcPort"), echoed }]);
     } else if (inner?.type === "dns") {
       // The response echoes the queried name; the address is the new answer.
       const echoed = inner.op === "response";

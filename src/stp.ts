@@ -15,6 +15,7 @@
  * event in that run instead. Derived fields are never serialised.
  * See docs/src/stp.md.
  */
+import { linkDelay } from "./run-clock";
 import type { Device, Link, StpPortInfo } from "./types";
 import { state, flushLearnedMacs } from "./state";
 import { linkedPortsFor, isPhysicalLink } from "./devices";
@@ -44,7 +45,6 @@ export function bridgePriority(device: Device): number {
 /** How a bridge id is written: priority, then base MAC. */
 export const bidText = (id: Bid): string => `${id.priority}.${id.mac}`;
 export const portName = (slot: number): string => `Ethernet${slot}`;
-const DEFAULT_LATENCY_MS = 10;
 
 export interface LiveTopology extends StpTopology {
   /** Each bridge's live ports to anything that is not a bridge: they forward at once. */
@@ -67,9 +67,8 @@ export function readTopology(): LiveTopology {
       if (!bridges.has(port.peer.id) || port.link.wireless) { edge.push(end.slot); return; }
       const other = half.get(port.link.id);
       if (!other) { half.set(port.link.id, end); return; }
-      const latency = Number(port.link.latency);
       const [a, b] = port.link.from === id ? [end, other] : [other, end];
-      wires.set(port.link.id, { id: port.link.id, a, b, latency: latency > 0 ? latency : DEFAULT_LATENCY_MS });
+      wires.set(port.link.id, { id: port.link.id, a, b, latency: linkDelay(port.link) });
     });
     edges.set(id, edge);
     names.push(`${id} ${bidText(bid)} ${edge.join()}`);

@@ -8,7 +8,8 @@ import { describe, it, expect, beforeAll, beforeEach } from "bun:test";
 import { state } from "../src/state";
 import { runSimulationHeadless } from "../src/engine";
 import { buildHttpEvents, parseHttpTarget } from "../src/simulation";
-import { packetColumns, createHttpRequest, createHttpResponse } from "../src/frame";
+import { packetColumns } from "../src/frame";
+import { createHttpRequest, createHttpResponse } from "./fixtures/http-segments";
 import { runConsoleScript, runConsoleCommand as exec, exportTopologyScript } from "../src/commands";
 import { registerNoopCallbacks, resetState } from "./helpers";
 

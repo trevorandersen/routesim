@@ -1,3 +1,5 @@
+import type { RunClock } from "./run-clock";
+import type { TcpRun } from "./tcp-run";
 import type { StpRun, StpOutcome } from "./stp-run";
 
 export type DeviceType = "computer" | "laptop" | "kali" | "server" | "switch" | "router" | "firewall" | "hub" | "access-point" | "internet" | "ids" | "attacker" | "lan" | "group";
@@ -669,19 +671,46 @@ export interface IcmpPayload {
   original?: IcmpOriginal;    // errors (11/3) carry the offending datagram's summary
 }
 
-export type TcpFlags = "syn" | "syn-ack" | "ack" | "rst";
+export type TcpFlags = "syn" | "syn-ack" | "ack" | "fin-ack" | "rst" | "rst-ack";
 
 export interface TcpPayload {
   type: "tcp";
   srcPort: number;
   dstPort: number;
   flags: TcpFlags;
-  http?: HttpInfo;   // HTTP application data carried on an established (ACK) segment
+  seq: number;       // the first octet's sequence number (32 bits)
+  ack: number;       // the next one expected; means nothing unless the flags include ACK
+  window: number;    // how many more octets the sender can take
+  data: string;      // octets, one character (0–255) each (transport/wire.ts)
+  note?: TcpNoteOnWire;
 }
 
-// HTTP/1.1 application data on a TCP segment — a GET request or its response.
-// Carried on a flags:"ack" segment (data on the established connection), so the
-// packet list shows it as HTTP rather than a bare ACK.
+// What the simulator writes beside a segment, for the reader only: nothing that
+// receives a segment may decide anything by it. It crosses routers and NAT with
+// the segment, which is how the far end of a connection is recognised when a
+// result is reported.
+export interface TcpNoteOnWire {
+  by: string;          // the device that sent it (a firewall that answers for another device leaves this out)
+  conn?: string;       // the connection, at the end that sent it
+  iss?: number;        // the initial sequence numbers, to show relative ones
+  irs?: number;
+  again?: boolean;     // a retransmission
+  piece?: string;      // "syn", "ack:1", "data:2", … on its first sending: what `lose` names
+}
+
+// How a run's own connection is to be made (console `stream`, `lose`): kept
+// with the run, never with the network.
+export interface ConnectionPlan {
+  text?: string;       // octets to send (mode "stream")
+  mss?: number;        // the most data the client puts in one segment
+  // Pieces to lose once each: from the client "syn", "ack:1", "data:2", "fin";
+  // from the server "syn-ack", "server-ack:1", "reply:1", "server-fin". No
+  // number means the first, and ":all" every one, retransmissions included.
+  lose?: string[];
+}
+
+// An HTTP/1.1 message as read from the octets of a TCP stream, or from one
+// segment of it (services/http.ts) — a GET request or its response.
 export interface HttpInfo {
   kind: "request" | "response";
   method?: string;       // request: "GET"
@@ -1001,7 +1030,7 @@ export type SimMode = SimulationState["mode"];
 
 export interface SimulationState {
   status: "idle" | "running" | "paused" | "done";
-  mode: "ping" | "dhcp" | "tcp" | "dns" | "http" | "associate" | "dot1x" | "stp" | "ospf" | "rip" | "attack";
+  mode: "ping" | "dhcp" | "tcp" | "dns" | "http" | "associate" | "dot1x" | "stp" | "ospf" | "rip" | "attack" | "stream";
   events: SimEvent[];
   log: SimLogEntry[];
   capture: CaptureEntry[];   // packet list (animated runs only; capped)
@@ -1032,7 +1061,9 @@ export interface SimulationState {
   refusedBy: string | null;
   pingTimeExceeded: boolean;         // the last answer was an ICMP Time-Exceeded
   pingUnreachableFrom: string | null; // who answered with an ICMP Destination Unreachable (a REJECT), if anyone
-  tcpSuccess: boolean;               // three-way handshake completed (mode "tcp"/"http")
+  tcp: TcpRun;                       // every TCP connection of the run, at both ends, and what the origin's came to
+  clock: RunClock | null;            // virtual time, in the runs that have timers (TCP); null in the others
+  tcpSuccess: boolean;               // three-way handshake completed at BOTH ends (modes "tcp", "http", "stream")
   tcpRefused: boolean;               // destination answered RST (port closed)
   tcpTargetPort: number | null;
   // HTTP (mode "http"): the GET path, and the response once it arrives.
@@ -1045,7 +1076,7 @@ export interface SimulationState {
   dnsName: string | null;            // name being resolved (DNS flows and ping/tcp/http-by-name)
   dnsQuery: DnsQueryRecord | null;   // the query this run's client sent on the wire: what an answer must match
   dnsResolvedIp: string | null;      // the answer, once the DNS response arrives
-  resolveThen: "ping" | "tcp" | "http" | null; // follow-on flow the origin starts after resolution
+  resolveThen: "ping" | "tcp" | "http" | "stream" | null; // follow-on flow the origin starts after resolution
   dhcpOfferTaken: boolean;           // client accepted an Offer (ignore competing servers)
   dhcpSuccess: boolean;
   dhcpAssignedIp: string | null;

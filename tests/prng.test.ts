@@ -4,6 +4,7 @@
  * ephemeral, protocol-visible values (TCP source ports, DHCP ids) reproducible —
  * which is what makes the saved-capture Compare a true before/after diff.
  */
+import { runSimulationHeadless } from "../src/engine";
 import { describe, it, expect, beforeAll, beforeEach, afterEach } from "bun:test";
 import { state } from "../src/state";
 import { setSeedOverride, getSeedOverride, seedSimRng, currentSimSeed, simRandomInt, seedLossRng, lossRandom } from "../src/prng";
@@ -56,24 +57,24 @@ describe("prng — end-to-end reproducibility", () => {
     return state.devices.find(d => d.name === "PC1")!;
   }
 
-  // The SYN's ephemeral source port, wherever the builder parked it.
-  function synPort(setup: any): number | undefined {
-    const frames = [
-      ...setup.events.map((e: any) => e.frame),
-      ...Object.values(setup.pendingArp || {}).flat() as any[],
-    ];
-    const syn = frames.find((f: any) => f?.payload?.type === "ipv4" && f.payload.payload?.type === "tcp");
-    return syn?.payload.payload.srcPort;
+  // The source port and initial sequence number of the SYN a run sends.
+  function syn(source: any): { srcPort: number; seq: number } {
+    const setup = buildConnectEvents(source, "192.168.1.20", 80);
+    if (typeof setup === "string") throw new Error(setup);
+    const { trace } = runSimulationHeadless(setup, source.id, "192.168.1.20", "tcp", 80, undefined, { trace: true });
+    const found = trace!.map(row => row.frame.payload).find(p => p.type === "ipv4" && p.payload.type === "tcp") as any;
+    return { srcPort: found.payload.srcPort, seq: found.payload.seq };
   }
 
-  it("a pinned seed makes a TCP connect's source port reproducible", () => {
+  it("a pinned seed makes a TCP connect's source port and sequence numbers reproducible", () => {
     const pc1 = segment();
     setSeedOverride(777);
-    const p1 = synPort(buildConnectEvents(pc1, "192.168.1.20", 80));
+    const first = syn(pc1);
     setSeedOverride(777);                          // same pin
-    const p2 = synPort(buildConnectEvents(pc1, "192.168.1.20", 80));
-    expect(p1).toBeGreaterThanOrEqual(30000);
-    expect(p2).toBe(p1);                           // identical run → identical port
+    expect(syn(pc1)).toEqual(first);               // identical run → identical numbers
+    expect(first.srcPort).toBeGreaterThanOrEqual(30000);
+    setSeedOverride(778);
+    expect(syn(pc1)).not.toEqual(first);
   });
 
   it("the builder records the seed it used (for reproducing a default run)", () => {

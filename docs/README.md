@@ -36,7 +36,7 @@ It is a single-page app with **no framework and no runtime dependencies** — it
 | `src/handlers/` | [engine.md](src/engine.md) | Per-device frame processing: host, switch, router, NAT, firewall, DHCP, 802.11/802.1X |
 | `src/routing.ts` | [engine.md](src/engine.md) | Routing table (connected, static, OSPF, RIP), longest-match lookup, RIP convergence |
 | `src/ospf.ts` | [ospf.md](src/ospf.md) | OSPF: adjacencies, shortest paths by cost, areas and the backbone, the neighbour table |
-| `src/clock.ts` | [scheduler.md](src/scheduler.md) | Virtual time: a queue of events ordered by when they are due |
+| `src/clock.ts`, `src/run-clock.ts` | [scheduler.md](src/scheduler.md) | Virtual time: a queue of events ordered by when they are due, and the clock of a TCP run |
 | `src/stp.ts`, `src/stp-bridge.ts`, `src/stp-network.ts`, `src/stp-run.ts` | [stp.md](src/stp.md) | Spanning Tree (802.1D): switches that elect their own root by exchanging BPDUs, and the run that shows it |
 | `src/snort.ts` | [ids.md](src/ids.md) | Snort rule parsing/matching for the passive IDS sensor (+ SPAN port mirroring) |
 | `src/packet-filter.ts` | [packet-filter.md](src/packet-filter.md) | Sim-log packet-list display filter: protocol tokens + a Wireshark-style expression grammar |
@@ -63,6 +63,7 @@ It is a single-page app with **no framework and no runtime dependencies** — it
 | `src/ribbon.ts` | [src/ribbon.md](src/ribbon.md) | Tabbed ribbon: tab switching + dynamic scenario buttons |
 | `src/tokenize.ts` | [tokenize.md](src/tokenize.md) | Quote-aware tokenizer for the command language, and its `quoteArg` inverse |
 | `src/transport/wire.ts` | [transport.md](src/transport.md) | UDP datagrams, and the one reader of transport ports |
+| `src/transport/tcp.ts`, `src/transport/endpoint.ts`, `src/services/`, `src/tcp-run.ts`, `src/handlers/tcp.ts` | [tcp.md](src/tcp.md) | TCP connections with state at each end, the programs that use them, `stream` and `sockets` |
 | `src/prng.ts` | [prng.md](src/prng.md) | Seeded per-run PRNG for ephemeral ports and transaction ids |
 | `src/help.ts` | [help.md](src/help.md) | The in-app Help → Guide reference for every device type and setting |
 | `src/diagnostics.ts` | [testing.md](testing.md) | Read-only model invariants (`diagnoseState`), behind `routesim.diagnose()` and the lifecycle tests |

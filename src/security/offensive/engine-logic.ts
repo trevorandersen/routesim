@@ -52,7 +52,7 @@ export function processAttacker(device: Device, frame: EthernetFrame, fromDevice
         if (!sim.scanOpen.includes(inner.srcPort)) { sim.scanOpen.push(inner.srcPort); ctx.logStep(device, "sim-attack", `${ipv4.srcIp}:${inner.srcPort} open (SYN-ACK)`); }
         return [];   // half-open scan: don't complete the handshake
       }
-      if (inner.type === "tcp" && inner.flags === "rst") {
+      if (inner.type === "tcp" && (inner.flags === "rst" || inner.flags === "rst-ack")) {
         if (!sim.scanClosed.includes(inner.srcPort)) sim.scanClosed.push(inner.srcPort);
         return [];
       }

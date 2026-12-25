@@ -10,7 +10,7 @@
 import { describe, it, expect, beforeAll, beforeEach } from "bun:test";
 import { state, flushLearnedMacs } from "../src/state";
 import { getDevice, linkedPortsFor, connectedIds, linkById, linkAuthorizedForData } from "../src/devices";
-import { l2Reachable, getVlanForDevice, buildPingEvents, type PingSetup } from "../src/simulation";
+import { l2Reachable, getVlanForDevice, buildPingEvents, buildConnectEvents, buildStreamEvents, type PingSetup } from "../src/simulation";
 import { buildScanEvents } from "../src/security/offensive/attacks";
 import { runConsoleScript } from "../src/commands";
 import { isTrunkLink } from "../src/canvas";
@@ -1073,3 +1073,34 @@ function routerMac(routerIdx: number, ifaceIdx: number): string {
   const hex = (n: number) => n.toString(16).padStart(2, "0").toUpperCase();
   return `02:${hex(routerIdx + 0xB0)}:00:00:${hex(ifaceIdx + 1)}:01`;
 }
+
+// ── TCP: whole headless runs, with their clock, both ends and the programs ───
+
+describe("bench: TCP", () => {
+  const results: BenchResult[] = [];
+  beforeEach(() => {
+    resetState();
+    runConsoleScript("add computer A\nadd router R\nadd server B\nlink A R\nlink R B\ninterface R A ip 10.0.0.254/24\ninterface R B ip 10.0.1.254/24\nip A 10.0.0.1/24\nip B 10.0.1.2/24\ngateway A 10.0.0.254\ngateway B 10.0.1.254");
+    runConsoleScript("run ping A B");   // warm ARP
+  });
+
+  it("headless handshake, warm ARP — across a router", () => {
+    const a = state.devices[0];
+    results.push(bench("headless TCP handshake — warm", () => {
+      runSimulationHeadless(buildConnectEvents(a, "10.0.1.2", 80) as PingSetup, a.id, "10.0.1.2", "tcp", 80);
+    }, { budget: 1000, warmup: 50, minTime: 1000 }));
+    expect(state.simulation.tcpSuccess).toBe(true);
+    expect(results[results.length - 1].passed).toBe(true);
+  });
+
+  it("headless transfer — 16 KiB there and back, one segment lost", () => {
+    const a = state.devices[0], text = "0123456789abcdef".repeat(1024);
+    results.push(bench("headless TCP transfer — 16 KiB echoed", () => {
+      runSimulationHeadless(buildStreamEvents(a, "10.0.1.2", 7, { text, lose: ["data:9"] }) as PingSetup, a.id, "10.0.1.2", "stream", 7);
+    }, { budget: 8000, warmup: 20, minTime: 1000 }));
+    expect(state.simulation.tcp.outcome!.transfer!.echoed).toBe(true);
+    expect(results[results.length - 1].passed).toBe(true);
+  });
+
+  it("prints results", () => { if (results.length) printResults(results); });
+});

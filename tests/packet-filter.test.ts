@@ -4,6 +4,7 @@
  * field comparisons, CIDR), and the three-dimension applyLogFilter combinator.
  * Pure logic — no DOM, no engine.
  */
+import { encodeRequest, encodeResponse } from "../src/services/http";
 import { describe, it, expect } from "bun:test";
 import {
   frameMatchesToken, presentTokens, compileFilter, applyLogFilter, isFilterActive,
@@ -132,9 +133,9 @@ describe("MACsec rows are opaque to inner IP/L4 filter predicates (R97)", () => 
 
 // R100: the packet list labels rows HTTP, but there was no `http` keyword or chip.
 describe("http — a filter keyword and a chip for the rows the list calls HTTP (R100)", () => {
-  const httpGet = frame(ipv4({ type: "tcp", srcPort: 5000, dstPort: 80, flags: "ack", http: { kind: "request", method: "GET", path: "/", host: "web" } }));
-  const http200 = frame(ipv4({ type: "tcp", srcPort: 80, dstPort: 5000, flags: "ack", http: { kind: "response", status: 200, statusText: "OK", title: "Home" } }, "10.0.0.2", "10.0.0.1"));
-  const plainAck = frame(ipv4({ type: "tcp", srcPort: 5000, dstPort: 80, flags: "ack" }));
+  const httpGet = frame(ipv4({ type: "tcp", srcPort: 5000, dstPort: 80, flags: "ack", data: encodeRequest("/", "web") }));
+  const http200 = frame(ipv4({ type: "tcp", srcPort: 80, dstPort: 5000, flags: "ack", data: encodeResponse(200, "OK", "Home") }, "10.0.0.2", "10.0.0.1"));
+  const plainAck = frame(ipv4({ type: "tcp", srcPort: 5000, dstPort: 80, flags: "ack", data: "" }));
 
   it("matches a request and a response, not the handshake around them", () => {
     expect(frameMatchesToken(row(httpGet), "http")).toBe(true);

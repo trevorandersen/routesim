@@ -8,7 +8,7 @@
  * devices, no handlers (tests/architecture.test.ts holds it to that).
  * See docs/src/transport.md.
  */
-import type { Ipv4Payload, IcmpOriginal, UdpBody, UdpDatagram, IcmpPayload, TcpPayload, OspfPayload } from "../types";
+import type { Ipv4Payload, IcmpOriginal, UdpBody, UdpDatagram, IcmpPayload, TcpPayload, TcpFlags, OspfPayload } from "../types";
 
 export const DNS_PORT = 53;
 export const DHCP_SERVER_PORT = 67;
@@ -55,3 +55,21 @@ export function icmpOriginalOf(ipv4: Ipv4Payload): IcmpOriginal | undefined {
   const ports = transportTuple(ipv4);
   return ports ? { srcIp: ipv4.srcIp, dstIp: ipv4.dstIp, proto: ports.protocol, flowId: ports.srcPort, dstPort: ports.dstPort } : undefined;
 }
+
+// ─── Octets ──────────────────────────────────────────────────────────────────
+
+/** Text as the octets a wire carries (UTF-8), one character (0–255) for each:
+ *  it slices, joins and compares like the byte stream it is, and survives JSON. */
+export function octets(text: string): string {
+  let out = "";
+  for (const byte of new TextEncoder().encode(text)) out += String.fromCharCode(byte);
+  return out;
+}
+
+/** The text a run of octets spells. A character cut in half shows as U+FFFD. */
+export function textOf(data: string): string {
+  return new TextDecoder().decode(Uint8Array.from(data, ch => ch.charCodeAt(0)));
+}
+
+/** A TCP header's flags as they are usually written: "SYN, ACK". */
+export const tcpFlagText = (flags: TcpFlags): string => flags.toUpperCase().replace("-", ", ");

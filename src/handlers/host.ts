@@ -10,14 +10,15 @@ import { state } from "../state";
 import { assignIpv4 } from "../devices";
 import { normaliseDhcpLeases } from "../normalise";
 import { sameSubnet, prefixOf, setPrefix, hostRoute, normaliseMacAddress } from "../utils";
-import { createArpRequest, createArpReply, createIcmpEchoRequest, createIcmpEchoReply, createIcmpDestUnreachable, icmpOriginalOf, createDhcpOffer, createDhcpRequest, createDhcpAck, createTcpSegment, createHttpRequest, createHttpResponse, createDnsResponse, BROADCAST_MAC, frameLabel } from "../frame";
+import { createArpRequest, createArpReply, createIcmpEchoRequest, createIcmpEchoReply, createIcmpDestUnreachable, icmpOriginalOf, createDhcpOffer, createDhcpRequest, createDhcpAck, createDnsResponse, BROADCAST_MAC, frameLabel } from "../frame";
 import { applicationOf, transportTuple, DNS_PORT } from "../transport/wire";
-import { ephemeralPort } from "../prng";
 import { hostnameToIp } from "../simulation";
 import { forwardIntercepted, recordArpPoison } from "../security/offensive/engine-logic";
 import type { AttackContext } from "../security/offensive/engine-logic";
 import { logStep, hostNicDropsTagged, hostNicDropsForeign, learnArp, learnOnLinkArp, hostReplyPath, emitHostReply, hostHasReturnRoute } from "./shared";
 import type { OutgoingFrame } from "./shared";
+import { openConnection, receiveTcp, segmentLeft, tcpUnreachable } from "./tcp";
+import type { TcpFlow } from "./tcp";
 import { allocateServerDhcpIp } from "./dhcp";
 import { handleDot11, handleDot1x } from "./access";
 
@@ -73,6 +74,7 @@ export function processAtComputer(device: Device, frame: EthernetFrame, fromDevi
           pf.dstMac = arp.senderMac;
           logStep(device, "sim-icmp", `Sending deferred ${frameLabel(pf)} to ${arp.senderIp}`);
           if (fromDeviceId) outgoing.push({ frame: pf, toDeviceId: fromDeviceId });
+          segmentLeft(device, pf);
         }
         delete sim.pendingArp[pendingKey];
       }
@@ -150,77 +152,13 @@ export function processAtComputer(device: Device, frame: EthernetFrame, fromDevi
         if (device.id === sim.originDeviceId && ours) {
           sim.pingUnreachableFrom = ipv4.srcIp;
           logStep(device, "sim-icmp", `Received ICMP Destination Unreachable from ${ipv4.srcIp}`);
+          tcpUnreachable(device, quoted);
         }
       }
     } else if (ipv4.payload.type === "tcp") {
       const tcp = ipv4.payload as TcpPayload;
       if (ipv4.dstIp !== config.ipv4Address) return outgoing; // not for us
-      if (tcp.flags === "syn") {
-        if (!hostHasReturnRoute(config, ipv4.srcIp)) {
-          logStep(device, "sim-drop", `Cannot answer ${ipv4.srcIp} — no route (no default gateway)`);
-          return outgoing;
-        }
-        // Listener model: no openPorts list = accept on any port; otherwise RST.
-        const listening = !Array.isArray(config.openPorts) || config.openPorts.includes(tcp.dstPort);
-        learnOnLinkArp(config, ipv4.srcIp, frame.srcMac);
-        if (listening) {
-          logStep(device, "sim-tcp", `TCP SYN on port ${tcp.dstPort} — sending SYN-ACK`);
-          sim.answeredBy = device.id;
-          emitHostReply(device, config, hostReplyPath(config, ipv4.srcIp, frame.srcMac),
-            dstMac => createTcpSegment(config.macAddress || "", dstMac, config.ipv4Address || "", ipv4.srcIp, tcp.dstPort, tcp.srcPort, "syn-ack", 64, frame.vlanTag),
-            fromDeviceId, outgoing, frame.vlanTag);
-        } else {
-          logStep(device, "sim-drop", `TCP SYN on closed port ${tcp.dstPort} — sending RST`);
-          sim.answeredBy = device.id;
-          emitHostReply(device, config, hostReplyPath(config, ipv4.srcIp, frame.srcMac),
-            dstMac => createTcpSegment(config.macAddress || "", dstMac, config.ipv4Address || "", ipv4.srcIp, tcp.dstPort, tcp.srcPort, "rst", 64, frame.vlanTag),
-            fromDeviceId, outgoing, frame.vlanTag);
-        }
-      } else if (tcp.flags === "syn-ack") {
-        logStep(device, "sim-tcp", `TCP SYN-ACK from ${ipv4.srcIp}:${tcp.srcPort} — sending ACK (connection established)`);
-        if (device.id === sim.originDeviceId) {
-          sim.tcpSuccess = true;
-          sim.pingResponderIp = ipv4.srcIp;
-          sim.responderId = sim.answeredBy;
-        }
-        outgoing.push({ frame: createTcpSegment(config.macAddress || "", frame.srcMac, config.ipv4Address || "", ipv4.srcIp, tcp.dstPort, tcp.srcPort, "ack", 64, frame.vlanTag), toDeviceId: fromDeviceId! });
-        // HTTP: once the connection is up, the client immediately sends its GET.
-        if (sim.mode === "http" && device.id === sim.originDeviceId) {
-          const host = sim.dnsName || ipv4.srcIp;
-          logStep(device, "sim-tcp", `HTTP GET ${sim.httpPath} (Host: ${host})`);
-          outgoing.push({ frame: createHttpRequest(config.macAddress || "", frame.srcMac, config.ipv4Address || "", ipv4.srcIp, tcp.dstPort, tcp.srcPort, sim.httpPath, host, 64, frame.vlanTag), toDeviceId: fromDeviceId! });
-        }
-      } else if (tcp.flags === "rst") {
-        if (device.id === sim.originDeviceId) {
-          sim.tcpRefused = true;
-          sim.refusedBy = sim.answeredBy;
-          logStep(device, "sim-drop", `TCP RST from ${ipv4.srcIp}:${tcp.srcPort} — connection refused`);
-        }
-      } else if (tcp.flags === "ack" && tcp.http?.kind === "request") {
-        // Server side: an HTTP GET arrived on the established connection. The web
-        // service listens on port 80 — a GET to any other (open) port goes
-        // unanswered, like connecting to a port with no HTTP server behind it.
-        if (config.httpEnabled && tcp.dstPort === 80) {
-          const title = config.httpTitle || `${device.name} — RouteSim web server`;
-          logStep(device, "sim-tcp", `HTTP ${tcp.http.method} ${tcp.http.path} → 200 OK`);
-          sim.answeredBy = device.id;
-          emitHostReply(device, config, hostReplyPath(config, ipv4.srcIp, frame.srcMac), dstMac => createHttpResponse(config.macAddress || "", dstMac, config.ipv4Address || "", ipv4.srcIp, tcp.dstPort, tcp.srcPort, 200, "OK", title, 64, frame.vlanTag), fromDeviceId, outgoing, frame.vlanTag);
-        } else {
-          logStep(device, "sim-drop", `HTTP ${tcp.http.method} ${tcp.http.path} on port ${tcp.dstPort} — no web service (no response)`);
-        }
-      } else if (tcp.flags === "ack" && tcp.http?.kind === "response") {
-        // Client side: the HTTP response came back.
-        if (device.id === sim.originDeviceId) {
-          sim.responderId = sim.answeredBy;
-          sim.httpStatus = tcp.http.status ?? null;
-          sim.httpStatusText = tcp.http.statusText ?? null;
-          sim.httpServerTitle = tcp.http.title ?? null;
-          sim.httpSuccess = (tcp.http.status ?? 0) >= 200 && (tcp.http.status ?? 0) < 300;
-          logStep(device, "sim-tcp", `HTTP ${tcp.http.status} ${tcp.http.statusText} from ${ipv4.srcIp}`);
-        }
-      } else if (tcp.flags === "ack") {
-        logStep(device, "sim-tcp", `TCP ACK from ${ipv4.srcIp} — handshake complete`);
-      }
+      receiveTcp(device, ipv4, tcp, frame, fromDeviceId, outgoing);
     } else if (message.type === "dns") {
       const dns = message;
       if (ipv4.dstIp !== config.ipv4Address) return outgoing; // not for us
@@ -333,13 +271,13 @@ function takeDnsAnswer(device: Device, config: DeviceConfig, name: string, addre
 // only once a nameserver had answered (above). The second way used to ARP for
 // the host's own address, which nobody answers, so `ping A` from A failed with
 // Instant DNS off and succeeded with it on (reviews D14, R5). The outcome is
-// the one the host would have given a neighbour: the same listener and web
-// service rules as the TCP branches above, and for a lookup ("dns": the host is
+// the one the host would have given a neighbour: a connection has the same two
+// ends and the same programs (openConnection, tcp.ts), and for a lookup ("dns": the host is
 // its own nameserver) the same DNS service rules as processAtServer.
 //
 // Only a lookup can lead on to something that does use the wire: the frames
 // that open the flow it was for are returned, for the caller to send.
-export function answerOwnAddress(device: Device, flow: "ping" | "tcp" | "http" | "dns", port: number | null): EthernetFrame[] {
+export function answerOwnAddress(device: Device, flow: "ping" | "dns" | TcpFlow, port: number | null): EthernetFrame[] {
   const sim = state.simulation;
   const config = device.config;
   const ip = config.ipv4Address || "";
@@ -365,28 +303,7 @@ export function answerOwnAddress(device: Device, flow: "ping" | "tcp" | "http" |
     logStep(device, "sim-icmp", `${own} — answered by ${device.name} itself, nothing is sent on the wire`);
     return [];
   }
-  const to = port ?? 80;
-  if (Array.isArray(config.openPorts) && !config.openPorts.includes(to)) {
-    sim.tcpRefused = true;
-    sim.refusedBy = device.id;
-    logStep(device, "sim-drop", `${own}, and port ${to} on it is closed — connection refused by ${device.name} itself, nothing is sent on the wire`);
-    return [];
-  }
-  sim.tcpSuccess = true;
-  sim.pingResponderIp = ip;
-  sim.responderId = device.id;
-  logStep(device, "sim-tcp", `${own} — connected to port ${to} on ${device.name} itself, nothing is sent on the wire`);
-  if (flow !== "http") return [];
-  if (!config.httpEnabled || to !== 80) {
-    logStep(device, "sim-drop", `HTTP GET ${sim.httpPath} on port ${to} — no web service (no response)`);
-    return [];
-  }
-  sim.httpStatus = 200;
-  sim.httpStatusText = "OK";
-  sim.httpServerTitle = config.httpTitle || `${device.name} — RouteSim web server`;
-  sim.httpSuccess = true;
-  logStep(device, "sim-tcp", `HTTP GET ${sim.httpPath} → 200 OK, from ${device.name} itself`);
-  return [];
+  return openConnection(device, ip, port ?? 80, flow);
 }
 
 // After a DNS answer, the origin host starts the flow it resolved the name
@@ -395,7 +312,7 @@ export function answerOwnAddress(device: Device, flow: "ping" | "tcp" | "http" |
 // a gateway outside the host's subnet (consolidation review 1) — with the real
 // frame buffered behind an ARP request when the MAC is unknown. A string is the
 // refusal, worded as the builders word it.
-function buildFollowOnFrames(device: Device, config: DeviceConfig, dstIp: string, then: "ping" | "tcp" | "http", port: number | null, vlanTag: number | null): EthernetFrame[] | string {
+function buildFollowOnFrames(device: Device, config: DeviceConfig, dstIp: string, then: "ping" | TcpFlow, port: number | null, vlanTag: number | null): EthernetFrame[] | string {
   const sim = state.simulation;
   // The origin host just received a DNS answer addressed to it, so both are set
   // (the `|| ""` is the same fallback the other host handlers use).
@@ -404,11 +321,8 @@ function buildFollowOnFrames(device: Device, config: DeviceConfig, dstIp: string
   const route = hostRoute(config, dstIp);
   if (route.via === "unreachable") return `Network is unreachable (${route.reason})`;
   const nextHopIp = route.via === "local" ? dstIp : route.nextHop;   // "local" is answered before this is asked (takeDnsAnswer)
-  const srcPort = ephemeralPort();
-  // tcp and http both open with a SYN (HTTP sends its GET once established); ping is ICMP.
-  const make = (dstMac: string) => then === "ping"
-    ? createIcmpEchoRequest(srcMac, dstMac, srcIp, dstIp, 64, vlanTag)
-    : createTcpSegment(srcMac, dstMac, srcIp, dstIp, srcPort, port ?? 80, "syn", 64, vlanTag);
+  if (then !== "ping") return openConnection(device, dstIp, port ?? 80, then);
+  const make = (dstMac: string) => createIcmpEchoRequest(srcMac, dstMac, srcIp, dstIp, 64, vlanTag);
   const arpEntry = (config.arpTable || []).find((e) => e.ipv4Address === nextHopIp);
   if (arpEntry) return [make(arpEntry.macAddress)];
   const pendingKey = `${device.id}:${nextHopIp}`;

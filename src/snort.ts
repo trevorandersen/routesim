@@ -19,9 +19,10 @@
  *
  * Out of scope (documented): pcre, byte_test, flow, thresholds, rule variables.
  */
+import { httpIn } from "./services/http";
 import type { EthernetFrame, Ipv4Payload, HttpInfo } from "./types";
 import { cidrContains, isValidIpv4 } from "./utils";
-import { applicationOf, transportTuple } from "./transport/wire";
+import { applicationOf, transportTuple, textOf } from "./transport/wire";
 
 export interface SnortRule {
   raw: string;
@@ -172,7 +173,7 @@ interface FrameCtx {
   content?: string;   // the buffer a `content:` option matches — a DNS query name or the HTTP request line / response
 }
 
-const TCP_FLAG_LETTERS: Record<string, string> = { "syn": "S", "syn-ack": "SA", "ack": "A", "rst": "R" };
+const TCP_FLAG_LETTERS: Record<string, string> = { "syn": "S", "syn-ack": "SA", "ack": "A", "fin-ack": "FA", "rst": "R", "rst-ack": "RA" };
 
 // The text a `content:` rule matches against an HTTP segment: the request line
 // plus Host for a GET, or the status and served title for a response. Optional
@@ -194,7 +195,7 @@ function frameCtx(frame: EthernetFrame): FrameCtx | null {
   };
   const ports = transportTuple(ipv4);
   if (ports) { ctx.srcPort = ports.srcPort; ctx.dstPort = ports.dstPort; }
-  if (inner.type === "tcp") { ctx.flags = TCP_FLAG_LETTERS[inner.flags] || ""; if (inner.http) ctx.content = httpContentBuffer(inner.http); }
+  if (inner.type === "tcp") { ctx.flags = TCP_FLAG_LETTERS[inner.flags] || ""; const http = httpIn(inner.data); if (inner.data) ctx.content = http ? httpContentBuffer(http) : textOf(inner.data); }
   else if (inner.type === "icmp") { ctx.icmpType = inner.icmpType; }
   else if (inner.type === "dns") { ctx.content = inner.name; }
   return ctx;

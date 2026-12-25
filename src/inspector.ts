@@ -2,8 +2,12 @@ import type { Device, Link, DeviceType, EthernetFrame, CaptureEntry, ExplainLine
 import { state, sync, pushUndo, captureUndoOnFocus, captureUndoOnFocusWithin, linksChanged, editCount } from "./state";
 import { DEVICE_SPECS, isHost, offersTerminal, defaultPortCount } from "./device-registry";
 import { dom } from "./dom";
-import { dhcpXidText, ospfLsaText, ospfLsaDetail, ospfSeqText, ospfDbdFlags, ripEntryText } from "./frame";
-import { applicationOf, UDP_SERVICE_NAMES } from "./transport/wire";
+import { dhcpXidText, ospfLsaText, ospfLsaDetail, ospfSeqText, ospfDbdFlags, ripEntryText, tcpNumbers } from "./frame";
+import { applicationOf, UDP_SERVICE_NAMES, tcpFlagText } from "./transport/wire";
+import { httpIn } from "./services/http";
+import { quoted } from "./services/tcp-apps";
+import { connectionsOf, farEndOf, findConnection, stateText } from "./tcp-run";
+import type { TcpEnd } from "./tcp-run";
 import { explainCapture, explanationSummary, EDITED_SINCE } from "./explain";
 import { escapeHtml, isValidIpv4, intToIpv4, isValidMac, normaliseMacAddress, randomMac, parseIpv4Token, prefixOf, setPrefix, networkOf, normaliseSsid, normaliseWifiPassword, mutationText, clampFirewallPortCount, FIREWALL_PORT_RANGE } from "./utils";
 import { ensureConfig, normaliseVlans, normaliseDnsRecords, normaliseDhcpLeases, normaliseRadiusUsers } from "./normalise";
@@ -1111,6 +1115,37 @@ export function renderWhy(frame: EthernetFrame): string {
     </section>`;
 }
 
+// The two ends of the connection an inspected segment belongs to, as they are
+// now: what each has sent and heard, side by side, because they need not agree.
+// Only for the run in the simulator: an archived packet's connection is gone.
+export function renderTcpEnds(frame: EthernetFrame): string {
+  const segment = frame.payload.type === "ipv4" ? frame.payload.payload : null;
+  const run = state.simulation.tcp;
+  if (segment?.type !== "tcp" || !segment.note?.conn || !findConnection(run, segment.note.conn)) return "";
+  const sender = connectionsOf(run).find(end => end.connection === segment.note!.conn)!;
+  const other = farEndOf(run, sender);
+  const ends = [sender, other].sort((a, b) => Number(b?.connection === run.flow?.client) - Number(a?.connection === run.flow?.client));
+  const now = state.simulation.clock?.now ?? 0;
+  const rows: [string, (end: TcpEnd) => string][] = [
+    ["State", stateText],
+    ["Sent", end => `${end.sent} byte${end.sent === 1 ? "" : "s"}${end.unacknowledged ? `, ${end.unacknowledged} not acknowledged` : ""}`],
+    ["Received", end => `${end.received} byte${end.received === 1 ? "" : "s"}${end.early ? `, and ${end.early} held after a gap` : ""}`],
+    ["Room for", end => `${end.window} bytes`],
+    ["Sent again", end => `${end.resent} segment${end.resent === 1 ? "" : "s"}`],
+    ["Waiting", end => end.timer ? `sends again in ${Math.max(0, end.timer.at - now) / 1000} s` : "for nothing"],
+  ];
+  const cell = (end: TcpEnd | null, show: (end: TcpEnd) => string) => escapeHtml(end ? show(end) : "—");
+  return `
+    <section class="tcp-ends" id="tcpEnds" aria-label="The two ends of this connection">
+      <h4 class="why-title">The two ends${state.simulation.status === "done" ? ", when the run ended" : ", now"}</h4>
+      <table class="tcp-ends-table">
+        <thead><tr><td></td>${ends.map(end => `<th scope="col">${escapeHtml(end?.device ?? "The other end")}</th>`).join("")}</tr></thead>
+        <tbody>${rows.map(([name, show]) => `<tr><th scope="row">${name}</th>${ends.map(end => `<td>${cell(end, show)}</td>`).join("")}</tr>`).join("")}</tbody>
+      </table>
+      ${other ? "" : `<p class="why-then">No other end yet: no host has taken this SYN.</p>`}
+    </section>`;
+}
+
 export function renderFramePanel(frame: EthernetFrame): void {
   const etherTypeLabel: Record<number, string> = {
     0x0806: "0x0806 (ARP)", 0x0800: "0x0800 (IPv4)",
@@ -1158,14 +1193,19 @@ export function renderFramePanel(frame: EthernetFrame): void {
         rows.push(["Original datagram", `${inner.original.proto.toUpperCase()} ${inner.original.srcIp} → ${inner.original.dstIp} (${inner.original.proto === "icmp" ? `sequence ${inner.original.flowId}` : `ports ${inner.original.flowId} → ${inner.original.dstPort ?? "?"}`})`]);
       }
     } else if (inner.type === "tcp") {
-      rows.push(["Src port", String(inner.srcPort)], ["Dst port", String(inner.dstPort)], ["TCP flags", inner.flags.toUpperCase()]);
+      rows.push(["Src port", String(inner.srcPort)], ["Dst port", String(inner.dstPort)], ["TCP flags", tcpFlagText(inner.flags)]);
+      const { seq, ack } = tcpNumbers(inner);
+      rows.push(["Sequence number", String(seq)], ...(ack != null ? [["Acknowledges up to", String(ack)] as [string, string]] : []), ["Window", `${inner.window} bytes`]);
+      if (inner.note?.again) rows.push(["Sent again", "yes — a retransmission"]);
+      if (inner.data) rows.push(["Data", `${inner.data.length} byte${inner.data.length === 1 ? "" : "s"}: ${quoted(inner.data, 60)}`]);
+      const http = httpIn(inner.data);
       // The application data the segment carries — the packet list calls the
       // row HTTP, so the breakdown shows the HTTP fields, not just the TCP ones.
-      if (inner.http?.kind === "request") {
-        rows.push(["HTTP request", `${inner.http.method || "GET"} ${inner.http.path || "/"} HTTP/1.1`], ["Host", inner.http.host || "(none)"]);
-      } else if (inner.http?.kind === "response") {
-        rows.push(["HTTP response", `HTTP/1.1 ${inner.http.status ?? ""} ${inner.http.statusText || ""}`.trim()]);
-        if (inner.http.title) rows.push(["Page title", inner.http.title]);
+      if (http?.kind === "request") {
+        rows.push(["HTTP request", `${http.method || "GET"} ${http.path || "/"} HTTP/1.1`], ["Host", http.host || "(none)"]);
+      } else if (http?.kind === "response") {
+        rows.push(["HTTP response", `HTTP/1.1 ${http.status ?? ""} ${http.statusText || ""}`.trim()]);
+        if (http.title) rows.push(["Page title", http.title]);
       }
     } else if (inner.type === "dhcp") {
       rows.push(["DHCP message", inner.messageType], ["Transaction id", dhcpXidText(inner.transactionId)], ["Client MAC", inner.clientMac]);
@@ -1211,6 +1251,7 @@ export function renderFramePanel(frame: EthernetFrame): void {
         ${rows.map(([k, v]) => `<tr><th>${escapeHtml(k)}</th><td>${escapeHtml(v)}</td></tr>`).join("")}
       </tbody>
     </table>
+    ${renderTcpEnds(frame)}
     ${renderWhy(frame)}
     <div style="height: 10px"></div>
     <button class="wide-button" id="closeFramePanel">Close</button>

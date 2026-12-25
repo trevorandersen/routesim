@@ -10,6 +10,7 @@ import { state } from "../state";
 import { linkedPortsFor } from "../devices";
 import { normaliseMacTable } from "../normalise";
 import { parseIpv4, cidrOf, cidrHas, icmpTypeName } from "../utils";
+import { resetFor } from "../transport/tcp";
 import { createIcmpDestUnreachable, icmpOriginalOf, createTcpSegment, BROADCAST_MAC, frameLabel } from "../frame";
 import { transportTuple } from "../transport/wire";
 import { logStep } from "./shared";
@@ -151,13 +152,15 @@ export function trackConnection(device: Device, ipv4: Ipv4Payload): void {
 // for TCP (so a scan/connect reads the port as closed/refused), else an ICMP
 // destination-unreachable. `srcMac`/`icmpSrcIp` are the responder's identity
 // (a router's ingress interface, or — on a transparent firewall — the target it
-// stands in for). Sent back out the ingress link (toDeviceId = fromDeviceId).
-export function rejectResponse(frame: EthernetFrame, ipv4: Ipv4Payload, srcMac: string, icmpSrcIp: string, vlanTag: number | null, fromDeviceId: string | null): OutgoingFrame | null {
+// stands in for); `by` names the device when it answers for itself. Sent back out the ingress link (toDeviceId = fromDeviceId).
+export function rejectResponse(frame: EthernetFrame, ipv4: Ipv4Payload, srcMac: string, icmpSrcIp: string, vlanTag: number | null, fromDeviceId: string | null, by?: string): OutgoingFrame | null {
   if (!fromDeviceId) return null;
   const inner = ipv4.payload;
   if (inner.type === "tcp") {
     // The RST appears to come from the intended destination — "connection refused".
-    const rst = createTcpSegment(srcMac, frame.srcMac, ipv4.dstIp, ipv4.srcIp, inner.dstPort, inner.srcPort, "rst", 64, vlanTag);
+    const reset = resetFor(inner);
+    if (!reset) return null;   // a reset is never answered with another
+    const rst = createTcpSegment(srcMac, frame.srcMac, ipv4.dstIp, ipv4.srcIp, inner.dstPort, inner.srcPort, reset.flags, 64, vlanTag, { seq: reset.seq, ack: reset.ack, window: 0, ...(by ? { note: { by } } : {}) });
     return { frame: rst, toDeviceId: fromDeviceId };
   }
   const unreach = createIcmpDestUnreachable(srcMac, frame.srcMac, icmpSrcIp, ipv4.srcIp, 64, vlanTag, icmpOriginalOf(ipv4));

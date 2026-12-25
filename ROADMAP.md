@@ -168,11 +168,13 @@ committed scope — it's a menu for "what next".
 > ([docs/src/stp.md](docs/src/stp.md)). **Later:** sending traffic during an
 > `stp` run, per-VLAN trees (PVST/RSTP), configurable per-link path cost.
 >
-> **Transport on real ports — first slice shipped (2026-12, on `main`, not yet
-> released).** DNS, DHCP and RIP travel in UDP datagrams with real ports, which
-> NAT, firewalls, sniffing and filters all read. **Later:** TCP connections
-> with state at both ends, retransmission, and byte streams
-> ([docs/src/transport.md](docs/src/transport.md#status)).
+> **Transport on real ports, and TCP with state at both ends — shipped
+> (2026-12, on `main`, not yet released).** DNS, DHCP and RIP travel in UDP
+> datagrams with real ports, which NAT, firewalls, sniffing and filters all
+> read. TCP connections keep their own state at each end, send lost segments
+> again and carry byte streams ([docs/src/tcp.md](docs/src/tcp.md)). **Later:**
+> connections left open and typed into, a general UDP command, and scenario
+> goals about a transfer ([docs/src/transport.md](docs/src/transport.md#status)).
 
 ### Requested features (GitHub issues, 2026-11)
 
@@ -340,7 +342,7 @@ The server device hosts more than dnsmasq. **HTTP — shipped (2026-06):** a rea
 HTTP GET rides the existing TCP handshake (`curl http://host` / `http <src>
 <host>`, sim mode `"http"`), and a server with its web service on (`web <host>
 on`, the inspector toggle, or the Web-server tool) answers **200 OK** —
-`HttpInfo` on a TCP segment, shown as HTTP in the packet list; the `web-service`
+text in a TCP stream, shown as HTTP in the packet list; the `web-service`
 scenario + `http` scenario-check ship with it. **DNAT / port-forwarding —
 shipped (2026-06):** a static destination-NAT (`ip nat inside source static tcp
 <insideIp> <insidePort> <outsideIp> <outsidePort>`, `config.portForwards`)

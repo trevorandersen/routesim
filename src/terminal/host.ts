@@ -6,11 +6,12 @@ import type { Device, MutationResult } from "../types";
 import { state, sync, pushUndo } from "../state";
 import { isValidIpv4, isValidMac, normaliseMacAddress, parseIpv4Token, prefixOf, setPrefix } from "../utils";
 import { normaliseArpTable, ensureConfig } from "../normalise";
-import { buildPingEvents, buildDhcpEvents, buildConnectEvents, buildResolveEvents, buildHttpEvents, parseHttpTarget, findPingTarget, hostnameToIp } from "../simulation";
+import { buildPingEvents, buildDhcpEvents, buildConnectEvents, buildStreamEvents, buildResolveEvents, buildHttpEvents, parseHttpTarget, findPingTarget, hostnameToIp } from "../simulation";
 import { startSimulation, runTraceroute, animatedRunBlockReason, STORM_DIAGNOSIS } from "../engine";
 import { applyHostname, setMacAddress, assignIpv4 } from "../devices";
 import { isHost } from "../device-registry";
 import { terminalLine } from "./core";
+import { readPlan, socketsText } from "../tcp-run";
 import { refusalHint, hintLine } from "../hints";
 import type { FailedFlow } from "../hints";
 
@@ -207,6 +208,11 @@ export function runHostTerminalCommand(host: Device, command: string): void {
     return;
   }
 
+  if (/^(ss|netstat)(\s+-[a-z]+)?$/.test(lower)) {
+    terminalLine("", socketsText(state.simulation.tcp, host));
+    return;
+  }
+
   if (lower === "cat /etc/resolv.conf") {
     terminalLine("", showResolvConf(host));
     return;
@@ -346,6 +352,20 @@ export function runHostTerminalCommand(host: Device, command: string): void {
     return;
   }
 
+  // echo <text> | nc <host> <port> — connect, send the text, close.
+  const pipeMatch = command.match(/^echo\s+(?:-n\s+)?(?:"([^"]*)"|'([^']*)'|(.*?))\s*\|\s*nc\s+(?:-N\s+)?(\S+)\s+(\d+)$/);
+  if (pipeMatch) {
+    const [, double, single, bare, target, portText] = pipeMatch;
+    const plan = readPlan({ text: double ?? single ?? bare });
+    if (typeof plan === "string") { terminalLine("error", plan); return; }
+    if (refuseIfRunning()) return;
+    const port = Number(portText);
+    const result = buildStreamEvents(host, target, port, plan);
+    if (typeof result === "string") refuseFlow(host, result, target, "tcp", port);
+    else startSimulation(result, host.id, resolvePingTargetIp(target), "stream", port);
+    return;
+  }
+
   // curl / wget [flags] <url> [flags] — an HTTP GET over the TCP handshake.
   const httpMatch = command.match(/^(curl|wget)(?:\s+(.+))?$/i);
   if (httpMatch) {
@@ -429,7 +449,9 @@ export function hostHelpLines(): string[] {
     "  traceroute <name|ipv4>",
     "  nslookup <name>               (DNS lookup)",
     "  nc -z <name|ipv4> <port>      (TCP connection test)",
+    "  echo <text> | nc <name|ipv4> <port>  (send text over TCP; port 7 echoes it)",
     "  curl http://<name|ipv4>[:port][/path]  (HTTP GET)",
+    "  ss -tan                       (listening ports and TCP connections)",
     "  dhcp",
     "  clear"
   ];
@@ -446,6 +468,7 @@ export const HOST_COMMAND_ALIASES: Readonly<Record<string, string | null>> = {
   host: "nslookup",
   dig: "nslookup",
   wget: "curl",
+  netstat: "ss",
   dhclient: "dhcp",
   route: null,
 };

@@ -124,6 +124,15 @@ describe("import graph — the engine is out of the cycles (R106)", () => {
     for (const file of transport) expect([...reach(file)].filter(f => !f.startsWith("transport/")), file).toEqual([]);
   });
 
+  // One end of a connection that could look at the other would never be wrong
+  // about it, and being wrong about it is what a handshake is for.
+  it("a TCP connection can see nothing but itself, and its programs nothing but their stream", () => {
+    expect([...reach("transport/tcp.ts")]).toEqual([]);
+    expect([...reach("transport/endpoint.ts")]).toEqual(["transport/tcp.ts"]);
+    expect([...reach("services/tcp-apps.ts")].sort()).toEqual(["services/http.ts", "transport/wire.ts"]);
+    expect([...reach("run-clock.ts")]).toEqual(["clock.ts"]);
+  });
+
   // If the bridge could reach the network it is part of, a decision could rest on
   // something no BPDU had told it, and no test of the final tree would notice.
   it("a spanning-tree bridge can see nothing but itself, and the network of them nothing but the clock", () => {

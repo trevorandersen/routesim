@@ -5,7 +5,13 @@ that makes invisible network behaviour visible, faithfully and fast.* Each item
 notes rough effort and how it leverages what already exists. Nothing here is
 committed scope — it's a menu for "what next".
 
-> **Released:** [`v0.9.2-alpha`](https://github.com/trevorandersen/routesim/releases/tag/v0.9.2-alpha)
+> **Released:** [`v0.10.0-alpha`](https://github.com/trevorandersen/routesim/releases/tag/v0.10.0-alpha)
+> (2026-12) — **devices that know only what they have been told**: a TCP
+> connection keeps its own state at each end, sends lost segments again and
+> carries a byte stream; switches elect their spanning-tree root by exchanging
+> BPDUs; and DNS, DHCP and RIP travel in UDP datagrams with real ports.
+>
+> **Earlier:** [`v0.9.2-alpha`](https://github.com/trevorandersen/routesim/releases/tag/v0.9.2-alpha)
 > (2026-12) — **a routing fix, and a stricter grader**: a router port's own
 > address goes on being routed when a VLAN sub-interface is added beside it
 > (it used to vanish from the route table, RIP, OSPF and the script export);
@@ -162,14 +168,13 @@ committed scope — it's a menu for "what next".
 > to break a loop (folded into `linkAuthorizedForData`). A faithful BPDU frame
 > animates the exchange (`stp` / `run stp`), and with STP off a switching loop
 > now forms a **bounded, visualised broadcast storm** (`sim.stormDetected`)
-> rather than a silent step-cap. **Since v0.9.2-alpha (on `main`, not yet
-> released):** the switches elect the root themselves, by exchanging BPDUs on a
+> rather than a silent step-cap. **Since v0.10.0-alpha:** the switches elect the root themselves, by exchanging BPDUs on a
 > clock, with listening, learning and expiry; `stp replay` shows a repair
 > ([docs/src/stp.md](docs/src/stp.md)). **Later:** sending traffic during an
 > `stp` run, per-VLAN trees (PVST/RSTP), configurable per-link path cost.
 >
 > **Transport on real ports, and TCP with state at both ends — shipped
-> (2026-12, on `main`, not yet released).** DNS, DHCP and RIP travel in UDP
+> (2026-12, v0.10.0-alpha).** DNS, DHCP and RIP travel in UDP
 > datagrams with real ports, which NAT, firewalls, sniffing and filters all
 > read. TCP connections keep their own state at each end, send lost segments
 > again and carry byte streams ([docs/src/tcp.md](docs/src/tcp.md)). **Later:**

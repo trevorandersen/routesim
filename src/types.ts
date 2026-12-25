@@ -47,6 +47,20 @@ export interface NcListener {
   client: string | null;    // the TCP connection it is serving (without -k, its only one)
 }
 
+// An `nc` with somebody to talk to, in a live run (talks.ts). It belongs to the
+// run, and takes what is typed in its device's shell.
+export interface Talk {
+  deviceId: string;
+  protocol: "tcp" | "udp";
+  port: number;                                // its own
+  peer: { ip: string; port: number };          // over UDP, whoever sent last
+  connection: string | null;                   // TCP: its end of the connection
+  listener: NcListener | null;                 // the `nc -l` it came from; null for the one that connected
+  open: boolean;                               // TCP: the handshake is done, as far as this end knows
+  finished: boolean;                           // Ctrl+D: nothing more to send
+  over: boolean;                               // the program has exited
+}
+
 export interface ConsoleState {
   lines: TerminalLine[];
   history: string[];
@@ -722,6 +736,7 @@ export interface ConnectionPlan {
   // from the server "syn-ack", "server-ack:1", "reply:1", "server-fin". No
   // number means the first, and ":all" every one, retransmissions included.
   lose?: string[];
+  talk?: "tcp" | "udp";   // a live run (mode "live"): what its first `nc` speaks
 }
 
 // An HTTP/1.1 message as read from the octets of a TCP stream, or from one
@@ -870,7 +885,7 @@ export interface UdpSend {
 }
 
 /** The flow a host starts once a name it asked about has resolved. */
-export type FollowOn = "ping" | "tcp" | "http" | "stream" | "udp";
+export type FollowOn = "ping" | "tcp" | "http" | "stream" | "udp" | "live";
 
 export interface Ipv4Payload {
   type: "ipv4";
@@ -1062,7 +1077,7 @@ export type SimMode = SimulationState["mode"];
 
 export interface SimulationState {
   status: "idle" | "running" | "paused" | "done";
-  mode: "ping" | "dhcp" | "tcp" | "dns" | "http" | "associate" | "dot1x" | "stp" | "ospf" | "rip" | "attack" | "stream" | "udp";
+  mode: "ping" | "dhcp" | "tcp" | "dns" | "http" | "associate" | "dot1x" | "stp" | "ospf" | "rip" | "attack" | "stream" | "udp" | "live";
   events: SimEvent[];
   log: SimLogEntry[];
   capture: CaptureEntry[];   // packet list (animated runs only; capped)
@@ -1095,6 +1110,7 @@ export interface SimulationState {
   pingUnreachableFrom: string | null; // who answered with an ICMP Destination Unreachable (a REJECT), if anyone
   tcp: TcpRun;                       // every TCP connection of the run, at both ends, and what the origin's came to
   udp: UdpSend | null;               // the datagram this run sends (mode "udp")
+  talks: Talk[] | null;              // who is typing to whom (mode "live"); null in every other run
   clock: RunClock | null;            // virtual time, in the runs that have timers (TCP); null in the others
   tcpSuccess: boolean;               // three-way handshake completed at BOTH ends (modes "tcp", "http", "stream")
   tcpRefused: boolean;               // destination answered RST (port closed)

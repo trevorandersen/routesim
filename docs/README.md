@@ -64,7 +64,7 @@ It is a single-page app with **no framework and no runtime dependencies** — it
 | `src/tokenize.ts` | [tokenize.md](src/tokenize.md) | Quote-aware tokenizer for the command language, and its `quoteArg` inverse |
 | `src/transport/wire.ts` | [transport.md](src/transport.md) | UDP datagrams, and the one reader of transport ports |
 | `src/transport/tcp.ts`, `src/transport/endpoint.ts`, `src/services/`, `src/tcp-run.ts`, `src/handlers/tcp.ts` | [tcp.md](src/tcp.md) | TCP connections with state at each end, the programs that use them, `stream` |
-| `src/listeners.ts`, `src/terminal/nc.ts`, `src/handlers/udp.ts`, `src/udp-run.ts`, `src/sockets.ts` | [netcat.md](src/netcat.md) | `nc -l` and `nc -u`: ports opened by hand, plain UDP, `ss` |
+| `src/listeners.ts`, `src/talks.ts`, `src/terminal/nc.ts`, `src/handlers/nc.ts`, `src/handlers/udp.ts`, `src/udp-run.ts`, `src/sockets.ts` | [netcat.md](src/netcat.md) | `nc`: ports opened by hand, connections left open and typed into, plain UDP, `ss` |
 | `src/prng.ts` | [prng.md](src/prng.md) | Seeded per-run PRNG for ephemeral ports and transaction ids |
 | `src/help.ts` | [help.md](src/help.md) | The in-app Help → Guide reference for every device type and setting |
 | `src/diagnostics.ts` | [testing.md](testing.md) | Read-only model invariants (`diagnoseState`), behind `routesim.diagnose()` and the lifecycle tests |

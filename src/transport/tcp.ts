@@ -382,6 +382,13 @@ export function abandon(c: Connection): void {
   finish(c, "aborted", { segments: [], events: [], note: () => {} });
 }
 
+/** The program that had this connection is gone, and data has come for it: answer with a reset. */
+export function abort(c: Connection, out: Reaction): void {
+  if (!isOpen(c)) return;
+  out.segments.push(segment(c, "rst", c.nxt));
+  finish(c, "closed", out);
+}
+
 /** An error from the network that a waiting SYN takes as a final answer (RFC 1122 §4.2.3.9). */
 export function unreachable(c: Connection, out: Reaction): void {
   if (c.state === "SYN-SENT") finish(c, "unreachable", out);

@@ -28,7 +28,7 @@ anything it could not have learnt from a segment it received.**
 | `connect <src> <dst> <port>` · `nc -z <host> <port>` | Opens a connection and leaves it open |
 | `http <src> <host>` · `curl http://<host>` | One request, one response |
 | `stream <src> <dst> <port> <text>` · `echo <text> \| nc <host> <port>` | Connects, sends the text, closes. Port 7 sends it back |
-| `nc -l <port>` | Opens a port in a terminal and shows what arrives ([netcat.md](netcat.md)) |
+| `nc -l <port>` · `nc <host> <port>` | Opens a port in a terminal; connects to one, and types to it ([netcat.md](netcat.md)) |
 | `sockets <host>` · `ss` (or `netstat`) | The ports a host has open, and its connections as **it** sees them |
 
 `run connect`, `run http` and `run stream` do the same with no animation.

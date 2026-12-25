@@ -350,8 +350,8 @@ export function runHostTerminalCommand(host: Device, command: string): void {
     const flow = readNc(host, args ?? "", command, pipe ? double ?? single ?? bare : null);
     if (typeof flow === "string") terminalLine("error", flow);
     if (flow == null || typeof flow === "string" || refuseIfRunning()) return;
-    const { setup, target, port, mode } = flow();
-    if (typeof setup === "string") refuseFlow(host, setup, target, mode === "udp" ? "udp" : "tcp", port);
+    const { setup, target, port, mode, udp } = flow();
+    if (typeof setup === "string") refuseFlow(host, setup, target, udp ? "udp" : "tcp", port);
     else startSimulation(setup, host.id, resolvePingTargetIp(target), mode, port);
     return;
   }
@@ -439,6 +439,7 @@ export function hostHelpLines(): string[] {
     "  traceroute <name|ipv4>",
     "  nslookup <name>               (DNS lookup)",
     "  nc -z <name|ipv4> <port>      (TCP connection test)",
+    "  nc [-u] <name|ipv4> <port>    (type to a host over TCP, or UDP; Ctrl+D: nothing more to send, Ctrl+C: end)",
     "  echo <text> | nc <name|ipv4> <port>  (send text over TCP; port 7 echoes it)",
     "  echo <text> | nc -u <name|ipv4> <port>  (send text as one UDP datagram)",
     "  nc -l [-u] [-k] <port> [&]    (open a TCP port, or with -u a UDP one, and show what arrives; Ctrl+C closes it)",

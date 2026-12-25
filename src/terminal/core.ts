@@ -24,8 +24,8 @@ import { runIdsTerminalCommand } from "./ids";
 import { runAttackerTerminalCommand } from "./attacker";
 import { completeShellLine, hostShellHelpLines } from "./completion";
 import { foregroundListener } from "../listeners";
-import { interruptListener } from "./nc";
-import { RUN_BUSY, animatedRunBlockReason, takePreemptionNote } from "../engine";
+import { endNcInput, interruptListener, killNc, ncHasShell, ncPlaceholder, typeAtNc } from "./nc";
+import { RUN_BUSY, animatedRunBlockReason, liveRun, takePreemptionNote } from "../engine";
 
 // While true, lines pushed are flagged `injected` — the simulator typed them
 // (a GUI inspector edit driving the device CLI), not the user. See runDeviceCommand.
@@ -87,6 +87,8 @@ export function ensureSession(device: Device, greet = false): TerminalSession {
 // Close one session tab. The active pointer falls back to the most recent
 // remaining session; with none left the terminal pane shows its placeholder.
 export function closeSession(deviceId: string | null): void {
+  const device = ncHasShell(deviceId) ? getDevice(deviceId) : undefined;
+  if (device) killNc(device);   // its terminal is gone, and the program with it
   const idx = state.terminalSessions.findIndex(s => s.deviceId === deviceId);
   if (idx >= 0) state.terminalSessions.splice(idx, 1);
   if (state.terminal.deviceId === deviceId) {
@@ -278,6 +280,12 @@ export function runTerminalCommand(rawCommand: string): TerminalCommandResult {
     terminalLine("error", "No device is attached to this terminal.");
     return { ok: false, lines: state.terminal.lines.slice(-1) };
   }
+  if (ncHasShell(host.id) && !host.poweredOff) {   // an empty line is a line too
+    const shell = state.terminal, before = shell.lines[shell.lines.length - 1];
+    typeAtNc(host, command.startsWith("^") ? command : rawCommand);
+    const printed = shell.lines.slice(shell.lines.indexOf(before) + 1);
+    return { ok: !printed.some(l => l.kind === "error"), lines: printed };
+  }
   if (!command) return { ok: true, lines: [] };
   // A powered-off device has no shell. A session opened while it was on stays
   // in the dock, but nothing typed into it takes effect — a config change used
@@ -326,6 +334,9 @@ export function runTerminalCommand(rawCommand: string): TerminalCommandResult {
 // RUN_BUSY by the command itself. A network boot locks nothing: the policy
 // function says a user's run may preempt it, so its shells stay usable too.
 function terminalBusy(): boolean {
+  // In a live run the nc in a shell takes what is typed there, and a shell whose
+  // nc has ended is free; only the lookup before the first nc still holds it.
+  if (liveRun()) return state.terminal.deviceId === state.simulation.originDeviceId && state.simulation.talks!.length === 0;
   return animatedRunBlockReason() !== null && state.terminal.deviceId === state.simulation.originDeviceId;
 }
 
@@ -377,11 +388,13 @@ export function syncTerminal(): void {
   // was set once by the command and cleared again at the end of the same
   // submit. readOnly rather than disabled: a disabled input can't keep focus or
   // see Ctrl+C, which is how the learner interrupts the run.
-  const busy = terminalBusy(), listener = foregroundListener(state.terminal);
+  const busy = terminalBusy(), listener = foregroundListener(state.terminal), nc = ncPlaceholder(state.terminal.deviceId);
+  if (nc) dom.terminalPrompt.textContent = "(nc)";
   dom.terminalInput.disabled = !activeHost;
-  dom.terminalInput.readOnly = busy || !!listener;
+  dom.terminalInput.readOnly = nc == null && (busy || !!listener);
   dom.terminalInput.placeholder = !activeHost ? "Select a device"
     : activeHost.poweredOff ? `${activeHost.name} is powered off — power it on to use this shell`
+    : nc != null ? nc
     : busy ? `Simulation ${state.simulation.status === "paused" ? "paused" : "running"} — Ctrl+C to stop`
     : listener ? `Listening on ${listener.protocol.toUpperCase()} port ${listener.port} — Ctrl+C to close it`
     : activeHost.type === "router" ? "?" : "help";
@@ -398,7 +411,7 @@ export function submitTerminalCommand(event: Event): void {
   event.preventDefault();
   const command = dom.terminalInput.value;
   dom.terminalInput.value = "";
-  if (command.trim()) {
+  if (command.trim() && !ncHasShell(state.terminal.deviceId)) {   // (what is said to an nc is no command)
     const h = state.terminal.history;
     if (h.length === 0 || h[h.length - 1] !== command) {
       h.push(command);
@@ -453,6 +466,13 @@ function completeOnTab(event: KeyboardEvent): boolean {
 }
 
 export function handleTerminalKeydown(event: KeyboardEvent): void {
+  if (ncHasShell(state.terminal.deviceId)) {   // no history and no completion: those are the shell's
+    if (event.key !== "d" || !event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    event.preventDefault();
+    const device = getDevice(state.terminal.deviceId);
+    if (device && !dom.terminalInput.value) endNcInput(device);   // as on Linux, only on an empty line
+    return;
+  }
   if (completeOnTab(event)) return;
   const h = state.terminal.history;
   if (event.key === "ArrowUp") {

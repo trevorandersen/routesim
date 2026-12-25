@@ -23,7 +23,9 @@ import { logStep, resetIfaceNames, linkPeer, ownsIp, noteArpDrop } from "./handl
 import type { OutgoingFrame } from "./handlers/shared";
 import { processAtFirewall } from "./handlers/firewall";
 import { generateApipaAddress, assignApipa } from "./handlers/dhcp";
-import { dropLostConnections, openConnection, tcpTimerExpired, timerIsLive } from "./handlers/tcp";
+import { openConnection, tcpTimerExpired, timerIsLive } from "./handlers/tcp";
+import { dropWhatIsLost, noAnswer, openTalk } from "./handlers/nc";
+import { endTalks, stillTalking } from "./talks";
 import type { TcpFlow } from "./handlers/tcp";
 import { sendDatagram } from "./handlers/udp";
 import { RunClock, linkDelay } from "./run-clock";
@@ -78,6 +80,17 @@ export { runStpConvergence } from "./stp";
 //   (the same teardown as Stop) and its terminal says why it ended.
 export const RUN_BUSY = "A simulation is already running (or paused) — wait for it to finish, or stop it first (Ctrl+C or Stop).";
 
+const LIVE_BUSY = "An nc has a conversation open, and one run at a time has the simulator — end it first (Ctrl+C in its terminal, or Stop). Another nc may join it.";
+
+/** A run that `nc` keeps open for typing into (talks.ts), and that another `nc` may join. */
+export const liveRun = (): boolean => runActive() && !state.simulation.headless && state.simulation.talks != null;
+
+/** Whether a live run has nothing on the wire and no timer to wait for: its clock stands still until somebody types. */
+export const waitingForTyping = (): boolean => {
+  const sim = state.simulation;
+  return liveRun() && !!sim.clock && !sim.transits.length && !tcpWaiting(sim.tcp);
+};
+
 function runActive(): boolean {
   const status = state.simulation.status;
   return status === "running" || status === "paused";
@@ -89,6 +102,7 @@ function runActive(): boolean {
 // the in-flight run's later draws under a pinned seed.
 export function animatedRunBlockReason(): string | null {
   if (!runActive()) return null;
+  if (liveRun()) return LIVE_BUSY;
   return !state.simulation.headless && bootRunActive ? null : RUN_BUSY;
 }
 
@@ -110,6 +124,7 @@ function runNoun(mode: SimMode): string {
     case "http": return "an HTTP request";
     case "stream": return "a TCP transfer";
     case "udp": return "a UDP datagram";
+    case "live": return "an nc conversation";
     case "dns": return "a DNS lookup";
     case "associate": return "a WiFi association";
     case "dot1x": return "an 802.1X login";
@@ -196,7 +211,7 @@ function beginRun(setup: PingSetup, originDeviceId: string, targetIp: string, mo
   const self = setup.loopback ? getDevice(originDeviceId) : undefined;
   if (self) openWith(setup, self, answerOwnAddress(self, setup.dns ? "dns" : mode === "udp" ? "udp" : tcpFlowOf(mode) ?? "ping", targetPort));
   const opener = setup.open ? getDevice(originDeviceId) : undefined;
-  if (opener) openWith(setup, opener, setup.udp ? sendDatagram(opener, setup.open!.ip) : openConnection(opener, setup.open!.ip, setup.open!.port, tcpFlowOf(mode) ?? "tcp"));
+  if (opener) openWith(setup, opener, setup.udp ? sendDatagram(opener, setup.open!.ip) : mode === "live" ? openTalk(opener, setup.open!.ip, setup.open!.port) : openConnection(opener, setup.open!.ip, setup.open!.port, tcpFlowOf(mode) ?? "tcp"));
   holdBackPoweredOffSenders(setup);
   if (setup.stp) {
     sim.stpRun = new StpRun(readTopology(), { admit: admitOnLink, record: recordDelivery }, setup.stp.replay ? topologyBefore() : null);
@@ -207,7 +222,7 @@ function beginRun(setup: PingSetup, originDeviceId: string, targetIp: string, mo
 
 // The runs that are a TCP connection. They have a clock (run-clock.ts), because
 // TCP has timers: a segment that is not acknowledged in time is sent again.
-const tcpFlowOf = (mode: SimMode): TcpFlow | null => mode === "tcp" || mode === "http" || mode === "stream" ? mode : null;
+const tcpFlowOf = (mode: SimMode): TcpFlow | null => mode === "tcp" || mode === "http" || mode === "stream" || mode === "live" ? mode : null;
 
 // Make `frames` the run's opening frames, leaving `source` by the first hop any
 // builder would use — or, when no cable can carry them, record why, in the
@@ -280,6 +295,7 @@ function resetRunState(setup: PingSetup, originDeviceId: string, targetIp: strin
   sim.pendingArp = { ...setup.pendingArp };
   sim.tcp = startTcpRun(setup.plan);
   sim.udp = setup.udp ? { ...setup.udp, readBy: null } : null;
+  sim.talks = mode === "live" ? [] : null;
   sim.clock = tcpFlowOf(mode) ? new RunClock() : null;
   sim.stepIndex = 0;
   sim.originDeviceId = originDeviceId;
@@ -342,6 +358,9 @@ function resetRunState(setup: PingSetup, originDeviceId: string, targetIp: strin
 // What a run's recorded frames will need to be explained by later (review R11).
 const runRecord = (): RunRecord => ({ names: new Map(state.devices.map(d => [d.id, d.name])), edits: editCount() });
 
+const liveLabel = (protocol: "tcp" | "udp", target: string, port: number) => protocol === "tcp" ? `Connecting to ${target} port ${port} over TCP...`
+  : `Each line typed here goes to ${target} port ${port} as one UDP datagram. Ctrl+C ends nc.`;
+
 // The terminal line announcing a run. A switch with no default makes a new
 // SimMode a compile error here rather than a silent "Simulating ping".
 function runLabel(mode: SimMode, target: string): string {
@@ -351,6 +370,7 @@ function runLabel(mode: SimMode, target: string): string {
     case "tcp": return `Opening TCP connection to ${target}:${sim.tcpTargetPort ?? "?"}...`;
     case "stream": return `Sending ${sim.tcp.plan.text?.length ?? 0} bytes to ${target}:${sim.tcpTargetPort ?? "?"} over TCP...`;
     case "udp": return `Sending ${sim.udp?.data.length ?? 0} bytes to ${target}:${sim.udp?.dstPort ?? "?"} in one UDP datagram...`;
+    case "live": return liveLabel(sim.tcp.plan.talk!, target, sim.tcpTargetPort ?? 0);
     case "http": return `Requesting http://${target}${sim.httpPath}...`;
     case "dns": return `Resolving ${target}...`;
     case "associate": return `Associating to ${target || "WiFi"}...`;
@@ -379,6 +399,7 @@ function runSucceeded(mode: SimMode): boolean {
       return !!transfer?.complete && transfer.echoed !== false;
     }
     case "udp": return sim.udp?.readBy != null;
+    case "live": return sim.tcp.plan.talk === "udp" ? !sim.originBlocked && (!sim.dnsName || sim.dnsResolvedIp != null) : sim.tcpSuccess;
     case "dns": return sim.dnsResolvedIp != null;
     case "associate": return sim.wifiAssociated;
     case "dot1x": return sim.dot1xAuthorized;
@@ -420,7 +441,10 @@ export function startSimulation(setup: PingSetup, originDeviceId: string, target
   // A run with no frames at all (a host pinging its own address) has nothing
   // to animate: it ends here, through the ordinary finish, rather than starting
   // a frame loop that has nothing to move.
-  if (sim.transits.length === 0 && sim.events.length === 0 && !sim.stpRun && !tcpWaiting(sim.tcp)) { processNextStep(); return null; }
+  if (sim.transits.length === 0 && sim.events.length === 0 && !sim.stpRun && !tcpWaiting(sim.tcp)) {
+    processNextStep();
+    if (!liveRun()) return null;   // (a live one may have nothing to send yet)
+  }
   startAnimationLoop();
   // With a seeded first-leg transit, the animation loop drives processing once
   // it lands; only kick the queue directly if nothing was seeded.
@@ -458,9 +482,39 @@ function launch(link: Link | null | undefined, crossing: Pick<ActiveTransit, "fr
   return transit;
 }
 
+// A live run (talks.ts) is moved on by what is typed as well as by its clock.
+// `act` does what was asked and returns the frames it puts on the wire, which
+// leave at the moment the clock stands at: a step of the run like any other.
+export function actInRun(device: Device, act: () => OutgoingFrame[]): void {
+  if (!liveRun()) return;
+  const sim = state.simulation;
+  inOneStep(() => {
+    splitRunUndo();
+    dropWhatIsLost();
+    sim.clock!.resume(sim.transits.length > 0);
+    sim.stepIndex++;
+    sim.wireSteps = 0;   // a long conversation is no broadcast storm
+    const logMark = sim.log.length;
+    sendOut(device, act(), logMark);
+  });
+  sync().syncTerminal();
+  if ((sim.status as string) === "running") startAnimationLoop();
+}
+
+/** Another `nc` joins the live run: a second client, or UDP beside TCP. */
+export function joinRun(device: Device, ip: string, port: number, protocol: "tcp" | "udp", srcPort: number): void {
+  const session = sessionFor(device.id);
+  if (session) appendSessionLine(session, { kind: "sim", text: liveLabel(protocol, ip, port) });
+  actInRun(device, () => {
+    const hop = findFirstHop(device);
+    return openTalk(device, ip, port, { protocol, srcPort }).map(frame => ({ frame, toDeviceId: "blocked" in hop ? "" : hop.peerId }));
+  });
+}
+
 export function stopSimulation(): void {
   const sim = state.simulation;
   if (sim.status === "idle") return;
+  endTalks("The run was stopped, and what was open went with it: nothing was sent to say so.");
   sim.status = "idle";
   sim.events = [];
   sim.log = [];
@@ -905,6 +959,13 @@ export function animationTick(now: number): void {
     return;
   }
 
+  if (waitingForTyping()) {
+    // Nothing moves, so nothing is drawn; but a device may be switched off meanwhile.
+    if (dropWhatIsLost()) { processNextStep(); sync().syncSimLog(); }
+    animFrameId = (sim.status as string) === "running" ? requestAnimationFrame(animationTick) : null;
+    return;
+  }
+
   if (sim.clock) {
     tickTimed(sim.clock, now);
     sync().render();
@@ -1139,10 +1200,12 @@ function tagExplanation(device: Device, frame: EthernetFrame | undefined, logMar
 let stepDepth = 0;
 let stepViewsDirty = false;
 
-function processNextStep(): void {
+const processNextStep = (): void => inOneStep(runNextStep);
+
+function inOneStep(body: () => void): void {
   stepDepth++;
   try {
-    runNextStep();
+    body();
   } finally {
     if (--stepDepth === 0 && stepViewsDirty) {
       stepViewsDirty = false;
@@ -1160,7 +1223,8 @@ function runNextStep(): void {
   if (!sim.headless) splitRunUndo();
   if (sim.stpRun) { stepStp(sim.stpRun); return; }
   if (sim.clock) {
-    dropLostConnections();
+    dropWhatIsLost();
+    if (waitingForTyping()) { settleStep(); return; }   // (the timers still queued are out of date)
     const due = takeDue(sim.clock);
     if (due?.kind === "timer") {
       sim.stepIndex++;
@@ -1312,7 +1376,7 @@ function runsInRounds(mode: SimMode): boolean {
 function settleStep(): void {
   const sim = state.simulation;
   if (sim.clock) {   // over when nothing is on a wire and nobody is waiting for an answer
-    if (sim.transits.length === 0 && !tcpWaiting(sim.tcp) && sim.status !== "done") finishSimulation();
+    if (sim.transits.length === 0 && !tcpWaiting(sim.tcp) && sim.status !== "done" && !goesOnTalking()) finishSimulation();
     return;
   }
   if (sim.events.length > 0 && sim.status === "running" && (sim.transits.length === 0 || runsInRounds(sim.mode))) {
@@ -1322,6 +1386,27 @@ function settleStep(): void {
   if (sim.transits.length === 0 && sim.events.length === 0 && sim.status !== "done") {
     finishSimulation();
   }
+}
+
+// Whether a run whose wires have fallen quiet is a live one with somebody still
+// to type. An ARP request that nobody has answered by now never will be: what
+// waited behind it is lost, and its sender hears of it.
+function goesOnTalking(): boolean {
+  const sim = state.simulation;
+  if (!sim.talks) return false;
+  const unanswered = Object.entries(sim.pendingArp).filter(([, frames]) => frames.length)
+    .flatMap(([key, frames]) => { const cut = key.lastIndexOf(":"), device = getDevice(key.slice(0, cut)); return device ? [{ key, ip: key.slice(cut + 1), device, frames }] : []; });
+  for (const { device, frames } of unanswered) noAnswer(device, frames);
+  if (!stillTalking() && !tcpWaiting(sim.tcp)) return false;   // over, and the post-mortem says why
+  for (const { key, ip, device, frames } of unanswered) {
+    logStep(device, "sim-drop", explainUnansweredArp(device, ip, frames));
+    delete sim.pendingArp[key];                                // the next frame that way asks again
+  }
+  if (!tcpWaiting(sim.tcp)) {
+    dom.modeLabel.textContent = "Nothing on the wire: the clock waits for somebody to type.";
+    sync().syncTerminal();                                     // the shell in front says so too
+  }
+  return true;
 }
 
 // Frame processing per device type; a type absent here (e.g. lan) ignores frames.
@@ -1403,6 +1488,7 @@ function captureLabel(): string {
     case "tcp": verb = `tcp:${sim.tcpTargetPort ?? "?"}`; mark = sim.tcpSuccess ? " ✓" : " ✗"; break;
     case "http": verb = "http"; mark = sim.httpSuccess ? " ✓" : " ✗"; break;
     case "stream": verb = `stream:${sim.tcpTargetPort ?? "?"}`; mark = runSucceeded("stream") ? " ✓" : " ✗"; break;
+    case "live": verb = `nc${sim.tcp.plan.talk === "udp" ? " -u" : ""}:${sim.tcpTargetPort ?? "?"}`; mark = runSucceeded("live") ? " ✓" : " ✗"; break;
     case "udp": verb = `udp:${sim.udp?.dstPort ?? "?"}`; mark = sim.udp?.readBy ? " ✓" : " ✗"; break;
     case "dns": verb = "dns"; mark = sim.dnsResolvedIp ? " ✓" : " ✗"; break;
     case "associate": verb = "wifi"; mark = sim.wifiAssociated ? " ✓" : " ✗"; break;
@@ -1739,6 +1825,10 @@ function finishSimulation(): void {
       out(succeeded ? "" : "error", lines.join("\n"));
       dom.modeLabel.textContent = lines[0];
     }
+  } else if (sim.mode === "live") {
+    // Each nc has had its say in its own shell; only a name that never resolved is left to report.
+    if (sim.dnsName && !sim.dnsResolvedIp) out("error", `nc: getaddrinfo for host "${sim.dnsName}" port ${sim.tcpTargetPort ?? "?"}: Name or service not known`);
+    dom.modeLabel.textContent = succeeded ? "The nc conversation is over." : "nc: no conversation was opened.";
   } else if (sim.mode === "udp") {
     if (!sim.headless) {
       const lines = datagramReport(sim);
@@ -1792,13 +1882,14 @@ function finishSimulation(): void {
   if (!sim.headless && sim.tcp.outcome?.notLost.length) out("muted", neverSent(sim.tcp.outcome.notLost));
   // The post-mortem's reasons follow a failed flow's result in the origin's
   // terminal (a storm already printed its own explanation above).
-  const flowMode = sim.mode === "ping" || tcpFlowOf(sim.mode) != null || sim.mode === "udp" || sim.mode === "dns";
+  const givenUp = sim.mode === "live" && sim.tcp.outcome?.client.ending === "aborted";   // by Ctrl+C: no failure to explain
+  const flowMode = !givenUp && (sim.mode === "ping" || tcpFlowOf(sim.mode) != null || sim.mode === "udp" || sim.mode === "dns");
   if (!sim.headless && flowMode && !succeeded && !sim.stormDetected && sim.diagnosis.length) {
     out("error", sim.diagnosis.join("\n"));
   }
   // …and then what is most likely WRONG (hints.ts) — the same probe a failed
   // scenario check gets, for a ping / nc / curl / nslookup / dhcp typed by hand.
-  const hintKind = HINT_KINDS[sim.mode];
+  const hintKind = givenUp ? undefined : sim.mode === "live" ? sim.tcp.plan.talk : HINT_KINDS[sim.mode];
   const hintOrigin = getDevice(sim.originDeviceId);
   if (!sim.headless && hintKind && hintOrigin && !succeeded) {
     const cause = runHint(hintOrigin, sim.dnsName || sim.pingTargetIp || "", hintKind, sim.tcpTargetPort ?? null,
@@ -1812,6 +1903,7 @@ function finishSimulation(): void {
   sim.events = [];
   sim.transits = [];
   sim.pendingArp = {};
+  endTalks();
   endServedListeners();
   sim.clock = null;   // (its connections stay to be looked at, until the next run)
   sim.status = "done";

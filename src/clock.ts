@@ -18,7 +18,7 @@ function before<T>(a: QueuedEvent<T>, b: QueuedEvent<T>): boolean {
 }
 
 export class EventQueue<T> {
-  /** The time of the event taken last. Only `take` moves it, and never back. */
+  /** The time of the event taken last. Only `take` and `advance` move it, and never back. */
   now: number;
   private heap: QueuedEvent<T>[] = [];
   private serial = 0;
@@ -41,6 +41,9 @@ export class EventQueue<T> {
     }
     heap[i] = event;
   }
+
+  /** Move on to `at`, but not past anything still due. */
+  advance(at: number): void { this.now = Math.max(this.now, Math.min(at, this.nextTime() ?? at)); }
 
   /** When the next event is due, or null when nothing is queued. */
   nextTime(): number | null { return this.heap.length ? this.heap[0].at : null; }

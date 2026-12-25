@@ -24,7 +24,7 @@ Spanning tree ([stp.md](stp.md)), and every TCP run: `connect`, `http` and `stre
 
 ## `src/run-clock.ts` — the clock of a TCP run
 
-`RunClock` is an `EventQueue` of two kinds of thing, a frame that lands and a timer that expires, together with where the animation has got to.
+`RunClock` is an `EventQueue` of two kinds of thing, a frame that lands and a timer that expires, together with where the animation has got to. In a live run ([netcat.md](netcat.md#a-live-run)) somebody typing is a third cause: `resume` puts it at the moment shown, or, with nothing in flight, at the last one there was, however long ago that was on the wall.
 
 - **Two times.** `now` is when the last thing happened. `shown` is the moment being drawn. Only `now` decides anything, so animated at any speed, stepped and headless runs do the same things in the same order.
 - **Links.** A frame takes the link's latency to cross, or 10 ms if none is set (`linkDelay`). Frames going the same way on one wire start at least 2 ms apart, so a burst shows as separate dots. That gap is not a model of bandwidth.

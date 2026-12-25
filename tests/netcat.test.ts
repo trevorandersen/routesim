@@ -270,7 +270,7 @@ describe("the shell", () => {
     expect(refusal("nc -l 0")).toBe("nc: invalid port 0");
     expect(refusal("nc -l 70000")).toBe("nc: invalid port 70000");
     expect(refusal("nc -l 10.0.0.9 6000")).toContain("Cannot assign requested address");
-    for (const line of ["nc", "nc -l", "nc B", "nc -x B 5", "nc -k B 5", "nc -l -e /bin/sh 5", "nc -zu B 5", "nc -u B 5", "echo x | nc -l 5", "echo x | nc -z B 5", "nc -z B 5 &", "nc -p"]) refusal(line, "A");
+    for (const line of ["nc", "nc -l", "nc B", "nc -x B 5", "nc -k B 5", "nc -l -e /bin/sh 5", "nc -zu B 5", "nc -u B 5 &", "echo x | nc -l 5", "echo x | nc -z B 5", "nc -z B 5 &", "nc -p"]) refusal(line, "A");
     expect(open("A")).toEqual([]);
   });
 

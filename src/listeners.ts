@@ -7,9 +7,9 @@
  * any other run, but only observes: it writes nothing in the shell and ends no
  * listener. See docs/src/netcat.md.
  */
-import type { Device, NcListener, TerminalLine, TerminalSession } from "./types";
-import { appendSessionLine, sessionFor, state, sync } from "./state";
-import { DHCP_CLIENT_PORT, DHCP_SERVER_PORT, DNS_PORT, textOf } from "./transport/wire";
+import type { Device, NcListener, TerminalSession } from "./types";
+import { appendSessionLine, sessionFor, state } from "./state";
+import { DHCP_CLIENT_PORT, DHCP_SERVER_PORT, DNS_PORT } from "./transport/wire";
 import { NO_SERVICE, serviceOn } from "./services/tcp-apps";
 
 type Protocol = NcListener["protocol"];
@@ -61,23 +61,14 @@ export function closeListenersOf(deviceId: string): void {
   if (session?.listeners?.length) session.listeners = [];
 }
 
-/** The run is over, and every connection with it: an `nc -l` that had its client is finished. */
-export function endServedListeners(): void {
-  for (const session of state.terminalSessions) {
-    for (const l of session.listeners?.filter(l => l.client != null) ?? []) {
-      removeListener(session, l);
-      if (l.background) appendSessionLine(session, { kind: "muted", text: `[${l.job}]+  Done    ${l.command}` });
-    }
-  }
+/** An `nc -l` that had its client is finished. */
+export function endServed(session: TerminalSession, l: NcListener): void {
+  if (l.client == null || !session.listeners?.includes(l)) return;
+  removeListener(session, l);
+  if (l.background) appendSessionLine(session, { kind: "muted", text: `[${l.job}]+  Done    ${l.command}` });
 }
 
-/** Show octets in a device's shell as text: a new line, or `line` again with more in it. */
-export function showInShell(deviceId: string, received: string, line: TerminalLine | null = null): TerminalLine | null {
-  const session = sessionFor(deviceId);
-  if (!session) return null;
-  const text = textOf(received).replace(/\n$/, "");
-  if (line) line.text = text;
-  else appendSessionLine(session, line = { kind: "", text });
-  sync().syncTerminal();
-  return line;
+/** The run is over, and every connection with it. */
+export function endServedListeners(): void {
+  for (const session of state.terminalSessions) for (const l of session.listeners ?? []) endServed(session, l);
 }

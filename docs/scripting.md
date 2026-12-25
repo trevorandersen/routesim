@@ -117,6 +117,7 @@ Param keys and boolean values are case-insensitive. Adding a setting is a one-ro
 | `http <src> <host>[:port][/path] [path] [lose <pieces>]` | Start an **animated** HTTP GET over a TCP connection. |
 | `stream <src> <dst> <port> <text> [mss <bytes>] [lose <pieces>]` | Start an **animated** transfer: connect, send the text, close. Port 7 echoes it back. `mss` sets how many bytes one segment carries. |
 | `udp <src> <dst> <port> <text>` | Start an **animated** UDP send: the text as one datagram. `cli <dst> nc -u -l <port>` listens for it ([netcat.md](src/netcat.md)). |
+| `cli <host> nc [-u] <dst> <port>` | Start a **live** run: a connection that stays open. `cli <host> <text>` then types a line at the `nc` in that shell, `cli <host> ^D` ends its input and `cli <host> ^C` ends it. `status` says when it is waiting for typing ([netcat.md](src/netcat.md#a-live-run)). |
 | `sockets <host>` | The ports a host has open, the program behind each, and its TCP connections in the last run, as that host sees them. |
 | `associate <laptop>` | Animate the **802.11 join** to the laptop's access point: probe / open-system auth / association, plus the WPA2 4-way key handshake when the AP is secured. |
 | `dot1x <host>` | Animate the **802.1X** port authentication: EAPOL-Start → EAP-Identity → RADIUS Access-Request → Accept/Reject → EAP-Success/Failure. An `auto` port carries no data until it succeeds. |

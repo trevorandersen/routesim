@@ -6,27 +6,29 @@
  *
  * Handlers never import engine.ts. See docs/src/tcp.md.
  */
-import type { Device, DeviceConfig, EthernetFrame, IcmpOriginal, Ipv4Payload, TcpNoteOnWire, TcpPayload, TerminalLine } from "../types";
-import { state } from "../state";
+import type { Device, DeviceConfig, EthernetFrame, IcmpOriginal, Ipv4Payload, Talk, TcpNoteOnWire, TcpPayload } from "../types";
+import { sessionFor, state } from "../state";
 import { getDevice } from "../devices";
 import { hostRoute } from "../utils";
 import { createArpRequest, createTcpSegment } from "../frame";
 import { tcpFlagText } from "../transport/wire";
 import { ephemeralPort, simRandomInt } from "../prng";
 import { findFirstHop } from "../simulation";
-import { abandon, connect, departed, flush, has, isLive, isOpen, stopTimer, timerExpired, unreachable, read, write, atEnd, shutdown } from "../transport/tcp";
-import type { Address, Connection, Reaction, Segment, SentSegment, TcpEvent, TcpNote } from "../transport/tcp";
+import { abandon, abort, connect, departed, flush, has, isLive, isOpen, stopTimer, timerExpired, unreachable, read, write, atEnd, shutdown } from "../transport/tcp";
+import type { Address, Connection, Ending, Reaction, Segment, SentSegment, TcpEvent, TcpNote } from "../transport/tcp";
 import { deliver, newEndpoint, nextId } from "../transport/endpoint";
 import type { Endpoint } from "../transport/endpoint";
-import { NcServer, Probe, Sender, WebClient, serviceOn } from "../services/tcp-apps";
-import type { Stream, TcpApp } from "../services/tcp-apps";
-import { acceptsTcp, listenerOn, showInShell } from "../listeners";
+import { NO_SERVICE, Netcat, Probe, Sender, WebClient, serviceOn } from "../services/tcp-apps";
+import type { NcShell, Stream, TcpApp } from "../services/tcp-apps";
+import { acceptsTcp, endServed, listenerOn } from "../listeners";
+import { endTalk, showInShell, startTalk, tell } from "../talks";
+import type { Shown } from "../talks";
 import { findConnection } from "../tcp-run";
 import type { TcpRun } from "../tcp-run";
 import { logStep, hostHasReturnRoute, hostReplyPath, learnOnLinkArp, holdForArp } from "./shared";
 import type { OutgoingFrame } from "./shared";
 
-export type TcpFlow = "tcp" | "http" | "stream";
+export type TcpFlow = "tcp" | "http" | "stream" | "live";
 
 // Virtual time. A run with no clock (a port scan) has no timers either: a
 // segment lost in it stays lost.
@@ -83,9 +85,10 @@ const reactionFor = (device: Device, about: () => Connection | undefined): React
   note: note => { const c = about(); if (c && !isLocal(c)) sayNote(device, c, note); },
 });
 
-function streamOf(device: Device, c: Connection): Stream {
+function streamOf(device: Device, c: Connection, out: Reaction): Stream {
   return {
     write: data => write(c, data), read: () => read(c), atEnd: () => atEnd(c), finish: () => shutdown(c),
+    abort: () => abort(c, out), ending: () => c.ending,
     say: (kind, text) => { if (!isLocal(c)) logStep(device, kind, text); },
   };
 }
@@ -96,7 +99,7 @@ function settle(device: Device, c: Connection, out: Reaction): SentSegment[] {
   const app = state.simulation.tcp.apps.get(c.id);
   for (const event of out.events.splice(0)) {
     report(device, c, event);
-    app?.react(event, streamOf(device, c));
+    app?.react(event, streamOf(device, c, out));
     if (app) reportResponse(device, c, app);
   }
   flush(c, now(), out);
@@ -205,16 +208,56 @@ export function segmentLeft(device: Device, frame: EthernetFrame): void {
 const listens = (device: Device, port: number) => !!listenerOn(device.id, "tcp", port) || acceptsTcp(device, port);
 
 // The program that takes a new connection: the `nc -l` on that port, if there
-// is one. What it shows goes to its own shell, on one line that grows.
-function programFor(device: Device, port: number, connection: string): TcpApp {
-  const listener = listenerOn(device.id, "tcp", port);
+// is one. What it shows goes to its own shell, unless the run only observes.
+function programFor(device: Device, c: Connection): TcpApp {
+  const port = c.local.port, listener = listenerOn(device.id, "tcp", port), sim = state.simulation;
   if (!listener) return serviceOn(port, device.config, device.name);
-  const live = !state.simulation.headless;
-  let line: TerminalLine | null = null;
-  return new NcServer({
-    accepted: () => { if (live && !listener.keep) listener.client = connection; },
-    show: received => { if (live) line = showInShell(device.id, received, line); },
-  });
+  if (sim.headless) return new Netcat({ show: () => {} }, true);
+  const ended = () => { const session = sessionFor(device.id); if (session) endServed(session, listener); };
+  const show = shower(device);
+  const taken = () => { if (!listener.keep) listener.client = c.id; };
+  if (!sim.talks) return new Netcat({ opened: taken, show, exited: ended }, true);
+  let talk: Talk | null = null;
+  return new Netcat({
+    opened: () => {
+      taken();
+      talk = startTalk({ deviceId: device.id, protocol: "tcp", port, peer: c.remote, connection: c.id, listener, open: true });
+      tell(talk, "muted", `${c.remote.ip} has connected, from port ${c.remote.port}. ${listener.background ? "This nc is in the background: it shows what arrives, and takes no typing." : "What you type goes to it."}`);
+    },
+    show,
+    exited: ending => { if (talk) endTalk(talk, ending && ending !== "closed" ? "error" : "muted", howItEnded(c, ending, true)); ended(); },
+  }, true);
+}
+
+function shower(device: Device): NcShell["show"] {
+  let shown: Shown | null = null;
+  return data => { shown = showInShell(device.id, data, shown); };
+}
+
+// The `nc` that opens a connection in a live run, and the shell it is in.
+function talkingClient(device: Device, c: Connection): TcpApp {
+  const run = state.simulation.tcp;
+  const talk = startTalk({ deviceId: device.id, protocol: "tcp", port: c.local.port, peer: c.remote, connection: c.id, listener: null });
+  return new Netcat({
+    opened: () => {
+      talk.open = true;
+      const [far, there] = [...run.apps].find(([id]) => run.peers.get(id) === c.id) ?? [];
+      const unread = there?.name === NO_SERVICE && far ? `\nNo program there reads port ${c.remote.port}, so nobody will see it: "nc -l ${c.remote.port}" has to be running first.` : "";
+      tell(talk, "muted", `Connected to ${c.remote.ip} port ${c.remote.port}. What you type goes there. Ctrl+D: nothing more to send. Ctrl+C: end nc.${unread}`);
+    },
+    show: shower(device),
+    peerFinished: () => tell(talk, "muted", `${c.remote.ip} has nothing more to send (FIN). This end is still open: Ctrl+D closes it.`),
+    exited: ending => endTalk(talk, ending && ending !== "closed" ? "error" : "muted", howItEnded(c, ending, talk.open)),
+  }, false);
+}
+
+const WHY: Record<Ending, string> = { closed: "", refused: "Connection refused", unreachable: "No route to host", timeout: "Operation timed out", stalled: "Operation timed out", reset: "Connection reset by the other end", aborted: "Network is down" };
+
+function howItEnded(c: Connection, ending: Ending | null, wasOpen: boolean): string {
+  if (!ending || ending === "closed") return "Both ends have finished: the connection is closed.";
+  if (!wasOpen) return `nc: connect to ${c.remote.ip} port ${c.remote.port} (tcp) failed: ${WHY[ending]}`;
+  if (ending === "timeout" || ending === "stalled") return "nc: Operation timed out: what was sent was never acknowledged, so the connection is given up";
+  return ending === "aborted" ? "nc: this end of the connection is gone, and the other end has not been told" : `nc: ${WHY[ending]}`;
 }
 
 interface Taken { connection: Connection | null; why?: "closed" | "unknown" | "full"; segments: SentSegment[] }
@@ -226,7 +269,7 @@ function take(device: Device, local: Address, remote: Address, s: Segment, note:
   const got = deliver(endpoint, local, remote, s, now(), { listens: port => listens(device, port), iss: () => simRandomInt(0, 0x100000000) }, out);
   if (got.to === "nobody") return { connection: null, why: got.why, segments: got.reset ? [got.reset] : [] };
   c = got.connection;
-  if (got.to === "new") run.apps.set(c.id, programFor(device, local.port, c.id));
+  if (got.to === "new") run.apps.set(c.id, programFor(device, c));
   if (note?.conn) run.peers.set(c.id, note.conn);
   return { connection: c, segments: settle(device, c, out) };
 }
@@ -287,34 +330,70 @@ export function tcpTimerExpired(device: Device, connection: string): OutgoingFra
   return outgoing;
 }
 
-/** A device that has lost its power, its address or its place in the network has lost its connections too. */
-export function dropLostConnections(): void {
+/** Nobody answered the ARP request a segment was waiting behind: an opening fails, and an open connection times it from here. */
+export function noAddressFor(device: Device, connection: string | undefined): void {
+  const c = connection && findConnection(state.simulation.tcp, connection);
+  if (!c || !isOpen(c)) return;
+  const out = reactionFor(device, () => c);
+  if (c.state === "SYN-SENT") { unreachable(c, out); settle(device, c, out); return; }
+  departed(c, now());
+  arm(device, c);
+}
+
+/** Ctrl+C before there was an answer: the attempt is dropped, and whatever still comes for it is refused. */
+export function giveUpOpening(connection: string): void {
+  const c = findConnection(state.simulation.tcp, connection);
+  if (c?.state === "SYN-SENT") abandon(c);
+}
+
+/** Let the program at this end of a connection do something of its own accord, and send what comes of it. */
+export function withProgram(device: Device, connection: string, act: (app: TcpApp) => void): OutgoingFrame[] {
+  const run = state.simulation.tcp, c = findConnection(run, connection), app = run.apps.get(connection);
+  if (!c || !app || !isOpen(c)) return [];
+  const outgoing: OutgoingFrame[] = [], out = reactionFor(device, () => c);
+  act(app);
+  app.push(streamOf(device, c, out));
+  const segments = settle(device, c, out);
+  if (isLocal(c)) passToSelf(device, c, segments); else transmit(device, c, segments, null, outgoing);
+  return outgoing;
+}
+
+/** A device that has lost its power, its address or its place in the network has lost its connections too. True if any was lost. */
+export function dropLostConnections(): boolean {
+  let any = false;
   for (const [id, endpoint] of state.simulation.tcp.endpoints) {
     const device = getDevice(id);
     const lost = endpoint.connections.filter(c => isOpen(c) && (!device || device.poweredOff || device.config?.ipv4Address !== c.local.ip));
     if (!lost.length) continue;
-    lost.forEach(abandon);
+    any = true;
+    for (const c of lost) {
+      abandon(c);
+      const app = state.simulation.tcp.apps.get(c.id);
+      if (app instanceof Netcat) app.exit("aborted");
+    }
     if (device) logStep(device, "sim-drop", `${device.poweredOff ? `${device.name} is powered off — ` : `${device.name}'s address has changed — `}its TCP connection${lost.length > 1 ? "s are" : " is"} gone, and nobody has been told`);
   }
+  return any;
 }
 
 // ─── Opening one ─────────────────────────────────────────────────────────────
 
-function clientProgram(flow: TcpFlow, run: TcpRun, ip: string): TcpApp {
+function clientProgram(flow: TcpFlow, run: TcpRun, ip: string, device: Device, c: Connection): TcpApp {
   const sim = state.simulation;
+  if (flow === "live") return talkingClient(device, c);
   return flow === "http" ? new WebClient(sim.httpPath, sim.dnsName || ip) : flow === "stream" ? new Sender(run.plan.text ?? "") : new Probe();
 }
 
-/** Open the connection this run is about. Returns the frames that start it. */
-export function openConnection(device: Device, ip: string, port: number, flow: TcpFlow): EthernetFrame[] {
+/** Open the connection this run is about, or (`joining`, from that port) one more in a live run. Returns the frames that start it. */
+export function openConnection(device: Device, ip: string, port: number, flow: TcpFlow, joining: number | null = null): EthernetFrame[] {
   const sim = state.simulation, run = sim.tcp, own = device.config.ipv4Address || "";
-  let srcPort = run.plan.srcPort ?? ephemeralPort();
-  if (srcPort === port && run.plan.srcPort == null) srcPort = srcPort > 1024 ? srcPort - 1 : srcPort + 1;   // a port cannot call itself
+  let srcPort = joining ?? run.plan.srcPort ?? ephemeralPort();
+  if (srcPort === port && run.plan.srcPort == null && joining == null) srcPort = srcPort > 1024 ? srcPort - 1 : srcPort + 1;   // a port cannot call itself
   const endpoint = endpointOf(device);
   const c = connect(nextId(endpoint), { ip: own, port: srcPort }, { ip, port }, simRandomInt(0, 0x100000000), run.plan.mss);
   endpoint.connections.push(c);
-  run.apps.set(c.id, clientProgram(flow, run, ip));
-  run.flow = { client: c.id, server: null, connectedAt: null, acceptedAt: null };
+  run.apps.set(c.id, clientProgram(flow, run, ip, device, c));
+  if (joining == null) run.flow = { client: c.id, server: null, connectedAt: null, acceptedAt: null };
   const segments = settle(device, c, reactionFor(device, () => c));
   if (isLocal(c)) { talkToSelf(device, c, segments, flow); return []; }
   const outgoing: OutgoingFrame[] = [];
@@ -322,17 +401,22 @@ export function openConnection(device: Device, ip: string, port: number, flow: T
   return outgoing.map(o => o.frame);
 }
 
-// A host connecting to its OWN address: the same two ends, and the same
-// programs, with the segments passed straight from one to the other. Nothing
-// goes on the wire, so nothing can be lost and it takes no time (review D14).
-function talkToSelf(device: Device, client: Connection, opening: SentSegment[], flow: TcpFlow): void {
-  const sim = state.simulation, port = client.remote.port;
-  const queue = opening.map(s => ({ from: client.local, to: client.remote, s, conn: client.id as string | undefined }));
+// Segments from one end of a host's connection to itself, straight to the other, and what they bring back.
+function passToSelf(device: Device, c: Connection, sent: SentSegment[]): void {
+  const queue = sent.map(s => ({ from: c.local, to: c.remote, s, conn: c.id as string | undefined }));
   for (let next = queue.shift(); next; next = queue.shift()) {
     const { from, to, s, conn } = next;
     const { connection, segments } = take(device, to, from, s, conn ? { by: device.id, conn } : undefined);
     queue.push(...segments.map(reply => ({ from: to, to: from, s: reply, conn: connection?.id })));
   }
+}
+
+// A host connecting to its OWN address: the same two ends, and the same
+// programs, with the segments passed straight from one to the other. Nothing
+// goes on the wire, so nothing can be lost and it takes no time (review D14).
+function talkToSelf(device: Device, client: Connection, opening: SentSegment[], flow: TcpFlow): void {
+  const sim = state.simulation, port = client.remote.port;
+  passToSelf(device, client, opening);
   const own = `${client.local.ip} is this host's own address`;
   if (client.ending === "refused") {
     sim.tcpRefused = true;

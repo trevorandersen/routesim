@@ -18,7 +18,7 @@ export function encodeResponse(status: number, statusText: string, body: string)
 const header = (head: string, name: string): string | undefined => head.match(new RegExp(`^${name}:[ \\t]*(.*?)[ \\t]*$`, "im"))?.[1];
 
 function startLine(head: string): HttpInfo | null {
-  const line = head.split("\r\n", 1)[0];
+  const line = head.split(/\r?\n/, 1)[0];
   const request = line.match(/^([A-Z]+) (\S+) HTTP\/1\.1$/);
   if (request) return { kind: "request", method: request[1], path: request[2], host: header(head, "Host") };
   const response = line.match(/^HTTP\/1\.1 (\d{3}) ?(.*)$/);
@@ -29,15 +29,16 @@ export type HttpRead = { state: "partial" } | { state: "bad" } | { state: "messa
 
 /** The message at the front of a stream, once every octet of it has arrived. */
 export function readMessage(stream: string): HttpRead {
-  const end = stream.indexOf("\r\n\r\n");
-  if (end < 0) return stream.length > 8192 ? { state: "bad" } : { state: "partial" };
+  // A bare LF ends a line too (RFC 9112 §2.2), so that a request typed into nc is one.
+  const blank = /\r?\n\r?\n/.exec(stream), end = blank?.index ?? -1;
+  if (!blank) return stream.length > 8192 ? { state: "bad" } : { state: "partial" };
   const head = textOf(stream.slice(0, end));
   const http = startLine(head);
   const size = Number(header(head, "Content-Length") ?? 0);
   if (!http || !Number.isInteger(size) || size < 0) return { state: "bad" };
-  const length = end + 4 + size;
+  const start = end + blank[0].length, length = start + size;
   if (stream.length < length) return { state: "partial" };
-  if (http.kind === "response") http.title = textOf(stream.slice(end + 4, length));
+  if (http.kind === "response") http.title = textOf(stream.slice(start, length));
   return { state: "message", http, length };
 }
 

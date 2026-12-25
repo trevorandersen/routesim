@@ -14,7 +14,7 @@ import {
   addDevice, addLink, removeLink, linkBetween, linkTarget, regionRefusal, deleteSelection, clearNetwork, collapseLan, expandLan, gatherGroup, resizeGroup, groupMembers,
   getDevice, moveDevice, linkName, deviceNameBlockReason, routerInterfacesWithNames, isPhysicalLink, linkedPortsFor, linkPortName, setLinkShutdown, setDevicePower, setSwitchManaged, setMacAddress, settingRefusal, routerPeerRefusal } from "./devices";
 import {
-  startSimulation, stopSimulation, pauseSimulation, resumeSimulation, stepOnce, animatedRunBlockReason, takePreemptionNote,
+  startSimulation, stopSimulation, pauseSimulation, resumeSimulation, stepOnce, animatedRunBlockReason, takePreemptionNote, waitingForTyping,
   runSimulationHeadless, runTraceroute, STORM_DIAGNOSIS, captureEntriesFor, startDhcpFor,
   buildOspfEvents, ospfExchangeOutcome, ospfOutcomeLines,
   buildRipEvents, ripExchangeOutcome, ripOutcomeLines,
@@ -1274,7 +1274,7 @@ function cmdShow(args: string[]): CommandResult {
 
 function cmdStatus(): CommandResult {
   const sim = state.simulation;
-  const lines = [`simulation: ${sim.status}`];
+  const lines = [`simulation: ${sim.status}${waitingForTyping() ? " (an nc waits for typing)" : ""}`];
   if (sim.mode === "dhcp") lines.push(`dhcp: ${sim.dhcpSuccess ? `assigned ${sim.dhcpAssignedIp}` : "no result"}`);
   else lines.push(`ping: ${sim.pingSuccess ? `success (ttl=${sim.pingTtl})` : "no result"}`);
   lines.push(`devices: ${state.devices.length}, links: ${state.links.length}`);

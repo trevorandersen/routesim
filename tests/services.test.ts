@@ -11,7 +11,7 @@ function talk(app: TcpApp, room = Infinity) {
   const stream: Stream = {
     write: data => { const taken = data.slice(0, t.room); t.sent += taken; return taken.length; },
     read: () => { const all = inbox; inbox = ""; return all; },
-    atEnd: () => ended && !inbox, finish: () => { t.closed = true; }, say: (_kind, text) => { t.said.push(text); },
+    atEnd: () => ended && !inbox, finish: () => { t.closed = true; }, abort: () => { t.closed = true; }, ending: () => null, say: (_kind, text) => { t.said.push(text); },
   };
   app.react("accepted", stream);
   return Object.assign(t, {

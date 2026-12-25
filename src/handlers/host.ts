@@ -18,7 +18,8 @@ import type { AttackContext } from "../security/offensive/engine-logic";
 import { logStep, hostNicDropsTagged, hostNicDropsForeign, learnArp, learnOnLinkArp, hostReplyPath, emitHostReply, hostHasReturnRoute } from "./shared";
 import type { OutgoingFrame } from "./shared";
 import { openConnection, receiveTcp, segmentLeft, tcpUnreachable } from "./tcp";
-import { datagramToSelf, receiveDatagram, sendDatagram } from "./udp";
+import { datagramToSelf, receiveDatagram, sendDatagram, talkUnreachable } from "./udp";
+import { openTalk } from "./nc";
 import { listenerOn } from "../listeners";
 import { allocateServerDhcpIp } from "./dhcp";
 import { handleDot11, handleDot1x } from "./access";
@@ -151,7 +152,10 @@ export function processAtComputer(device: Device, frame: EthernetFrame, fromDevi
         const quoted = ipv4.payload.original;
         const ours = quoted?.proto !== "udp" || (quoted.flowId === sim.dnsQuery?.srcPort && quoted.dstIp === sim.dnsQuery.serverIp)
           || (quoted.flowId === sim.udp?.srcPort && quoted.dstIp === sim.pingTargetIp);
-        if (device.id === sim.originDeviceId && ours) {
+        if (sim.talks && device.id !== sim.originDeviceId) tcpUnreachable(device, quoted);   // a live run has several senders
+        if (quoted?.proto === "udp" && talkUnreachable(device, quoted.flowId, quoted.dstIp, ipv4.srcIp)) {
+          logStep(device, "sim-icmp", `Received ICMP Destination Unreachable from ${ipv4.srcIp}`);
+        } else if (device.id === sim.originDeviceId && ours) {
           sim.pingUnreachableFrom = ipv4.srcIp;
           logStep(device, "sim-icmp", `Received ICMP Destination Unreachable from ${ipv4.srcIp}`);
           tcpUnreachable(device, quoted);
@@ -313,6 +317,7 @@ export function answerOwnAddress(device: Device, flow: "dns" | FollowOn, port: n
     return [];
   }
   if (flow === "udp") { datagramToSelf(device); return []; }
+  if (flow === "live") return openTalk(device, ip, port ?? 80);
   return openConnection(device, ip, port ?? 80, flow);
 }
 
@@ -332,6 +337,7 @@ function buildFollowOnFrames(device: Device, config: DeviceConfig, dstIp: string
   if (route.via === "unreachable") return `Network is unreachable (${route.reason})`;
   const nextHopIp = route.via === "local" ? dstIp : route.nextHop;   // "local" is answered before this is asked (takeDnsAnswer)
   if (then === "udp") return sendDatagram(device, dstIp, vlanTag);
+  if (then === "live") return openTalk(device, dstIp, port ?? 80);
   if (then !== "ping") return openConnection(device, dstIp, port ?? 80, then);
   const make = (dstMac: string) => createIcmpEchoRequest(srcMac, dstMac, srcIp, dstIp, 64, vlanTag);
   const arpEntry = (config.arpTable || []).find((e) => e.ipv4Address === nextHopIp);

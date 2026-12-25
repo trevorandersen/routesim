@@ -322,6 +322,28 @@ export function buildStreamEvents(source: Device, targetText: string, port: numb
   return setup;
 }
 
+/** `nc <host> <port>`, to type into (mode "live"): a TCP connection, or with `-u` a port to send datagrams from. */
+export function buildTalkEvents(source: Device, targetText: string, port: number, protocol: "tcp" | "udp", srcPort?: number): PingSetup | string {
+  const setup = buildConnectEvents(source, targetText, port, { talk: protocol, srcPort });
+  if (typeof setup === "string") return setup;
+  if (protocol === "udp") setup.plan!.srcPort ??= ephemeralPort();
+  if (setup.dns) setup.dns.then = "live";
+  return setup;
+}
+
+/** Where an `nc` that joins a run already going would connect to, or why it cannot. Draws nothing from the run's stream. */
+export function joinTarget(source: Device, targetText: string): { ip: string } | string {
+  if (!source.config?.ipv4Address) return `${source.name}: eth0 has no IPv4 address.`;
+  const how = resolveTarget(source, targetText);
+  if (how.via === "unaddressed") return `${how.device.name}: eth0 has no IPv4 address.`;
+  if (how.via === "dns") return `nc: ${targetText} would have to be looked up first, and a run looks up only the name it began with — give its address`;
+  if (how.via === "none") return `nc: cannot resolve ${targetText}`;
+  if (how.ip === source.config.ipv4Address) return { ip: how.ip };
+  const hop = findFirstHop(source), route = hostRoute(source.config, how.ip);
+  if ("blocked" in hop) return `nc: Network is unreachable (${hop.blocked})`;
+  return route.via === "unreachable" ? `nc: connect: Network is unreachable (${route.reason})` : { ip: how.ip };
+}
+
 /** The most data one datagram carries here: a 1,500-byte packet less its IP and UDP headers. */
 export const MAX_DATAGRAM = 1472;
 

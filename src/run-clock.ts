@@ -49,6 +49,12 @@ export class RunClock {
     this.queue.schedule(at, 1, { kind: "timer", ...timer });
   }
 
+  /** Something is about to be sent of somebody's own accord: at the moment shown, or, with nothing in flight, at the last one there was. */
+  resume(moving: boolean): void {
+    if (moving) this.queue.advance(Math.floor(this.shown));
+    else { this.shown = this.now; this.hold = 0; this.rest(); }
+  }
+
   /** After a pause the animation goes on from where it stopped. */
   rest(): void { this.wall = null; }
 

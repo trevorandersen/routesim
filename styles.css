@@ -999,6 +999,11 @@
       color: #fca5a5;
     }
 
+    /* What was typed at an nc, beside what it was sent (plain). */
+    .terminal-line.typed {
+      color: #86efac;
+    }
+
     /* A likely-cause hint under a failed run. The "Likely cause:" label says
        what it is; the colour only sets it apart from the error above. */
     .terminal-line.hint {

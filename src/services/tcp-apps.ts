@@ -6,7 +6,7 @@
  * See docs/src/tcp.md.
  */
 import type { HttpInfo } from "../types";
-import type { TcpEvent } from "../transport/tcp";
+import type { Ending, TcpEvent } from "../transport/tcp";
 import { textOf } from "../transport/wire";
 import { encodeRequest, encodeResponse, readMessage } from "./http";
 
@@ -16,6 +16,8 @@ export interface Stream {
   read(): string;
   atEnd(): boolean;                 // the peer has finished, and everything has been read
   finish(): void;                   // nothing more to write
+  abort(): void;                    // give the connection up at once
+  ending(): Ending | null;          // why it is over, once it is
   say(kind: "sim-tcp" | "sim-drop", text: string): void;
 }
 
@@ -24,6 +26,8 @@ export interface TcpApp {
   /** The octets this program has read, in all. */
   received: string;
   react(event: TcpEvent, stream: Stream): void;
+  /** Write what it has ready to send. */
+  push(stream: Stream): void;
 }
 
 export const ECHO_PORT = 7;         // RFC 862: a server that sends back what it is sent
@@ -50,7 +54,8 @@ abstract class Program implements TcpApp {
   protected send(data: string): void { this.outbox += data; }
   protected close(): void { this.closing = true; }
 
-  private push(stream: Stream): void {
+  // …and close once there is nothing left.
+  push(stream: Stream): void {
     if (this.outbox) this.outbox = this.outbox.slice(stream.write(this.outbox));
     if (this.closing && !this.outbox) stream.finish();
   }
@@ -118,14 +123,49 @@ export class Sender extends Program {
   protected opened(): void { this.send(this.data); this.close(); }
 }
 
-/** `nc -l`: shows what arrives in the shell it runs in, and sends nothing. */
-export class NcServer extends Program {
+/** The shell an `nc` runs in, as the program sees it. */
+export interface NcShell {
+  opened?(): void;
+  show(data: string): void;
+  peerFinished?(): void;                     // and this end may go on
+  exited?(ending: Ending | null): void;      // null: it had finished; otherwise what became of the connection
+}
+
+/**
+ * `nc`: shows what arrives in its shell, and sends what is typed there. As in
+ * OpenBSD's, an `nc -l` exits when its client has finished, and one that
+ * connected goes on until its own input has ended too.
+ */
+export class Netcat extends Program {
   readonly name = "nc";
-  constructor(private shell: { accepted(): void; show(received: string): void }) { super(); }
-  protected opened(): void { this.shell.accepted(); }
+  private ended = false;                     // its own input has (Ctrl+D)
+  private heard = false;                     // the peer has finished
+  private gone = false;                      // killed, or exited
+  constructor(private shell: NcShell, private listening: boolean) { super(); }
+
+  type(data: string): void { this.send(data); }
+  finish(): void { this.ended = true; this.close(); if (this.heard) this.exit(null); }
+  kill(): void { this.gone = true; this.close(); }
+
+  react(event: TcpEvent, stream: Stream): void {
+    super.react(event, stream);
+    if (event === "ended") this.exit(stream.ending());
+  }
+  protected opened(): void { this.shell.opened?.(); }
   protected arrived(data: string, stream: Stream): void {
+    if (this.gone) { stream.say("sim-drop", "The nc that had this connection is gone — sending RST"); stream.abort(); return; }
     stream.say("sim-tcp", `nc shows ${quoted(data)}`);
-    this.shell.show(this.received);
+    this.shell.show(data);
+  }
+  protected peerFinished(): void {
+    this.heard = true;
+    if (this.listening || this.ended) { this.close(); this.exit(null); }
+    else this.shell.peerFinished?.();
+  }
+  exit(ending: Ending | null): void {
+    if (this.gone) return;
+    this.gone = true;
+    this.shell.exited?.(ending);
   }
 }
 

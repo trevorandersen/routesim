@@ -7,6 +7,7 @@ import type { Device } from "./types";
 import { state } from "./state";
 import { listenersOf, portHolder, udpServices } from "./listeners";
 import { connectionsOf, stateText } from "./tcp-run";
+import { talksNow } from "./talks";
 
 /** `ss -tuln`: t and u choose a protocol, l the listening ports only. The other letters change nothing here. */
 export function socketsText(device: Device, flags = ""): string {
@@ -25,6 +26,9 @@ export function socketsText(device: Device, flags = ""): string {
   if (both || flags.includes("u")) {
     const held = [...open.filter(l => l.protocol === "udp").map(l => ({ port: l.port, program: "nc" })), ...udpServices(device)];
     for (const { port, program } of held) rows.push(["udp", "UNCONN", "", `*:${port}`, "*:*", program]);
+    for (const t of flags.includes("l") ? [] : talksNow()) {
+      if (t.protocol === "udp" && !t.listener && t.deviceId === device.id) rows.push(["udp", "ESTAB", "", `${device.config?.ipv4Address}:${t.port}`, `${t.peer.ip}:${t.peer.port}`, "nc"]);
+    }
   }
   const widths = rows[0].map((_, i) => Math.max(...rows.map(row => row[i].length)));
   return rows.map(row => row.map((cell, i) => cell.padEnd(widths[i])).join("  ").trimEnd()).join("\n");

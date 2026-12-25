@@ -162,9 +162,17 @@ committed scope — it's a menu for "what next".
 > to break a loop (folded into `linkAuthorizedForData`). A faithful BPDU frame
 > animates the exchange (`stp` / `run stp`), and with STP off a switching loop
 > now forms a **bounded, visualised broadcast storm** (`sim.stormDetected`)
-> rather than a silent step-cap. **Later:** per-VLAN trees (PVST/RSTP),
-> configurable per-link path cost, and an animated listening/learning state
-> machine with timers.
+> rather than a silent step-cap. **Since v0.9.2-alpha (on `main`, not yet
+> released):** the switches elect the root themselves, by exchanging BPDUs on a
+> clock, with listening, learning and expiry; `stp replay` shows a repair
+> ([docs/src/stp.md](docs/src/stp.md)). **Later:** sending traffic during an
+> `stp` run, per-VLAN trees (PVST/RSTP), configurable per-link path cost.
+>
+> **Transport on real ports — first slice shipped (2026-12, on `main`, not yet
+> released).** DNS, DHCP and RIP travel in UDP datagrams with real ports, which
+> NAT, firewalls, sniffing and filters all read. **Later:** TCP connections
+> with state at both ends, retransmission, and byte streams
+> ([docs/src/transport.md](docs/src/transport.md#status)).
 
 ### Requested features (GitHub issues, 2026-11)
 

@@ -495,7 +495,7 @@ help           # every command; "help ping" for one</code></pre>
 <div class="scroll"><table>
   <thead><tr><th>Area</th><th>What the simulator does</th><th>Real networks</th></tr></thead>
   <tbody>
-  <tr><td>Time</td><td>No clock. ARP never ages out; a MAC leaving the wire takes its cached ARP entries with it.</td><td>Entries expire on timers.</td></tr>
+  <tr><td>Time</td><td>No clock, except in a spanning-tree run. ARP never ages out; a MAC leaving the wire takes its cached ARP entries with it.</td><td>Entries expire on timers.</td></tr>
   <tr><td>Hosts</td><td>One NIC per computer or server, so one cable.</td><td>Multi-homed hosts.</td></tr>
   <tr><td>Spanning tree</td><td>One tree per bridge (no per-VLAN trees), a fixed cost of 1 per link, fixed standard timers, loops across directly linked managed switches. Time passes only during an <code>stp</code> run, and no other traffic can be sent in one.</td><td>PVST/RSTP, path costs, changing the timers.</td></tr>
   <tr><td>OSPF</td><td>Neighbours, shortest paths and inter-area routes are computed from the configuration before each run; one best path per destination. The packet exchange is a run of its own, started by hand, and is checked against that result rather than producing it.</td><td>Routes computed from the exchanged database; Hello and dead timers, retransmission and LSA ageing; network LSAs; equal-cost multipath, stub areas, authentication.</td></tr>
